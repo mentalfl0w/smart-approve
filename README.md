@@ -34,6 +34,7 @@ LLM calls bash / eval / write / edit / …
               ├─ model analysis (native classifier/judge or chat RPC)
               ├─ auto mode
               │    ├─ valid verdict → allow or block by policy
+              │    │    └─ would block + autoAskOnDeny + UI → ask the user
               │    └─ no valid verdict → UI asks the user; no UI blocks
               └─ interactive mode
                    └─ dialog shows the model analysis; user decides
@@ -41,7 +42,7 @@ LLM calls bash / eval / write / edit / …
 ```
 
 On Pi, the hook authorizes the current mutable input and then returns control to the native tool; it does not recursively call `executeTool()`.
-There is no static veto: every flagged operation ends in a human decision (or in a remembered decision that the human made earlier). Only the absence of a UI turns a review into a block.
+Interactive review lets the operator decide whether to proceed. Auto mode can instead block an operation without asking, and a required review blocks when no UI is available.
 
 
 ## Modes and runtime switching
@@ -51,7 +52,7 @@ Two approval modes:
 | Mode | Dangerous operations |
 |---|---|
 | `interactive` (default) | Model analysis is shown in a dialog; you choose session-allow / permanent-allow / deny. A missing verdict is shown in the dialog; the decision still belongs to you |
-| `auto` | A valid model verdict decides ordinary flagged operations. Critical operations always ask you even in auto mode; a remembered decision still applies. Without a valid verdict, a UI session asks you and a headless session blocks |
+| `auto` | A valid model verdict decides ordinary flagged operations by default. Set `autoAskOnDeny: true` to ask you when it would block. Critical operations and missing verdicts still ask when a UI is available |
 
 Configured protected-path writes go through the same flow: model analysis first, then the interactive dialog or a valid auto verdict. Matching a protected path is not by itself a mandatory human prompt. Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments always require your confirmation in every mode. Recursive deletes inside the project, `/etc/passwd` reads, high-risk executables (`curl`, `ssh`, …), interpreter inline code, and ordinary `chmod`/`chown` are reviewable: the model verdict applies in auto mode, and interactive mode still asks.
 
@@ -73,8 +74,9 @@ The current mode is also shown as a persistent status-bar chip. The command writ
 Auto-mode decision rules:
 
 - A valid model verdict is required for an automatic decision: a parseable `risk` and/or `recommend`. `recommend: "deny"` blocks; `risk` at or above `autoBlockRisk` blocks; `risk=high` but `recommend=allow` blocks (the stricter signal wins — command text is untrusted input).
+- To keep automatic approvals but review denials, set `"mode": "auto"` and `"autoAskOnDeny": true` in `smart-approve.json`. The dialog shows the existing verdict and operation, and offers the usual approval choices. Eligible decisions you choose to remember still apply to the same operation; this setting does not broaden them. Without a UI, a model-based denial still blocks.
 - No valid verdict (model chain failure, invalid answer, timeout, cancellation, or `llmAnalysis: false`): with a UI the user is asked; without a UI the operation is blocked. There is no regex fallback and no automatic allow.
-- Auto-mode approvals are **not** written to the allow-list (model verdicts can change; remembered approvals should stay human decisions).
+- Automatic model approvals are **not** written to the allow-list. Only decisions the operator chooses to remember are saved.
 - Force-push to `main`/`master`/`production`/`prod`/`release`/`trunk` is a reviewed behavior, not a silent regex block. Critical behaviors always require the user's confirmation.
 
 ## Architecture
@@ -277,6 +279,7 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
   "enabled": true,
   "mode": "interactive",
   "autoBlockRisk": "high",
+  "autoAskOnDeny": false,
   "autoInHeadless": false,
   "coverage": { "eval": true },
   "protectedPaths": [
@@ -301,6 +304,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `enabled` | `true` | Master switch |
 | `mode` | `"interactive"` | `"interactive"` (model recommendation + dialog) or `"auto"` (valid model verdict decides ordinary operations; critical operations always ask). Switchable at runtime via `/smart-approve` |
 | `autoBlockRisk` | `"high"` | Auto mode: a valid model verdict with risk at or above this level blocks (`"high"` or `"medium"`) |
+| `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
 | `autoInHeadless` | `false` | Auto mode in headless/subagent sessions: a valid model verdict may decide ordinary operations. With no valid verdict, or for a critical operation, the operation is blocked |
 | `coverage.eval` | `true` | Enable Eval analysis when the host exposes an Eval tool |
 | `protectedPaths` | 20+ built-in patterns | Glob patterns checked for write/edit/apply_patch/ast_edit and literal Eval helper writes. A match enters the normal review flow; system-sensitive files/devices always require your confirmation even when empty |

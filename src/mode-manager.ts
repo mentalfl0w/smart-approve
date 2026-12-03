@@ -48,6 +48,7 @@ export class ModeManager {
     return [
       `mode: ${c.mode}`,
       `autoBlockRisk: ${c.autoBlockRisk}`,
+      `autoAskOnDeny: ${c.autoAskOnDeny} (ask when auto mode would block and a UI is available)`,
       `autoFallback: ${c.autoFallback} (legacy key; no-verdict operations ask with UI and block without UI)`,
       `autoInHeadless: ${c.autoInHeadless} (valid model verdicts only for ordinary operations; no verdict or a critical operation blocks without UI)`,
       `llmAnalysis: ${c.llmAnalysis}`,

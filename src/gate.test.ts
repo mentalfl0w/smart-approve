@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { getI18n } from "./i18n.ts";
 import type { Lang } from "./i18n.ts";
 import { AutoDecisionPolicy } from "./policy.ts";
-import type { SmartApproveConfig } from "./config.ts";
+import { ConfigStore, type SmartApproveConfig } from "./config.ts";
 import { BashToolGate, UNRESOLVED_CWD } from "./bash-tool.ts";
 import { EvalToolGate } from "./eval-tool.ts";
 import type { GateDeps, ToolGate } from "./gate.ts";
@@ -22,6 +22,7 @@ function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveCo
     enabled: true,
     mode: "interactive",
     autoBlockRisk: "high",
+    autoAskOnDeny: false,
     autoFallback: "regex",
     autoInHeadless: false,
     coverage: { eval: true },
@@ -445,6 +446,104 @@ test("bash: auto mode AI block returns auto-blocked", async () => {
   assert.equal(h.calls.delegate, 0);
   assert.equal(h.calls.notify.length, 1);
   assert.match(h.calls.notify[0], /Auto-blocked/);
+});
+
+test("bash: autoAskOnDeny asks once and remembers the operator's session approval", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(dir, "smart-approve.json"),
+    JSON.stringify({ mode: "auto", autoAskOnDeny: true }),
+  );
+  const h = makeHarness(new ConfigStore(undefined, dir).config, {
+    analyzeResult: { risk: "low", recommend: "deny", detail: "Unexpected network request" },
+  });
+  h.selectResult = "Allow for this session";
+  const params = { command: "curl https://example.invalid" };
+
+  const first = await run(BashToolGate, h, params);
+  const repeat = await run(BashToolGate, h, params);
+  assert.equal(first.content[0].text, "native-run");
+  assert.equal(repeat.content[0].text, "native-run");
+  assert.equal(h.calls.delegate, 2);
+  assert.equal(h.calls.analyze, 1);
+  assert.equal(h.calls.selectBodies.length, 1);
+  assert.match(h.calls.selectBodies[0], /Auto mode would block/);
+  assert.match(h.calls.selectBodies[0], /Unexpected network request/);
+  assert.match(h.calls.selectBodies[0], /curl https:\/\/example\.invalid/);
+  assert.equal(h.calls.permanent.length, 0);
+
+  h.selectResult = "Deny";
+  const changedCommand = await run(BashToolGate, h, { command: "curl https://other.example.invalid" });
+  h.ctx.cwd = "/work/other-project";
+  const changedDirectory = await run(BashToolGate, h, params);
+  assert.equal(changedCommand.isError, true);
+  assert.equal(changedDirectory.isError, true);
+  assert.equal(h.calls.selectBodies.length, 3);
+  assert.equal(h.calls.delegate, 2);
+});
+
+test("bash: a config without autoAskOnDeny still blocks a model denial", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "smart-approve.json"), JSON.stringify({ mode: "auto" }));
+  const h = makeHarness(new ConfigStore(undefined, dir).config, {
+    analyzeResult: { risk: "low", recommend: "deny" },
+  });
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
+  assert.deepEqual(r.details, { blocked: true, reason: "auto" });
+  assert.equal(h.calls.selectBodies.length, 0);
+  assert.equal(h.calls.delegate, 0);
+});
+
+test("bash: aborting auto denial review cannot execute or remember a late approval", async () => {
+  const h = makeHarness({ mode: "auto", autoAskOnDeny: true }, {
+    analyzeResult: { risk: "low", recommend: "deny" },
+  });
+  const controller = new AbortController();
+  h.ctx.ui.select = async () => {
+    controller.abort();
+    return "Allow for this session";
+  };
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid" }, controller.signal);
+  assert.deepEqual(r.details, { aborted: true });
+  assert.equal(h.calls.delegate, 0);
+  assert.equal(h.calls.session.length, 0);
+});
+
+test("bash: autoAskOnDeny honors an operator denial or dismissal", async () => {
+  for (const choice of ["Deny", undefined]) {
+    const h = makeHarness({ mode: "auto", autoAskOnDeny: true }, {
+      analyzeResult: { risk: "high", recommend: "allow" },
+    });
+    h.selectResult = choice;
+    const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
+    assert.equal(r.isError, true);
+    assert.equal(h.calls.selectBodies.length, 1);
+    assert.equal(h.calls.delegate, 0);
+    assert.equal(h.calls.session.length, 0);
+  }
+});
+
+test("bash: autoAskOnDeny does not prompt for a model allow", async () => {
+  const h = makeHarness({ mode: "auto", autoAskOnDeny: true });
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
+  assert.equal(r.content[0].text, "native-run");
+  assert.equal(h.calls.selectBodies.length, 0);
+  assert.equal(h.calls.session.length, 0);
+});
+
+test("bash: autoAskOnDeny never prompts or delegates a model denial without UI", async () => {
+  const h = makeHarness({ mode: "auto", autoInHeadless: true, autoAskOnDeny: true }, {
+    hasUI: false,
+    analyzeResult: { risk: "low", recommend: "deny" },
+  });
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
+  assert.equal(r.isError, true);
+  assert.deepEqual(r.details, { blocked: true, reason: "auto" });
+  assert.equal(h.calls.selectBodies.length, 0);
+  assert.equal(h.calls.confirmBodies.length, 0);
+  assert.equal(h.calls.delegate, 0);
 });
 
 test("bash: auto mode without a verdict asks the user instead of auto-allowing", async () => {

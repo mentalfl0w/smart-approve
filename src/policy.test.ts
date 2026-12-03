@@ -10,6 +10,7 @@ function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveCo
     enabled: true,
     mode: "auto",
     autoBlockRisk: "high",
+    autoAskOnDeny: false,
     autoFallback: "regex",
     autoInHeadless: false,
     coverage: { eval: true },

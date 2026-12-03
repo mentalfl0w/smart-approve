@@ -185,6 +185,10 @@ export class ApprovalFlow {
 
     if (autoMode) {
       if (decision) {
+        if (decision.verdict === "block" && hasUI && config.autoAskOnDeny) {
+          logger.log(`${request.toolName}: auto policy would block, asking user — ${request.label}`);
+          return this.askUser(request, analysis, decision, ctx, signal, t.autoDenyReviewNote);
+        }
         return this.applyAutoDecision(request, decision, analysis, ctx);
       }
       if (!hasUI) {
@@ -271,6 +275,7 @@ export class ApprovalFlow {
     decision: PolicyDecision | null,
     ctx: ExtensionCtx,
     signal?: AbortSignal,
+    reviewNote?: string,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
     const analysisText = formatAnalysis(analysis, t);
@@ -281,6 +286,7 @@ export class ApprovalFlow {
         : t.decisionSourceAnalysisDisabled;
     const body = [
       ...(request.requiresUserApproval ? [t.requiresUserDecisionNote, ""] : []),
+      ...(reviewNote ? [reviewNote, ""] : []),
       analysisText ?? (config.llmAnalysis ? t.analysisUnavailable : t.analysisDisabled),
       "",
       sourceLine,
