@@ -18,10 +18,12 @@ export type AutoBlockRisk = "high" | "medium";
 
 export interface SmartApproveConfig {
   enabled: boolean;
-  /** Approval flow: interactive (dialogs) or auto (AI decides, no dialogs). */
+  /** Approval flow: interactive review or automatic decisions with optional escalation. */
   mode: ApprovalMode;
   /** Auto mode: AI verdict at or above this risk level blocks. */
   autoBlockRisk: AutoBlockRisk;
+  /** Auto mode: ask the operator instead of blocking on a model-based denial when a UI is available. */
+  autoAskOnDeny: boolean;
   /** Auto mode: legacy compatibility key for LLM-chain failure behavior.
    *  The unified approval flow no longer auto-allows operations without a
    *  usable verdict: a UI session asks the user, and a headless session
@@ -60,6 +62,7 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   enabled: true,
   mode: "interactive",
   autoBlockRisk: "high",
+  autoAskOnDeny: false,
   autoFallback: "regex",
   autoInHeadless: false,
   coverage: { eval: true },
@@ -85,6 +88,9 @@ function mergeConfig(user: unknown): SmartApproveConfig {
     enabled: typeof u.enabled === "boolean" ? u.enabled : DEFAULT_CONFIG.enabled,
     mode: u.mode === "auto" ? "auto" : DEFAULT_CONFIG.mode,
     autoBlockRisk: u.autoBlockRisk === "medium" ? "medium" : DEFAULT_CONFIG.autoBlockRisk,
+    autoAskOnDeny: typeof u.autoAskOnDeny === "boolean"
+      ? u.autoAskOnDeny
+      : DEFAULT_CONFIG.autoAskOnDeny,
     autoFallback: u.autoFallback === "block" ? "block" : DEFAULT_CONFIG.autoFallback,
     autoInHeadless: typeof u.autoInHeadless === "boolean"
       ? u.autoInHeadless
