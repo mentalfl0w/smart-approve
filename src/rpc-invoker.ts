@@ -9,7 +9,6 @@
  * Protocol (docs/rpc.md):
  *   - `prompt` is acknowledged immediately; completion arrives via
  *     `agent_end` (messages) events
- *   - `abort` cancels the in-flight prompt (user interruption)
  *   - model switching (e.g. @smol -> @default) respawns the child with
  *     `--model`, since RPC `set_model` needs provider/modelId while our
  *     specs are role aliases
@@ -50,10 +49,16 @@ interface PendingPrompt {
   deltaBuffer: string;
 }
 
+interface PromptOptions {
+  timeoutMs: number;
+  signal?: AbortSignal;
+  fresh?: boolean;
+}
+
 export class RpcModelInvoker {
   private proc: child_process.ChildProcess | null = null;
   private rl: readline.Interface | null = null;
-  private spawnPromise: Promise<void> | null = null;
+  private disposed = false;
   private currentModel: string | null = null;
   private seq = 0;
   private pending: PendingPrompt | null = null;
@@ -80,18 +85,15 @@ export class RpcModelInvoker {
   }
 
   /** Run a one-shot prompt on the given model spec. Returns raw text or null. */
-  prompt(model: string, promptText: string, opts: {
-    timeoutMs: number;
-    signal?: AbortSignal;
-  }): Promise<string | null> {
+  prompt(model: string, promptText: string, opts: PromptOptions): Promise<string | null> {
     // Serialize prompts: one analysis at a time over the shared connection.
     // A rejected prior spawn must not poison this prompt.
     this.chain = enqueueSerialized(this.chain, () => this.runPrompt(model, promptText, opts));
     return this.chain;
   }
 
-  /** Kill the child process for model changes or idle reaping. */
-  kill(): void {
+  /** Retire the worker before releasing its slot to the next prompt. */
+  private kill(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -103,12 +105,12 @@ export class RpcModelInvoker {
     this.proc = null;
     this.rl?.close();
     this.rl = null;
-    this.pending = null;
-    this.spawnPromise = null;
+    this.settle(null);
   }
 
   /** Kill the child and remove its process-local configuration overlay. */
   dispose(): void {
+    this.disposed = true;
     this.kill();
     this.removeConfigOverlay();
   }
@@ -118,18 +120,19 @@ export class RpcModelInvoker {
   private async runPrompt(
     model: string,
     promptText: string,
-    opts: { timeoutMs: number; signal?: AbortSignal },
+    opts: PromptOptions,
   ): Promise<string | null> {
-    if (opts.signal?.aborted) return null;
+    if (this.disposed || opts.signal?.aborted) return null;
 
-    // Ensure the child runs with the requested model; respawn on spec change.
-    // (When the model matches and the child is healthy, reuse it as-is —
-    // extension loading and startup are paid once per host session.)
-    if (model !== this.currentModel || !this.isAlive) {
-      this.logger.log(`rpc: model change ${this.currentModel ?? "(none)"} -> ${model}, restarting`);
+    // Restart only when this request owns the RPC slot, including fresh retries.
+    if (opts.fresh || model !== this.currentModel || !this.isAlive) {
+      this.logger.log(`rpc: restarting invoker (${this.currentModel ?? "(none)"} -> ${model})`);
       this.kill();
-      this.spawnPromise = this.spawn(model);
-      await this.spawnPromise;
+      await this.spawn(model);
+      if (this.disposed || opts.signal?.aborted) {
+        this.kill();
+        return null;
+      }
     }
 
     // Cancel any pending idle reap — the child is active again.
@@ -145,32 +148,19 @@ export class RpcModelInvoker {
     const pending: PendingPrompt = { resolve, timer: undefined, deltaBuffer: "" };
     this.pending = pending;
 
-    // Reap the child after the idle window if no further prompt arrives.
     if (opts.timeoutMs > 0) {
       pending.timer = setTimeout(() => {
-        this.logger.log(`rpc: prompt ${id} timed out after ${opts.timeoutMs}ms, aborting`);
-        this.abort();
+        this.logger.log(`rpc: prompt ${id} timed out after ${opts.timeoutMs}ms, retiring worker`);
+        this.kill();
       }, opts.timeoutMs);
     }
 
-    promise.finally(() => {
-      // Prompt settled — arm the idle reaper for the next quiet window.
-      if (this.idleTimeoutMs > 0) {
-        this.idleTimer = setTimeout(() => {
-          this.logger.log(`rpc: idle ${this.idleTimeoutMs}ms, reaping child`);
-          this.kill();
-        }, this.idleTimeoutMs);
-      }
-    });
-
     const onAbort = () => {
       this.logger.log(`rpc: prompt ${id} aborted by signal`);
-      this.abort();
+      this.kill();
     };
-    if (opts.signal) {
-      if (opts.signal.aborted) onAbort();
-      else opts.signal.addEventListener("abort", onAbort, { once: true });
-    }
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const proc = this.proc;
 
     this.write({
       id,
@@ -178,7 +168,16 @@ export class RpcModelInvoker {
       message: promptText,
     });
 
-    return promise;
+    return promise.finally(() => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      // Only reap the child that served this prompt.
+      if (proc && this.proc === proc && this.idleTimeoutMs > 0) {
+        this.idleTimer = setTimeout(() => {
+          this.logger.log(`rpc: idle ${this.idleTimeoutMs}ms, reaping child`);
+          this.kill();
+        }, this.idleTimeoutMs);
+      }
+    });
   }
   /** Create a private, process-local OMP config overlay disabling quota-reset waits. */
   private createConfigOverlay(): string {
@@ -253,6 +252,7 @@ export class RpcModelInvoker {
 
     let ready = false;
     const onLine = (line: string) => {
+      if (this.proc !== proc) return;
       let frame: RpcFrame;
       try {
         frame = JSON.parse(line);
@@ -277,20 +277,18 @@ export class RpcModelInvoker {
       if (shouldClearProcRef(this.proc, proc)) {
         this.proc = null;
         this.rl = null;
-        this.spawnPromise = null;
+        if (ready) this.failPending(`process error: ${err.message}`);
       }
       if (!ready) reject(err);
-      else this.failPending(`process error: ${err.message}`);
     });
     proc.on("exit", (code, signal) => {
       this.logger.log(`rpc: process exited code=${code} signal=${signal} stderr=${stderrBuf.slice(-500)}`);
       if (shouldClearProcRef(this.proc, proc)) {
         this.proc = null;
         this.rl = null;
-        this.spawnPromise = null;
-        if (!ready) reject(new Error(`rpc process exited before ready (code ${code})`));
-        else this.failPending(`process exited (code ${code})`);
+        if (ready) this.failPending(`process exited (code ${code})`);
       }
+      if (!ready) reject(new Error(`rpc process exited before ready (code ${code})`));
     });
     return promise;
   }
@@ -361,21 +359,8 @@ export class RpcModelInvoker {
 
   /** Fail the in-flight prompt (process death). */
   private failPending(reason: string): void {
-    const p = this.pending;
-    this.pending = null;
-    clearTimeout(p?.timer);
     this.logger.log(`rpc: prompt failed: ${reason}`);
-    p?.resolve(null);
-  }
-
-  /** Send abort for the in-flight prompt. */
-  private abort(): void {
-    this.write({ type: "abort" });
-    // If the process never settles (e.g. stuck), force-fail after a grace period.
-    const p = this.pending;
-    if (p) {
-      setTimeout(() => this.settle(null), 5000);
-    }
+    this.settle(null);
   }
 
   /** Write one JSONL frame to the child stdin. */

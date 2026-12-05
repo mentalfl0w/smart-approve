@@ -162,13 +162,14 @@ export class ModelInvoker {
     if (!bin) return null;
 
     // Lazy-spawn the persistent RPC child on first use.
-    this.rpc ??= new RpcModelInvoker(bin, this.logger, this.rpcIdleTimeoutMs, ompHost);
+    const rpc = this.rpc ??= new RpcModelInvoker(bin, this.logger, this.rpcIdleTimeoutMs, ompHost);
 
-    const run = async (m: string): Promise<string | null> => {
+    const run = (m: string, fresh = false): Promise<string | null> => {
       this.logger.log(`runOneShotModel: rpc prompt model=${m}`);
-      return this.rpc!.prompt(m, prompt, {
+      return rpc.prompt(m, prompt, {
         timeoutMs: this.timeoutMs,
         signal,
+        fresh,
       });
     };
 
@@ -194,9 +195,8 @@ export class ModelInvoker {
         // a fresh child before falling through the chain.
         if (m === model && shouldRetryFresh(text, signal?.aborted === true)) {
           this.logger.log(`runOneShotModel: ${m} returned no text, retrying on a fresh child`);
-          this.rpc!.kill();
           try {
-            text = await run(m);
+            text = await run(m, true);
           } catch (e) {
             this.logger.log(`runOneShotModel: ${m} fresh-child retry failed (${e instanceof Error ? e.message : String(e)})`);
             text = null;
