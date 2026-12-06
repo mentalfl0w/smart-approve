@@ -7,6 +7,7 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { getI18n } from "./i18n.ts";
 import { HostResolver, ModelInvoker } from "./host.ts";
 import { Logger } from "./logger.ts";
+import { RpcModelInvoker } from "./rpc-invoker.ts";
 import type { ExtensionCtx, HostModelRegistry } from "./types.ts";
 import type { OmpNativeJudgmentSupport } from "./omp-native-judge-adapter.ts";
 
@@ -283,6 +284,108 @@ send({ type: "ready", protocolVersion: 1 });
     assert.deepEqual(result, { risk: "low", recommend: "allow" });
   } finally {
     invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function queuedRpcFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-queued-rpc-"));
+  const logger = new Logger(dir);
+  const held = Promise.withResolvers<void>();
+  logger.log = (message) => {
+    if (message === "rpc: extension_error: fixture is holding the prompt") held.resolve();
+  };
+  const fakeHost = path.join(dir, "fake-omp");
+  fs.writeFileSync(
+    fakeHost,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const readline = require("node:readline");
+const model = process.argv[process.argv.indexOf("--model") + 1];
+const marker = require("node:path").join(__dirname, "worker-started");
+const firstWorker = !fs.existsSync(marker);
+if (firstWorker) fs.writeFileSync(marker, "");
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "prompt") return;
+  if (frame.message === "hold") {
+    send({ type: "extension_error", error: "fixture is holding the prompt" });
+    return;
+  }
+  const lowRisk = frame.message === "first" ? model === "@tiny" : !firstWorker;
+  const verdict = lowRisk
+    ? { risk: "low", recommend: "allow" }
+    : { risk: "high", recommend: "deny" };
+  const messages = frame.message === "first" && firstWorker
+    ? []
+    : [{ role: "assistant", content: [{ type: "text", text: JSON.stringify(verdict) }] }];
+  send({ type: "agent_end", isTerminal: true, messages });
+});
+send({ type: "ready", protocolVersion: 1 });
+`,
+    { mode: 0o700 },
+  );
+  return { dir, logger, fakeHost, holdingPrompt: held.promise };
+}
+
+test("retrying an empty RPC verdict does not interrupt a queued analysis", { timeout: 2_000 }, async () => {
+  const { dir, logger, fakeHost } = queuedRpcFixture();
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const invoker = new ModelInvoker(host, logger, 0, 0);
+
+  try {
+    const results = await Promise.all([
+      invoker.invoke("first", "@tiny"),
+      invoker.invoke("second", "@tiny"),
+    ]);
+    assert.deepEqual(results, [
+      { risk: "low", recommend: "allow" },
+      { risk: "high", recommend: "deny" },
+    ]);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [interruption, timeoutMs] of [["cancelling", 0], ["timing out", 50]] as const) {
+  test(`${interruption} an RPC prompt retires an unresponsive worker before the next verdict`, { timeout: 2_000 }, async () => {
+    const { dir, logger, fakeHost, holdingPrompt } = queuedRpcFixture();
+    const rpc = new RpcModelInvoker(fakeHost, logger, 0);
+    const controller = timeoutMs === 0 ? new AbortController() : undefined;
+
+    try {
+      const active = rpc.prompt("@tiny", "hold", { timeoutMs, signal: controller?.signal });
+      const queued = rpc.prompt("@tiny", "second", { timeoutMs: 0 });
+      if (controller) {
+        await holdingPrompt;
+        controller.abort();
+      }
+      assert.deepEqual(await Promise.all([active, queued]), [
+        null,
+        '{"risk":"low","recommend":"allow"}',
+      ]);
+    } finally {
+      rpc.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("disposing the RPC invoker settles active and queued prompts without a verdict", { timeout: 2_000 }, async () => {
+  const { dir, logger, fakeHost, holdingPrompt } = queuedRpcFixture();
+  const rpc = new RpcModelInvoker(fakeHost, logger, 0);
+
+  try {
+    const active = rpc.prompt("@tiny", "hold", { timeoutMs: 0 });
+    await holdingPrompt;
+    const queued = rpc.prompt("@tiny", "second", { timeoutMs: 0 });
+    rpc.dispose();
+    assert.deepEqual(await Promise.all([active, queued]), [null, null]);
+  } finally {
+    rpc.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
