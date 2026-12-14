@@ -54,7 +54,11 @@ export interface SmartApproveConfig {
    *  Default 10 minutes. */
   rpcIdleTimeoutMs: number;
   /** Chat role alias/provider/id, or an exact provider/model-id registered as
-   *  a Pi classifier or OMP native judgment model. Default @tiny. */
+   *  a Pi classifier or OMP native judgment model. Default @tiny.
+   *  `@current` is plugin-local and strict current-only: it follows the live
+   *  session model (OMP today) at its exact provider/model-id, never falls back
+   *  to an alias, and returns no verdict when no live model is exposed or the
+   *  current attempt fails. */
   model: string;
 }
 

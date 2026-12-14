@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { getI18n } from "./i18n.ts";
-import { HostResolver, ModelInvoker } from "./host.ts";
+import { CURRENT_MODEL_SELECTOR, HostResolver, ModelInvoker } from "./host.ts";
 import { Logger } from "./logger.ts";
 import { RpcModelInvoker } from "./rpc-invoker.ts";
 import type { ExtensionCtx, HostModelRegistry } from "./types.ts";
@@ -34,6 +34,155 @@ function makeForbiddenRpcHost(logger: Logger): HostResolver {
   };
   return host;
 }
+
+function currentChatModel() {
+  return {
+    ...getBundledModel("openrouter", "~typesafe/jev-latest"),
+    id: "gpt-5.5",
+    provider: "openai-codex",
+    api: "openai-codex-responses",
+    kind: "chat" as const,
+  };
+}
+
+function contextWithModel(model: ExtensionCtx["model"]): ExtensionCtx {
+  return {
+    hasUI: true,
+    model,
+    ui: {
+      confirm: async () => true,
+      setStatus: () => undefined,
+    },
+  };
+}
+
+function readSpawnedModels(dir: string): string[] {
+  return fs.readFileSync(path.join(dir, "models"), "utf8").trim().split("\n");
+}
+
+function writeSelectorEchoHost(dir: string, verdict: string): string {
+  const fakeHost = path.join(dir, "fake-omp");
+  fs.writeFileSync(
+    fakeHost,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const model = process.argv[process.argv.indexOf("--model") + 1];
+fs.writeFileSync(path.join(__dirname, "model"), model);
+const verdict = ${JSON.stringify(verdict)};
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "prompt") return;
+  send({
+    type: "agent_end",
+    isTerminal: true,
+    messages: [{ role: "assistant", content: [{ type: "text", text: verdict }] }],
+  });
+});
+send({ type: "ready", protocolVersion: 1 });
+`,
+    { mode: 0o700 },
+  );
+  return fakeHost;
+}
+
+function writeFailingCurrentHost(dir: string, currentSpec: string): string {
+  const fakeHost = path.join(dir, "fake-omp");
+  fs.writeFileSync(
+    fakeHost,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const args = process.argv.slice(2);
+const modelIndex = args.indexOf("--model");
+const model = modelIndex < 0 ? "" : args[modelIndex + 1];
+fs.appendFileSync(path.join(__dirname, "models"), model + "\\n");
+const currentSpec = ${JSON.stringify(currentSpec)};
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "prompt") return;
+  if (model === currentSpec) {
+    send({ type: "response", command: "prompt", success: false, error: "usage limit exhausted" });
+    return;
+  }
+  send({ type: "response", command: "prompt", success: true, data: { agentInvoked: true } });
+  send({
+    type: "agent_end",
+    isTerminal: true,
+    messages: [{ role: "assistant", content: [{ type: "text", text: "{\\"risk\\":\\"low\\",\\"recommend\\":\\"allow\\"}" }] }],
+  });
+});
+send({ type: "ready", protocolVersion: 1 });
+`,
+    { mode: 0o700 },
+  );
+  return fakeHost;
+}
+
+function writeEmptyThenVerdictHost(dir: string): string {
+  const fakeHost = path.join(dir, "fake-omp");
+  fs.writeFileSync(
+    fakeHost,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const model = process.argv[process.argv.indexOf("--model") + 1];
+fs.appendFileSync(path.join(__dirname, "models"), model + "\\n");
+const marker = path.join(__dirname, "worker-started");
+const firstWorker = !fs.existsSync(marker);
+if (firstWorker) fs.writeFileSync(marker, "");
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "prompt") return;
+  const messages = firstWorker
+    ? []
+    : [{ role: "assistant", content: [{ type: "text", text: "{\\"risk\\":\\"low\\",\\"recommend\\":\\"allow\\"}" }] }];
+  send({ type: "agent_end", isTerminal: true, messages });
+});
+send({ type: "ready", protocolVersion: 1 });
+`,
+    { mode: 0o700 },
+  );
+  return fakeHost;
+}
+
+function writeTextHost(dir: string, text: string): string {
+  const fakeHost = path.join(dir, "fake-omp");
+  fs.writeFileSync(
+    fakeHost,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const model = process.argv[process.argv.indexOf("--model") + 1];
+fs.appendFileSync(path.join(__dirname, "models"), model + "\\n");
+const text = ${JSON.stringify(text)};
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "prompt") return;
+  send({
+    type: "agent_end",
+    isTerminal: true,
+    messages: [{ role: "assistant", content: [{ type: "text", text }] }],
+  });
+});
+send({ type: "ready", protocolVersion: 1 });
+`,
+    { mode: 0o700 },
+  );
+  return fakeHost;
+}
+
+test("CURRENT_MODEL_SELECTOR pins the plugin-local @current literal", () => {
+  assert.equal(CURRENT_MODEL_SELECTOR, "@current");
+});
 
 test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classify", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-pi-classifier-"));
@@ -185,6 +334,412 @@ test("registered OMP chat models keep the chat RPC path", async () => {
     );
     assert.equal(result, null);
     assert.equal(rpcResolved, true);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current resolves the live OMP chat model to an exact chat RPC selector", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-chat-"));
+  const logger = new Logger(dir);
+  const fakeHost = path.join(dir, "fake-omp");
+  fs.writeFileSync(
+    fakeHost,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const model = process.argv[process.argv.indexOf("--model") + 1];
+fs.writeFileSync(path.join(__dirname, "model"), model);
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "prompt") return;
+  send({
+    type: "agent_end",
+    isTerminal: true,
+    messages: [{ role: "assistant", content: [{ type: "text", text: "{\\"risk\\":\\"low\\",\\"recommend\\":\\"allow\\"}" }] }],
+  });
+});
+send({ type: "ready", protocolVersion: 1 });
+`,
+    { mode: 0o700 },
+  );
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const chatModel = {
+    ...getBundledModel("openrouter", "~typesafe/jev-latest"),
+    id: "gpt-5.5",
+    provider: "openai-codex",
+    api: "openai-codex-responses",
+    kind: "chat" as const,
+  };
+  const registry: HostModelRegistry = {
+    find: () => chatModel,
+    resolver: () => "registry-token",
+    resolveModelHeaders: async () => undefined,
+  };
+  const invoker = new ModelInvoker(host, logger, 1_000, 0, async () => ({
+    isJudgmentApi: () => false,
+  }));
+  const ctx = contextWithRegistry(registry);
+  ctx.model = chatModel;
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    assert.equal(fs.readFileSync(path.join(dir, "model"), "utf8"), "openai-codex/gpt-5.5");
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current routes a live judge model through native judgment without chat RPC", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-judge-"));
+  const logger = new Logger(dir);
+  const model = {
+    ...getBundledModel("openrouter", "~typesafe/jev-latest"),
+    kind: "judge" as const,
+  };
+  let findArgs: { provider: string; modelId: string } | undefined;
+  const resolverModels: unknown[] = [];
+  const headerModels: unknown[] = [];
+  let factoryModel: unknown;
+  let factoryApiKey: unknown;
+  let factoryHeaders: unknown;
+  const registry: HostModelRegistry = {
+    find: (provider, modelId) => {
+      findArgs = { provider, modelId };
+      return model;
+    },
+    resolver: (candidate) => {
+      resolverModels.push(candidate);
+      return "registry-token";
+    },
+    resolveModelHeaders: async (candidate) => {
+      headerModels.push(candidate);
+      return { "x-model-route": "catalog" };
+    },
+  };
+  const support: OmpNativeJudgmentSupport = {
+    isJudgmentApi: (api) => api === model.api,
+    createNativeJudge: (factoryModelArg, connection) => {
+      factoryModel = factoryModelArg;
+      factoryApiKey = connection.apiKey;
+      factoryHeaders = connection.headers;
+      return {
+        judge: async () => ({
+          answers: {
+            risk: { type: "choice", choice: "high" },
+            recommend: { type: "choice", choice: "deny" },
+          },
+        }),
+      };
+    },
+  };
+  const invoker = new ModelInvoker(makeForbiddenRpcHost(logger), logger, 1_000, 0, async () => support);
+  const ctx = contextWithRegistry(registry);
+  ctx.model = model;
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(result, { risk: "high", recommend: "deny" });
+    assert.deepEqual(findArgs, { provider: model.provider, modelId: model.id });
+    assert.deepEqual(resolverModels, [model]);
+    assert.deepEqual(headerModels, [model]);
+    assert.equal(factoryModel, model);
+    assert.equal(factoryApiKey, "registry-token");
+    assert.deepEqual(factoryHeaders, { "x-model-route": "catalog" });
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current fails closed when the host exposes no session model", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-missing-"));
+  const logger = new Logger(dir);
+  let rpcResolved = false;
+  const host = new HostResolver(logger);
+  host.resolve = () => {
+    rpcResolved = true;
+    return null;
+  };
+  let nativeAttempts = 0;
+  const registry: HostModelRegistry = {
+    getModelOfType: () => {
+      nativeAttempts += 1;
+      return undefined;
+    },
+    find: () => {
+      nativeAttempts += 1;
+      return undefined;
+    },
+  };
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      contextWithRegistry(registry),
+    );
+    assert.equal(result, null);
+    assert.equal(nativeAttempts, 0);
+    assert.equal(rpcResolved, false);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current chat model reaches chat RPC without a model registry", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-no-registry-"));
+  const logger = new Logger(dir);
+  const chatModel = currentChatModel();
+  const fakeHost = writeSelectorEchoHost(dir, '{"risk":"low","recommend":"allow"}');
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      contextWithModel(chatModel),
+    );
+    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    assert.equal(
+      fs.readFileSync(path.join(dir, "model"), "utf8"),
+      `${chatModel.provider}/${chatModel.id}`,
+    );
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current chat model keeps the exact selector when registry.find misses", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-find-miss-"));
+  const logger = new Logger(dir);
+  const chatModel = currentChatModel();
+  const fakeHost = writeSelectorEchoHost(dir, '{"risk":"low","recommend":"allow"}');
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const registry: HostModelRegistry = { find: () => undefined };
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+  const ctx = contextWithRegistry(registry);
+  ctx.model = chatModel;
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    assert.equal(
+      fs.readFileSync(path.join(dir, "model"), "utf8"),
+      `${chatModel.provider}/${chatModel.id}`,
+    );
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current classifier model receives exact classifier lookup arguments", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-classifier-"));
+  const logger = new Logger(dir);
+  const classifierModel = { id: "jev-latest", provider: "typesafe", type: "classifier" };
+  let lookupArgs: { type: string; provider: string; modelId: string } | undefined;
+  let classifiedModel: unknown;
+  const registry: HostModelRegistry = {
+    getModelOfType: (type, provider, modelId) => {
+      lookupArgs = { type, provider, modelId };
+      return classifierModel;
+    },
+    classify: async (model) => {
+      classifiedModel = model;
+      return {
+        stopReason: "stop",
+        answers: {
+          risk: { type: "choice", choice: "low", probabilities: {}, confidence: 1 },
+          recommend: { type: "choice", choice: "allow", probabilities: {}, confidence: 1 },
+        },
+      };
+    },
+  };
+  const currentModel = getBundledModel("typesafe", "jev-latest");
+  const invoker = new ModelInvoker(makeForbiddenRpcHost(logger), logger, 1_000, 0);
+  const ctx = contextWithRegistry(registry);
+  ctx.model = currentModel;
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    assert.deepEqual(lookupArgs, { type: "classifier", provider: "typesafe", modelId: "jev-latest" });
+    assert.equal(classifiedModel, classifierModel);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current resolved spec failure does not fall back to aliases", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-strict-"));
+  const logger = new Logger(dir);
+  const chatModel = currentChatModel();
+  const currentSpec = `${chatModel.provider}/${chatModel.id}`;
+  const fakeHost = writeFailingCurrentHost(dir, currentSpec);
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      contextWithModel(chatModel),
+    );
+    assert.equal(result, null);
+    assert.deepEqual(readSpawnedModels(dir), [currentSpec, currentSpec]);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current empty text retries the same current spec on a fresh child", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-retry-"));
+  const logger = new Logger(dir);
+  const chatModel = currentChatModel();
+  const currentSpec = `${chatModel.provider}/${chatModel.id}`;
+  const fakeHost = writeEmptyThenVerdictHost(dir);
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      contextWithModel(chatModel),
+    );
+    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    assert.deepEqual(readSpawnedModels(dir), [currentSpec, currentSpec]);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current non-JSON text returns no verdict without alias fallback", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-non-json-"));
+  const logger = new Logger(dir);
+  const chatModel = currentChatModel();
+  const currentSpec = `${chatModel.provider}/${chatModel.id}`;
+  const fakeHost = writeTextHost(dir, "not json");
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      contextWithModel(chatModel),
+    );
+    assert.equal(result, null);
+    assert.deepEqual(readSpawnedModels(dir), [currentSpec]);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current whitespace-only text returns no verdict without alias fallback", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-whitespace-"));
+  const logger = new Logger(dir);
+  const chatModel = currentChatModel();
+  const currentSpec = `${chatModel.provider}/${chatModel.id}`;
+  const fakeHost = writeTextHost(dir, "   ");
+  const host = new HostResolver(logger);
+  host.resolve = () => fakeHost;
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+
+  try {
+    const result = await invoker.analyze(
+      subject,
+      "Shell command",
+      behaviorLabels,
+      contextSection,
+      translations,
+      CURRENT_MODEL_SELECTOR,
+      undefined,
+      contextWithModel(chatModel),
+    );
+    assert.equal(result, null);
+    assert.deepEqual(readSpawnedModels(dir), [currentSpec, currentSpec]);
   } finally {
     invoker.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
