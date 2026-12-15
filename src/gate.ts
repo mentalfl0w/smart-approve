@@ -126,6 +126,8 @@ export abstract class ToolGate {
     signal: AbortSignal | undefined,
     ctx: ExtensionCtx,
   ): Promise<GateAuthorization> {
+    if (!this.deps.config.enabled) return { allowed: true };
+
     const { logger, lang } = this.deps;
     const subject = this.extractSubject(params);
     if (!subject.trim()) return { allowed: true };

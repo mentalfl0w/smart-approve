@@ -64,12 +64,16 @@ Switch at runtime from the TUI (or RPC client) — no restart needed, and the ch
 /smart-approve              # toggle interactive <-> auto
 /smart-approve auto         # switch to auto
 /smart-approve interactive  # switch to interactive
-/smart-approve status       # show mode, thresholds, coverage
+/smart-approve off          # bypass every review gate (mode preserved)
+/smart-approve on           # re-enable review gates
+/smart-approve status       # show enabled state, mode, thresholds, coverage
 ```
+
+`/smart-approve off` flips the `enabled` master switch at runtime: all gates, dialogs, protected-path checks, and proc-input checks pass through, while the configured mode stays untouched. `/smart-approve on` restores them. Both settings are written to `smart-approve.json` on a best-effort basis; write failures are logged rather than retried. The command remains registered when the file starts with `enabled: false`, so `/smart-approve on` can restore it later.
 
 `/smart-approve status` reports `proc-input=tracked` for shell/Python/JavaScript, `shell-only` when Eval coverage is disabled, and `false` when the host exposes no tracked `write proc://` path.
 
-The current mode is also shown as a persistent status-bar chip. The command writes only the changed keys back to `smart-approve.json` — every other user-edited field is preserved.
+The current mode is shown as a persistent status-bar chip, or `off` while disabled. The command writes only the changed keys back to `smart-approve.json` — every other user-edited field is preserved.
 
 Auto-mode decision rules:
 
@@ -303,7 +307,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 
 | Field | Default | Description |
 |---|---|---|
-| `enabled` | `true` | Master switch |
+| `enabled` | `true` | Master switch. `false` bypasses all gates. Switchable at runtime via `/smart-approve off` / `on` (persisted) |
 | `mode` | `"interactive"` | `"interactive"` (model recommendation + dialog) or `"auto"` (valid model verdict decides ordinary operations; critical operations always ask). Switchable at runtime via `/smart-approve` |
 | `autoBlockRisk` | `"high"` | Auto mode: a valid model verdict with risk at or above this level blocks (`"high"` or `"medium"`) |
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |

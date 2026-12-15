@@ -128,7 +128,7 @@ export function getConfigDir(): string {
 
 /** Keys that may be changed at runtime (written back to disk on persist). */
 const PERSISTABLE_KEYS: readonly (keyof SmartApproveConfig)[] = [
-  "mode", "autoBlockRisk", "autoFallback", "autoInHeadless", "coverage",
+  "enabled", "mode", "autoBlockRisk", "autoFallback", "autoInHeadless", "coverage",
 ];
 
 /**

@@ -43,6 +43,7 @@ export interface I18nLang {
   systemSensitivePathLabel: string;
   systemSensitivePathBehavior: string;
   modeSwitched: (mode: string) => string;
+  enabledSwitched: (enabled: boolean) => string;
   cmdHelp: string;
   autoFallbackDeprecated: string;
   promptIntro: string;
@@ -111,7 +112,8 @@ const I18N: Record<Lang, I18nLang> = {
     systemSensitivePathLabel: "系统敏感文件或设备写入",
     systemSensitivePathBehavior: "请求写入系统敏感文件或设备",
     modeSwitched: (mode) => `[smart-approve] 已切换到 ${mode === "auto" ? "auto 模式（模型有效判断按风险阈值自动裁决；无有效判断或高风险操作时人工确认）" : "interactive 模式（危险操作弹窗确认）"}`,
-    cmdHelp: "用法: /smart-approve auto | interactive | status（无参数时切换模式）",
+    enabledSwitched: (enabled) => `[smart-approve] 已${enabled ? "启用（审查与拦截恢复生效）" : "关闭（跳过所有审查与拦截；模式保持不变）"}`,
+    cmdHelp: "用法: /smart-approve auto | interactive | off | on | status（无参数时切换模式）",
     autoFallbackDeprecated: "[smart-approve] 配置项 autoFallback 已弃用：模型没有有效判断时，有界面会要求人工确认，无界面则阻断。该键仍会保留但不再影响裁决，可从 smart-approve.json 移除。",
     promptIntro: "你是 shell 命令风险分析器。分析下面这条命令，给出风险评估。",
     promptContext: "会话上下文",
@@ -174,7 +176,8 @@ const I18N: Record<Lang, I18nLang> = {
     systemSensitivePathLabel: "System-sensitive file or device write",
     systemSensitivePathBehavior: "Requests a write to a system-sensitive file or device",
     modeSwitched: (mode) => `[smart-approve] Switched to ${mode === "auto" ? "auto mode (valid model verdicts decide by threshold; manual confirmation when no verdict is available or the operation is critical)" : "interactive mode (dialogs for dangerous ops)"}`,
-    cmdHelp: "Usage: /smart-approve auto | interactive | status (no args toggles the mode)",
+    enabledSwitched: (enabled) => `[smart-approve] ${enabled ? "Enabled (review gates active)" : "Disabled (all review and blocking bypassed; mode unchanged)"}`,
+    cmdHelp: "Usage: /smart-approve auto | interactive | off | on | status (no args toggles the mode)",
     autoFallbackDeprecated: "[smart-approve] autoFallback is deprecated: when the model has no usable verdict, a UI session asks you and a headless session blocks. The key is preserved in config but no longer affects decisions.",
     promptIntro: "You are a shell command risk analyzer. Analyze the following command and provide a risk assessment.",
     promptContext: "Session context",
