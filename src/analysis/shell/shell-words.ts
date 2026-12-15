@@ -296,8 +296,8 @@ export function stripShellSubstitutions(
 
 
 
-export function commandAndArgs(segment: string): { name: string; args: string[] } | undefined {
-  const tokens = shellWords(segment) ?? roughTokenize(segment);
+export function commandAndArgs(segment: string, omitRedirects = false): { name: string; args: string[] } | undefined {
+  const tokens = shellWords(segment, omitRedirects) ?? roughTokenize(segment);
   let index = 0;
 
   while (index < tokens.length) {

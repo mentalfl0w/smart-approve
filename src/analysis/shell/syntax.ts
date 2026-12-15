@@ -28,11 +28,12 @@ export function executableSource(source: string): string {
 
 /** Return word boundaries from the syntax tree without expanding variables.
  * Preserve quoting so downstream wrapper rules can inspect the source tokens. */
-export function shellWords(text: string): string[] | undefined {
+export function shellWords(text: string, omitRedirects = false): string[] | undefined {
   const node = simpleCommand(text);
-  if (!node?.name || node.prefix.length || node.redirects.length) return;
+  if (!node?.name || (!omitRedirects && (node.prefix.length || node.redirects.length))) return;
   const words = [node.name.text];
   for (const arg of node.suffix) {
+    if (omitRedirects && arg.type === "Redirect") continue;
     if (arg.type !== "Word") return;
     words.push(arg.text);
   }

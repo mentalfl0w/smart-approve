@@ -195,6 +195,7 @@ These behaviors have no auto verdict and no static block: the model analysis is 
 - Fork bombs
 - Remote fetch-and-execute (`curl|sh`)
 - References to `/etc/shadow` or `/etc/sudoers` (Bash always; Eval when process-spawn intent is detected), and writes to `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/hosts` (Bash, Eval, and file tools)
+- Literal file destinations of `tee`, `cp`, `mv` and `install` use the same system-file and device checks as shell output redirections. A separate redirection such as `2>/dev/null` does not replace the command's own destination.
 - Writes to raw block devices (`/dev/sd*`, `/dev/nvme*`, …) through Bash, Eval, and file tools
 - Disk format (`mkfs`, `dd` to block device)
 - Shutdown / reboot

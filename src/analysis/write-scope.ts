@@ -10,18 +10,17 @@ export interface WriteTarget {
   protected: boolean;
 }
 
-function systemSensitive(candidate: string): boolean {
+/** Shared literal targets for file tools, Eval writes and shell destinations. */
+export function systemWriteKind(candidate: string): "file" | "device" | undefined {
   const normalized = candidate.replace(/\\/g, "/");
-  return (
-    /^(?:\/private)?\/etc\/(?:passwd|shadow|sudoers|hosts)(?:$|[./])/i.test(normalized) ||
-    /^\/dev\/(?:sd[a-z]\d*|nvme\d+(?:n\d+)?(?:p\d+)?|disk\d+(?:s\d+)?|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|mmcblk\d+(?:p\d+)?|mapper\/[^/]+|md\d+|sg\d+|st\d+|nst\d+)$/i.test(normalized)
-  );
+  if (/^(?:\/private)?\/etc\/(?:passwd|shadow|sudoers|hosts)(?:$|[./])/i.test(normalized)) return "file";
+  if (/^\/dev\/(?:sd[a-z]\d*|nvme\d+(?:n\d+)?(?:p\d+)?|disk\d+(?:s\d+)?|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|mmcblk\d+(?:p\d+)?|mapper\/[^/]+|md\d+|sg\d+|st\d+|nst\d+)$/i.test(normalized)) return "device";
 }
 
 /** Keep the requested and resolved paths together from analysis through approval. */
 export function inspectWrite(input: string, cwd: string, matcher?: PathMatcher): WriteTarget {
   const paths = resolveFilesystemPathCandidates(input, cwd);
-  const system = paths.some(systemSensitive);
+  const system = paths.some(systemWriteKind);
   return {
     input, cwd, paths, system,
     protected: !system && !!matcher?.isProtected(input, cwd, paths),

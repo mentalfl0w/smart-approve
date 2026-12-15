@@ -1,3 +1,4 @@
+import { systemWriteKind } from "../write-scope";
 import { executableSource } from "./syntax";
 import * as path from "node:path";
 import { isUnresolvedCwd, reviewShellCwd, UNRESOLVED_CWD_LABEL } from "./cwd";
@@ -216,6 +217,26 @@ const MANDATORY_REVIEW_BEHAVIORS: Record<string, true> = {
   "analysis-limit-exceeded": true,
 };
 
+/** Keep redirection operands separate from the command's own output files. */
+function writeOperands(name: string, args: string[], segment: string): string[] {
+  if (!["tee", "cp", "mv", "install", "sed", "perl"].includes(name)) return [];
+  if (/[<>]/.test(segment)) args = commandAndArgs(segment, true)?.args ?? args;
+  // A plain sed print range reads its file. Scripts with edit flags or
+  // other instructions stay on the conservative path.
+  if (name === "sed" && args.length === 3 && args[0] === "-n" &&
+      /^(?:\d+(?:,(?:\d+|\$))?)?p$/.test(args[1])) return [];
+  const operands = args.filter(arg => !arg.startsWith("-"));
+  return name === "tee" ? operands : operands.slice(-1);
+}
+
+function recordWrite(behaviors: Set<string>, target: string, redirect = false): void {
+  const kind = systemWriteKind(target);
+  if (kind || (redirect && /^\/(?:proc|sys)(?:\/|$)/i.test(target.replace(/\\/g, "/")))) {
+    behaviors.add("write-sensitive-file");
+  }
+  if (kind === "device") behaviors.add("write-block-device");
+}
+
 /** Normalize shell input without treating `#` inside quotes as a comment. */
 function normalize(cmd: string): string {
   return stripShellComments(cmd).trim();
@@ -308,7 +329,6 @@ export function analyzeCommand(
           behaviorSet.add("permission-change-system");
         }
       }
-      const destination = positional[positional.length - 1];
       const recursiveForce = name === "rm" && hasRecursiveForceFlags(args);
       if (recursiveForce) {
         recursiveDeletes.push({ segment, targets: positional, cwd: segmentCwd });
@@ -358,12 +378,9 @@ export function analyzeCommand(
       if (accountReference === "passwd") {
         behaviorSet.add("sensitive-file-read");
       }
-      const writesSensitiveFile =
-        (name === "tee" && positional.some((arg) => /^\/etc\/(?:passwd|shadow|sudoers|hosts)$/i.test(arg))) ||
-        (["cp", "mv", "install", "sed", "perl"].includes(name) &&
-          destination !== undefined &&
-          /^\/etc\/(?:passwd|shadow|sudoers|hosts)$/i.test(destination));
-      if (writesSensitiveFile) behaviorSet.add("write-sensitive-file");
+      for (const target of writeOperands(name, args, segment)) {
+        recordWrite(behaviorSet, target);
+      }
       const ddTarget = args.find((arg) => /^of=/.test(arg))?.slice(3);
       if (ddTarget && targetsSystemPath(ddTarget, segmentCwd)) {
         behaviorSet.add("dd-write");
@@ -401,14 +418,7 @@ export function analyzeCommand(
       }
 
       for (const target of redirectionTargets(segment)) {
-        const normalized = target.replace(/\\/g, "/");
-        const sensitiveSystemWrite =
-          /^(?:\/private)?\/etc\/(?:passwd|shadow|sudoers|hosts)(?:$|[./])/i.test(normalized) ||
-          /^\/(?:proc|sys)(?:\/|$)/i.test(normalized);
-        const blockDeviceWrite =
-          /^\/dev\/(?:sd[a-z]\d*|nvme\d+(?:n\d+)?(?:p\d+)?|disk\d+(?:s\d+)?|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|mmcblk\d+(?:p\d+)?|mapper\/[^/]+|md\d+|sg\d+|st\d+|nst\d+)$/i.test(normalized);
-        if (sensitiveSystemWrite || blockDeviceWrite) behaviorSet.add("write-sensitive-file");
-        if (blockDeviceWrite) behaviorSet.add("write-block-device");
+        recordWrite(behaviorSet, target, true);
       }
 
       if (name === "cd") {

@@ -678,3 +678,28 @@ test("git clean distinguishes preview flags from pathspecs and exclusions", () =
   }
   assert.ok(analyzeCommand("git clean -nd && git clean -fd").behaviors.includes("git-clean"));
 });
+
+test("literal shell outputs agree on protected system files and device destinations", () => {
+  for (const path of ["/etc/hosts", "/private/etc/hosts", "/etc/sudoers.d/example", "/dev/disk2", "/dev/nvme0n1p1"]) {
+    for (const command of [
+      `printf sample > '${path}'`, `tee note '${path}'`, `cp local '${path}' 2>/dev/null`,
+      `mv local '${path}'`, `install -m 600 local '${path}'`,
+    ]) {
+      const analysis = analyzeCommand(command);
+      assert.equal(analysis.requiresUserApproval, true, command);
+      assert.ok(analysis.behaviors.includes("write-sensitive-file"), command);
+      assert.equal(analysis.behaviors.includes("write-block-device"), path.startsWith("/dev/"), command);
+    }
+  }
+});
+
+test("a read-only file operand does not count as the output destination", () => {
+  for (const command of [
+    "cp /etc/hosts copy", "tee copy < /etc/hosts", "sed -n '1,10p' /etc/hosts", "cp /dev/disk2 copy",
+  ]) {
+    assert.ok(!analyzeCommand(command).behaviors.includes("write-sensitive-file"), command);
+  }
+  assert.equal(analyzeCommand("sed -n '1p' /etc/shadow").requiresUserApproval, true);
+  assert.equal(analyzeCommand("sed -i 's/a/b/' /etc/hosts").requiresUserApproval, true);
+  assert.equal(analyzeCommand("sed -n '1p' /etc/hosts > /etc/hosts").requiresUserApproval, true);
+});
