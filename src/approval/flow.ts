@@ -13,7 +13,7 @@
  */
 
 import type { AgentToolResult, ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
-import { sessionIdOf, type SessionLifetimes } from "../runtime/session";
+import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
 import type { AutoDecisionPolicy, PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
@@ -98,6 +98,10 @@ export type ApprovalSource =
   | "no-verdict"
   | "aborted";
 
+export function cancelledResult(): AgentToolResult {
+  return { content: [{ type: "text", text: "(aborted)" }], details: { aborted: true } };
+}
+
 export type ApprovalOutcome =
   | { allowed: true; source: "allowlist" | "model" | "user" }
   | { allowed: false; source: ApprovalSource; result: AgentToolResult };
@@ -138,7 +142,7 @@ export class ApprovalFlow {
 
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.deps.lifetimes?.signal(sessionId);
-    if (lifetime) signal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+    signal = reviewSignal(signal, ctx.signal, lifetime);
     if (signal?.aborted) return this.aborted();
 
     // Remembered decisions are human decisions; they are honored before the
@@ -314,7 +318,9 @@ export class ApprovalFlow {
       t,
       remember,
       request.rememberScope,
+      signal,
     );
+    if (signal?.aborted) return this.aborted();
     if (!outcome.ok) {
       logger.log(`${request.toolName}: user denied — ${request.label}`);
       return {
@@ -326,14 +332,6 @@ export class ApprovalFlow {
           source: "user",
         }),
       };
-    }
-
-    // The host can abort the tool call while the dialog is open, and the
-    // pending prompt may still resolve with an allow afterwards.  A cancelled
-    // call must neither execute nor record a remembered decision.
-    if (signal?.aborted) {
-      logger.log(`${request.toolName}: aborted after approval dialog, not executing — ${request.label}`);
-      return this.aborted();
     }
 
     if (outcome.remember === "session") {
@@ -374,7 +372,7 @@ export class ApprovalFlow {
     return {
       allowed: false,
       source: "aborted",
-      result: { content: [{ type: "text", text: "(aborted)" }], details: { aborted: true } },
+      result: cancelledResult(),
     };
   }
 

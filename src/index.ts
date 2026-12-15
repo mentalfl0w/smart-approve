@@ -17,7 +17,8 @@ import type {
 import { Logger } from "./runtime/logger";
 import { detectLang, getI18n } from "./i18n";
 import { ProtectedPathMatcher } from "./analysis/paths";
-import { SessionLifetimes, sessionIdOf } from "./runtime/session";
+import { waitForDialog } from "./approval/dialog";
+import { reviewSignal, SessionLifetimes, sessionIdOf } from "./runtime/session";
 import { ConfigStore, getConfigDir } from "./runtime/config";
 import { AllowList } from "./approval/allowlist";
 import { SessionContextGatherer } from "./models/context";
@@ -229,9 +230,10 @@ class SmartApprove {
       const enabled = toggle[1] === "on";
       const persist = !!toggle[2];
       if (persist && !enabled) {
-        const lifetime = this.lifetimes.signal(sessionId);
-        if (!ctx.hasUI || !(await ctx.ui.confirm(this.t.disableTitle, this.t.disableBody)) ||
-            lifetime.aborted || ctx.signal?.aborted || sessionIdOf(ctx) !== sessionId) {
+        const signal = reviewSignal(this.lifetimes.signal(sessionId), ctx.signal);
+        const approved = ctx.hasUI && await waitForDialog(signal, () =>
+          ctx.ui.confirm(this.t.disableTitle, this.t.disableBody, { signal }));
+        if (approved !== true || signal?.aborted || sessionIdOf(ctx) !== sessionId) {
           ctx.ui.notify?.(this.t.disableCancelled, "warning");
           return;
         }

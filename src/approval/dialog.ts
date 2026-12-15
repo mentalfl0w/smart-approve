@@ -19,28 +19,67 @@ export function formatAnalysis(analysis: RiskAnalysis | null, t: I18n): string |
   return lines.length ? lines.join("\n") : null;
 }
 
-/** Offer only the scopes that the caller can actually remember. */
+/** Pass cancellation to the host and stop waiting even on older hosts
+ * that ignore it. A closed, failed or cancelled prompt grants nothing. */
+export async function waitForDialog<T>(
+  signal: AbortSignal | undefined,
+  show: () => Promise<T>,
+): Promise<T | undefined> {
+  if (signal?.aborted) return;
+  const closed = Promise.withResolvers<undefined>();
+  const cancel = () => closed.resolve(undefined);
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const answer = await Promise.race([show(), closed.promise]);
+    return signal?.aborted ? undefined : answer;
+  } catch {
+    return undefined;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+type Answer = { ok: boolean; remember: RememberChoice };
+const denied: Answer = { ok: false, remember: "none" };
+
+/** Preserve exact-command and multi-file permanent grants in the selector.
+ * OMP's optional native approval dialog covers once and session decisions. */
 export async function confirmWithRemember(
   ctx: ExtensionCtx,
   title: string,
   body: string,
   t: I18n,
   rememberDecisions: boolean,
-  scope: "session" | "both" = "both",
-): Promise<{ ok: boolean; remember: RememberChoice }> {
-  if (!rememberDecisions || typeof ctx.ui.select !== "function") {
-    const ok = await ctx.ui.confirm(title, body);
-    return { ok, remember: "none" };
+  scope: "session" | "both",
+  signal?: AbortSignal,
+): Promise<Answer> {
+  const { ui } = ctx;
+  const full = title + "\n\n" + body;
+  if (ui.approve && (!rememberDecisions || scope === "session" || !ui.select)) {
+    const prompt = {
+      full, compact: full,
+      ...(rememberDecisions ? { session: t.sessionAllow } : {}),
+    };
+    const answer = await waitForDialog(signal, () => ui.approve!(prompt, { signal }));
+    if (answer === "once") return { ok: true, remember: "none" };
+    if (answer === "session" && rememberDecisions) return { ok: true, remember: "session" };
+    return denied;
+  }
+
+  if (!rememberDecisions || !ui.select) {
+    const ok = await waitForDialog(signal, () => ui.confirm(title, body, { signal }));
+    return { ok: ok === true, remember: "none" };
   }
 
   const choices = [t.onceAllow, t.sessionAllow];
   if (scope === "both") choices.push(t.permanentAllow);
   choices.push(t.deny);
-  const selected = await ctx.ui.select(title + "\n\n" + body, choices);
+  const selected = await waitForDialog(signal, () => ui.select!(full, choices, {
+    signal, approval: true, blockedKind: "permission",
+  }));
   const choice = typeof selected === "number" ? choices[selected] : selected;
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
   if (choice === t.sessionAllow) return { ok: true, remember: "session" };
   if (scope === "both" && choice === t.permanentAllow) return { ok: true, remember: "permanent" };
-  // Undefined / null / deny label / anything else → deny (fail-closed).
-  return { ok: false, remember: "none" };
+  return denied;
 }

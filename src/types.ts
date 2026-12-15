@@ -151,6 +151,13 @@ export interface HostModelRegistry {
   ) => Promise<Record<string, string> | undefined>;
 }
 
+/** OMP and Pi use different flags for permission dialogs. */
+export interface PermissionOptions {
+  signal?: AbortSignal;
+  approval?: boolean;
+  blockedKind?: "permission";
+}
+
 export interface ExtensionCtx {
   hasUI: boolean;
   cwd?: string;
@@ -170,10 +177,15 @@ export interface ExtensionCtx {
     getSessionId?: () => string | undefined;
   };
   ui: {
-    confirm: (title: string, body: string) => Promise<boolean>;
+    confirm: (title: string, body: string, options?: PermissionOptions) => Promise<boolean>;
+    /** OMP native one-shot or session approvals. Other answers are untrusted. */
+    approve?: (
+      prompt: { full: string; compact: string; session?: string },
+      options?: PermissionOptions,
+    ) => Promise<unknown>;
     // OMP's ui.select resolves with the chosen option's label (string), not a
     // numeric index. In no-UI/headless contexts it resolves with undefined.
-    select?: (title: string, choices: string[]) => Promise<string | number | undefined>;
+    select?: (title: string, choices: string[], options?: PermissionOptions) => Promise<string | number | undefined>;
     setStatus: (id: string, text: string | undefined) => void;
     notify?: (msg: string, level: "info" | "warning") => void;
   };

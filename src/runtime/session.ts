@@ -12,6 +12,12 @@ export function sessionIdOf(
   }
 }
 
+/** An approval belongs to both the current call and the current session. */
+export function reviewSignal(...signals: (AbortSignal | undefined)[]): AbortSignal | undefined {
+  const active = [...new Set(signals.filter((s): s is AbortSignal => !!s))];
+  return active.length > 1 ? AbortSignal.any(active) : active[0];
+}
+
 /** A dialog or model answer cannot authorize work after its session ends. */
 export class SessionLifetimes {
   private readonly active = new Map<string | undefined, AbortController>();

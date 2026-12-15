@@ -164,6 +164,8 @@ OMP Eval's `write(path, content)` helper writes directly from the retained runti
 
 The interactive dialog lists the scopes available for each operation. Eval omits permanent approval.
 
+When available, OMP's native `ui.approve` handles one-time and session-only prompts. Operations that offer permanent grants keep the selector so the stored scope stays explicit. Selectors carry OMP's `approval` flag and Pi's `blockedKind` permission hint. Cancellation closes supported dialogs and discards late answers on older hosts.
+
 | Option | Storage | Lifetime |
 |---|---|---|
 | Allow once | None | Current call only |

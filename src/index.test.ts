@@ -1096,8 +1096,9 @@ test("session switch resets volatile grants, status and unfinished confirmations
     assert.equal(status, "off");
     await switchTo("two", "new");
     assert.equal(status, "interactive");
-    dialog.resolve(choice);
+    // Even a host that ignores the signal cannot keep the call pending.
     assert.ok(isBlocked(await late));
+    dialog.resolve(choice);
     ctx.ui.select = async () => undefined;
     assert.ok(isBlocked(await write(".env")));
     assert.ok(isBlocked(await write(".env.local")));

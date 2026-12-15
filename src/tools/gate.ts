@@ -23,7 +23,8 @@ import type {
   HostToolInfo,
 } from "../types";
 import type { ApprovalDeps } from "../approval/flow";
-import { ApprovalFlow } from "../approval/flow";
+import { ApprovalFlow, cancelledResult } from "../approval/flow";
+import { reviewSignal, sessionIdOf } from "../runtime/session";
 
 export type {
   AllowListLike,
@@ -127,6 +128,7 @@ export abstract class ToolGate {
     signal: AbortSignal | undefined,
     ctx: ExtensionCtx,
   ): Promise<GateAuthorization> {
+    if (signal?.aborted || ctx.signal?.aborted) return { allowed: false, result: cancelledResult() };
     if (!(this.deps.isEnabled?.(ctx) ?? this.deps.config.enabled)) return { allowed: true };
 
     const { logger, lang } = this.deps;
@@ -177,8 +179,10 @@ export abstract class ToolGate {
     onUpdate: ToolUpdateCallback,
     ctx: ExtensionCtx,
   ): Promise<AgentToolResult> {
+    signal = reviewSignal(signal, ctx.signal, this.deps.lifetimes?.signal(sessionIdOf(ctx)));
     const authorization = await this.authorize(params, signal, ctx);
     if (!authorization.allowed) return authorization.result;
+    if (signal?.aborted) return cancelledResult();
     if (!this.extractSubject(params).trim()) {
       this.deps.logger.log(`${this.toolName}: empty subject, passing through`);
       return this.onEmpty(params, signal, onUpdate, ctx);
