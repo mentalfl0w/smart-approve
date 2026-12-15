@@ -1,0 +1,368 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import smartApprove from "../index";
+import { detectLang, getI18n } from "../i18n";
+import type { ExtensionCtx } from "../types";
+import {
+  isBlocked, makeContext, makeHost, builtin, withTemporaryHome,
+} from "../testing/host";
+
+test("/smart-approve off bypasses every gate; on restores them", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([
+      builtin("bash", { native: "bash" }),
+      builtin("eval", { native: "eval" }),
+      builtin("write", { native: "write" }),
+    ]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, false);
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const callHandler = host.handlers.get("tool_call")!.at(-1)!;
+    const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
+
+    const blockedBash = await bashTool.execute(
+      "bash-off-baseline",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(blockedBash.isError, true);
+    assert.equal(isBlocked(await callHandler(
+      { toolName: "write", input: { path: ".env", content: "secret" } },
+      ctx,
+    )), true);
+
+    await command.handler("off", ctx);
+    assert.equal(host.notices.at(-1), getI18n(detectLang()).enabledSwitched(false));
+    assert.equal(fs.existsSync(configPath), false);
+
+    const passedBash = await bashTool.execute(
+      "bash-off",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(passedBash.content[0].text, "native result");
+    assert.equal(await callHandler(
+      { toolName: "write", input: { path: ".env", content: "secret" } },
+      ctx,
+    ), undefined);
+
+    await bashTool.execute(
+      "service-off",
+      { command: "bash", name: "off-shell", pty: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(await callHandler(
+      { toolName: "write", input: { path: "proc://off-shell", content: "rm -rf /" } },
+      ctx,
+    ), undefined);
+
+    await command.handler("on", ctx);
+    assert.equal(fs.existsSync(configPath), false);
+    const blockedAgain = await bashTool.execute(
+      "bash-on",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(blockedAgain.isError, true);
+    assert.equal(isBlocked(await callHandler(
+      { toolName: "write", input: { path: ".env", content: "secret" } },
+      ctx,
+    )), true);
+    assert.equal(isBlocked(await callHandler(
+      { toolName: "write", input: { path: "proc://off-shell", content: "rm -rf /" } },
+      ctx,
+    )), true);
+  });
+});
+
+test("enabled=false at startup still registers the command and can be turned on", async () => {
+  await withTemporaryHome(async (home) => {
+    fs.writeFileSync(
+      path.join(home, ".omp", "agent", "smart-approve.json"),
+      JSON.stringify({ enabled: false }),
+    );
+    const host = makeHost([
+      builtin("bash", { native: "bash" }),
+      builtin("eval", { native: "eval" }),
+      builtin("write", { native: "write" }),
+    ]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, false);
+    await host.initialize(ctx);
+    assert.deepEqual(host.registered.map((tool) => tool.name), ["bash", "eval"]);
+    const command = host.commands.get("smart-approve")!;
+
+    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const offResult = await bashTool.execute(
+      "bash-disabled-startup",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(offResult.content[0].text, "native result");
+
+    await command.handler("on", ctx);
+    const onDisk = JSON.parse(
+      fs.readFileSync(path.join(home, ".omp", "agent", "smart-approve.json"), "utf-8"),
+    );
+    assert.equal(onDisk.enabled, false);
+    const blocked = await bashTool.execute(
+      "bash-enabled-after-command",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(blocked.isError, true);
+  });
+});
+
+test("session pause stays local across tools, mode writes, and a new session", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
+    smartApprove(host.api);
+    const a = makeContext(host.delegated, host.notices, false, "a");
+    const b = makeContext(host.delegated, host.notices, false, "b");
+    const t = getI18n(detectLang());
+    let chip: string | undefined;
+    a.ui.setStatus = (_, value) => { chip = value; };
+    await host.initialize(a);
+    await host.initialize(b);
+    const command = host.commands.get("smart-approve")!.handler;
+    const tool = host.registered.find((tool) => tool.name === "eval")!;
+    const evaluate = (ctx: ExtensionCtx) =>
+      tool.execute("test", { language: "py", code: "import subprocess; subprocess.run(['ls'])" }, undefined, undefined, ctx);
+    const write = (ctx: ExtensionCtx) => host.handlers.get("tool_call")!.at(-1)!(
+      { toolName: "write", input: { path: ".env", content: "test" } }, ctx,
+    );
+    await command("off", a);
+    await command("auto", a);
+    assert.equal(host.notices.at(-1), t.modeWhileOff("auto"));
+    assert.equal(chip, "off");
+    const saved = JSON.parse(fs.readFileSync(path.join(home, ".omp", "agent", "smart-approve.json"), "utf8"));
+    assert.deepEqual(saved, { mode: "auto" });
+    assert.equal((await evaluate(a)).content[0].text, "native result");
+    assert.equal((await evaluate(b)).isError, true);
+    assert.equal(await write(a), undefined);
+    assert.equal(isBlocked(await write(b)), true);
+    await command("status", a);
+    assert.match(host.notices.at(-1)!, /enabled: false/);
+    for (const shutdown of host.handlers.get("session_shutdown")!) await shutdown({}, a);
+    await host.initialize(a);
+    assert.equal(chip, "auto");
+    assert.equal(isBlocked(await write(a)), true);
+  });
+});
+
+test("persistent disable requires a human, preserves other keys and can be reversed", async () => {
+  await withTemporaryHome(async (home) => {
+    const file = path.join(home, ".omp", "agent", "smart-approve.json");
+    fs.writeFileSync(file, JSON.stringify({ model: "@current", custom: 1 }));
+    const host = makeHost([builtin("bash", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, false);
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!.handler;
+    const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+    const t = getI18n(detectLang());
+    let confirmations = 0;
+    ctx.ui.confirm = async () => ++confirmations === 2;
+    await command("off --persist", ctx);
+    assert.equal(confirmations, 0);
+    assert.equal(host.notices.at(-1), t.disableCancelled);
+    ctx.hasUI = true;
+    await command("off --persist", ctx);
+    assert.equal(host.notices.at(-1), t.disableCancelled);
+    assert.equal(read().enabled, undefined);
+    await command("off --persist", ctx);
+    assert.equal(host.notices.at(-1), t.enabledSwitched(false, true));
+    assert.deepEqual(read(), { model: "@current", custom: 1, enabled: false });
+    await command("on", ctx);
+    assert.equal(read().enabled, false);
+    await command("on --persist", ctx);
+    assert.equal(read().enabled, true);
+    assert.equal(confirmations, 2);
+  });
+});
+
+test("failed persistent changes warn, stay local and never piggyback on a mode write", async () => {
+  await withTemporaryHome(async (home) => {
+    const file = path.join(home, ".omp", "agent", "smart-approve.json");
+    fs.writeFileSync(file, '{"enabled":false}');
+    const host = makeHost([builtin("bash", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!.handler;
+    const t = getI18n(detectLang());
+    fs.writeFileSync(file, "[]");
+    await command("on --persist", ctx);
+    assert.equal(host.notices.at(-1), t.saveFailed);
+    await command("status", ctx);
+    assert.match(host.notices.at(-1)!, /enabled: true\nenabled at startup: false/);
+    assert.equal(fs.readFileSync(file, "utf8"), "[]");
+    ctx.ui.confirm = async () => true;
+    fs.writeFileSync(file, "{");
+    await command("off --persist", ctx);
+    assert.equal(host.notices.at(-1), t.saveFailed);
+    fs.writeFileSync(file, '{"enabled":true}');
+    await command("interactive", ctx);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { enabled: true, mode: "interactive" });
+  });
+});
+
+test("an unsupported role explains how to configure review without switching models", async () => {
+  await withTemporaryHome(async (home) => {
+    const file = path.join(home, ".omp/agent/smart-approve.json");
+    const host = makeHost([builtin("bash", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    let calls = 0;
+    ctx.modelRegistry = { complete: async () => { calls++; } };
+    await host.initialize(ctx);
+    const hint = getI18n(detectLang()).unsupportedRole("@tiny");
+    assert.deepEqual(host.notices, [`${hint}\n${file}`]);
+    await host.commands.get("smart-approve")!.handler("status", ctx);
+    const status = host.notices.at(-1)!;
+    assert.ok(status.includes(hint));
+    assert.ok(status.includes(file));
+    assert.match(status, /model: @tiny/);
+    assert.equal(calls, 0);
+    assert.equal(fs.existsSync(file), false);
+  });
+});
+
+test("startup hints respect the selected model, available host capabilities and session state", async () => {
+  await withTemporaryHome(async (home) => {
+    for (const { config, resolver, headless } of [
+      { config: { model: "@current" } }, { config: { model: "provider/id" } },
+      { config: { llmAnalysis: false } }, { config: { enabled: false } },
+      { config: {}, resolver: true }, { config: {}, headless: true },
+    ]) {
+      const file = path.join(home, ".omp/agent/smart-approve.json");
+      fs.writeFileSync(file, JSON.stringify(config));
+      const host = makeHost([builtin("bash", {})]);
+      smartApprove(host.api);
+      const ctx = makeContext(host.delegated, host.notices, !headless);
+      ctx.modelRegistry = {};
+      if (resolver) ctx.models = { resolve: () => assert.fail("status resolved a model") };
+      await host.initialize(ctx);
+      assert.equal(host.notices.length, 0);
+      await host.commands.get("smart-approve")!.handler("status", ctx);
+      const status = host.notices.at(-1)!;
+      assert.equal(status.includes("provider/model-id"), !!headless || "enabled" in config);
+      assert.equal(fs.readFileSync(file, "utf8"), JSON.stringify(config));
+    }
+  });
+});
+
+test("an invalid profile warns at startup and status without exposing its values", async () => {
+  await withTemporaryHome(async home => {
+    const file = path.join(home, ".omp/agent/smart-approve.json");
+    fs.writeFileSync(file, '{"protectedPaths":[null],"llmAnalysis":"private fixture"}');
+    const host = makeHost([builtin("write", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    await host.initialize(ctx);
+    await host.commands.get("smart-approve")!.handler("status", ctx);
+    assert.equal(host.notices.length, 2);
+    for (const text of host.notices) {
+      assert.ok(text.includes(file));
+      assert.ok(text.includes("protectedPaths"));
+      assert.ok(text.includes("llmAnalysis"));
+      assert.doesNotMatch(text, /private fixture/);
+    }
+    ctx.hasUI = false;
+    assert.ok(isBlocked(await host.handlers.get("tool_call")!.at(-1)!(
+      { toolName: "write", input: { path: ".env" } }, ctx,
+    )));
+  });
+});
+
+test("host completions cover multi-word options without accessing a model or creating a profile", async () => {
+  await withTemporaryHome(async home => {
+    const host = makeHost([builtin("bash", {})]);
+    smartApprove(host.api);
+    const complete = host.commands.get("smart-approve")!.getArgumentCompletions!;
+    assert.deepEqual(complete("analysis a")?.map(item => item.value), ["analysis auto-only"]);
+    assert.deepEqual(complete("OFF  --")?.map(item => item.value), ["off --persist"]);
+    assert.deepEqual(complete("model @")?.map(item => item.value), ["model @current"]);
+    assert.equal(complete("invalid"), null);
+    assert.equal(fs.existsSync(path.join(home, ".omp/agent/smart-approve.json")), false);
+  });
+});
+
+test("review commands preserve model case and save only explicit settings", async () => {
+  await withTemporaryHome(async home => {
+    const file = path.join(home, ".omp/agent/smart-approve.json");
+    fs.writeFileSync(file, '{"custom":42,"llmAnalysis":false}');
+    const host = makeHost([builtin("bash", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    ctx.modelRegistry = {};
+    await host.initialize(ctx);
+    const run = host.commands.get("smart-approve")!.handler;
+    const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+    await run("MODEL Provider/Org/Model:Preview", ctx);
+    assert.deepEqual(read(), { custom: 42, llmAnalysis: false, model: "Provider/Org/Model:Preview" });
+    await run("analysis AUTO-ONLY", ctx);
+    await run("model @current", ctx);
+    for (const invalid of ["model @tiny", "model Bad", "model a/b extra", "analysis bad", "analysis on extra"]) {
+      await run(invalid, ctx);
+      assert.deepEqual(read(), { custom: 42, llmAnalysis: "auto-only", model: "@current" });
+    }
+    await run("status", ctx);
+    assert.match(host.notices.at(-1)!, /llmAnalysis: auto-only\nmodel: @current/);
+    await run("analysis on", ctx);
+    assert.equal(read().llmAnalysis, true);
+    await run("analysis off", ctx);
+    assert.equal(read().llmAnalysis, false);
+    assert.equal(read().enabled, undefined);
+    ctx.models = { resolve: () => assert.fail("configuration must not contact a provider") };
+    await run("model @tiny", ctx);
+    assert.equal(read().model, "@tiny");
+    fs.writeFileSync(file, "{");
+    await run("analysis on", ctx);
+    assert.equal(host.notices.at(-1), getI18n(detectLang()).reviewSaveFailed);
+    await run("status", ctx);
+    assert.match(host.notices.at(-1)!, /llmAnalysis: false/);
+    assert.equal(fs.readFileSync(file, "utf8"), "{");
+  });
+});
+
+test("changing reviewer cancels old approvals and ignores a late session grant", async () => {
+  await withTemporaryHome(async () => {
+    const host = makeHost([builtin("write", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    await host.initialize(ctx);
+    const run = host.commands.get("smart-approve")!.handler;
+    const opened = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<string>();
+    ctx.ui.select = async () => { opened.resolve(); return late.promise; };
+    const write = () => host.handlers.get("tool_call")!.at(-1)!(
+      { toolName: "write", input: { path: ".env" } }, ctx);
+    const pending = write();
+    await opened.promise;
+    const queued = write();
+    await run("model @current", ctx);
+    assert.ok(isBlocked(await pending));
+    assert.ok(isBlocked(await queued));
+    late.resolve(getI18n(detectLang()).sessionAllow);
+    ctx.ui.select = async () => getI18n(detectLang()).deny;
+    assert.ok(isBlocked(await write()));
+  });
+});

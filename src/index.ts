@@ -75,6 +75,7 @@ class SmartApprove {
       config: this.configStore.config,
       allowList: this.allowList,
       lifetimes: this.lifetimes,
+      reviewSettingsSignal: () => this.configStore.reviewSignal,
       contextGatherer: new SessionContextGatherer(this.logger),
       modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
       policy: new AutoDecisionPolicy(this.configStore.config),
@@ -126,7 +127,8 @@ class SmartApprove {
     });
 
     this.pi.registerCommand("smart-approve", {
-      description: "Manage approval mode and session review (auto|interactive|off|on|status, --persist for off/on)",
+      description: "Manage approval mode, session review, model and analysis settings",
+      getArgumentCompletions: prefix => this.command.complete(prefix),
       handler: (args: unknown, ctx: ExtensionCtx) => this.command.handle(args, ctx),
     });
 

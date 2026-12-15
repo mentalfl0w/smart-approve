@@ -14,6 +14,7 @@ import type { LoggerLike } from "./logger";
 import { DEFAULT_PROTECTED_PATHS } from "../analysis/paths";
 
 export type ModelAnalysis = boolean | "auto-only";
+export type ReviewChange = { model: string } | { llmAnalysis: ModelAnalysis };
 export type ApprovalMode = "interactive" | "auto";
 export type AutoFallback = "regex" | "block";
 export type AutoBlockRisk = "high" | "medium";
@@ -169,6 +170,11 @@ export function getConfigDir(api?: Pick<ExtensionAPI, "pi" | "zod">): string {
 export class ConfigStore {
   readonly config: SmartApproveConfig;
   readonly issues: string[] = [];
+  private reviews = new AbortController();
+
+  get reviewSignal(): AbortSignal {
+    return this.reviews.signal;
+  }
   readonly configPath: string;
   readonly allowListPath: string;
   /** Top-level keys present in the user's config file.  Runtime defaults and
@@ -201,8 +207,23 @@ export class ConfigStore {
     return config;
   }
 
+  /** A pending review must never switch providers or apply a stale verdict. */
+  setReview(change: ReviewChange): boolean {
+    if (this.issues.length || !this.persist(change)) return false;
+    const changed = "model" in change
+      ? change.model !== this.config.model
+      : change.llmAnalysis !== this.config.llmAnalysis;
+    if (changed) {
+      const previous = this.reviews;
+      this.reviews = new AbortController();
+      Object.assign(this.config, change);
+      previous.abort();
+    }
+    return true;
+  }
+
   /** No pending writes: a failed save must never leak into a later, unrelated command. */
-  persist(change: { mode: ApprovalMode } | { enabled: boolean }): boolean {
+  persist(change: { mode: ApprovalMode } | { enabled: boolean } | ReviewChange): boolean {
     try {
       const raw = readConfig(this.configPath);
       Object.assign(raw, change);

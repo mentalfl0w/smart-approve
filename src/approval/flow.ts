@@ -52,6 +52,7 @@ export interface ModelInvokerLike {
 
 export interface ApprovalDeps {
   lifetimes?: SessionLifetimes;
+  reviewSettingsSignal?: () => AbortSignal;
   config: SmartApproveConfig;
   allowList: AllowListLike;
   contextGatherer: ContextGathererLike;
@@ -142,7 +143,7 @@ export class ApprovalFlow {
     const { config, allowList, logger, t } = this.deps;
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.deps.lifetimes?.signal(sessionId);
-    signal = reviewSignal(signal, ctx.signal, lifetime);
+    signal = reviewSignal(signal, ctx.signal, lifetime, this.deps.reviewSettingsSignal?.());
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
     const plan = () => reviewPlan(config, ctx.hasUI === true, request.requiresUserApproval === true, initialMode);

@@ -1,6 +1,24 @@
 # smart-approve
 
-An approval gate for **oh-my-pi (OMP)** and upstream **pi-agent**: behavior detection + model risk analysis review dangerous operations. Interactive mode shows the model's recommendation and lets the user decide; auto mode acts only on a valid model verdict. Compatible with both hosts.
+Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine calls pass through without a prompt. Interactive mode asks you to decide. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
+
+## Quick start
+
+This branch contains the **3.0 development version**. To try it, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. To install the published version instead, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation. The commands below describe 3.0.
+
+1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
+2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
+3. Pick the amount of model assistance you want. Leave the default for advice in interactive reviews, or choose one of the options below.
+
+| Goal | Command | What happens |
+|---|---|---|
+| Keep all reviews local | `/smart-approve analysis off` | Flagged calls need human approval. No review prompts go to a model. |
+| Spend only on automatic decisions | `/smart-approve analysis auto-only` | Human decisions skip the model. Use `/smart-approve auto` to allow eligible automatic decisions. |
+| Include model advice in manual reviews | `/smart-approve analysis on` | Restores the default. Critical operations still need human approval. |
+
+**`analysis off` keeps the gate active. `/smart-approve off` pauses all protections in the session.** Model requests may include the full command or Eval cell and conversation excerpts. See [review privacy](#4-protected-paths-and-eval-file-writes) before choosing a reviewer.
+
+## Coverage
 
 Covered execution surfaces:
 
@@ -37,7 +55,7 @@ Configured protected-path writes go through the same flow: model analysis first,
 
 Headless/subagent sessions have no human to ask. Interactive mode blocks reviewable operations. Auto mode uses valid model verdicts for ordinary flagged operations only when `autoInHeadless` is enabled; with no valid verdict — or when `autoInHeadless` is disabled — the operation is blocked. Critical operations always block in a headless session, because no one can confirm them.
 
-Use the TUI or RPC client to change review settings without restarting. Mode changes persist. Pauses apply to the current session by default.
+Use the host's command menu for argument completion. Mode, model and analysis changes persist in the active profile. Changing the reviewer or analysis policy cancels pending reviews. Saving a model selector does not contact the provider or verify its availability. A failed save leaves the previous reviewer and analysis setting active.
 
 ```
 /smart-approve              # toggle interactive <-> auto
@@ -47,12 +65,17 @@ Use the TUI or RPC client to change review settings without restarting. Mode cha
 /smart-approve on            # resume review in this session
 /smart-approve off --persist # also disable review by default (interactive confirmation required)
 /smart-approve on --persist  # also enable review by default
-/smart-approve status        # show current state, startup default, mode, thresholds and coverage
+/smart-approve status        # inspect the active profile and coverage
+/smart-approve model @current
+/smart-approve model provider/model-id
+/smart-approve analysis on
+/smart-approve analysis auto-only
+/smart-approve analysis off
 ```
 
 **While review is off, all Smart Approve gates are bypassed, including critical operations.** The plugin keeps tracking running services so it can review their input again when you resume. Changing between `auto` and `interactive` preserves the pause.
 
-Plain `on` and `off` leave `smart-approve.json` untouched. On hosts without a public session ID, a pause lasts for the current extension session. Use `--persist` to apply the change to this session and set the default for future sessions. Other active sessions retain their state. A headless request to disable review persistently is refused. If a save fails, the UI warns you and the change stays local. The command remains available even when the saved default is `enabled: false`.
+Plain `on` and `off` leave `smart-approve.json` untouched. On hosts without a public session ID, a pause lasts for the current extension session. Use `--persist` to apply the change to this session and set the default for future sessions. Other active sessions retain their state. A headless request to disable review persistently is refused. If a mode or pause save fails, the UI warns you and the change stays local. The command remains available even when the saved default is `enabled: false`.
 
 Run `/smart-approve status` to find the active configuration file, model selector, conversation limit (`contextMaxChars`) and protected-file sharing setting (`shareProtectedContent`). Checking status makes no model request. If the host lacks an OMP role resolver, status explains how to change `@tiny`. Interactive sessions also show this hint on startup when review and model analysis are enabled. If the host lacks a model registry or cannot resolve the configured role, Smart Approve skips conversation collection and follows the missing-verdict policy.
 
@@ -238,25 +261,7 @@ The extension never executes shell commands or Eval cells itself. OMP's same-nam
 - This extension does not shadow top-level MCP tools, `github`, `debug`, `browser`, or `computer`. It covers MCP only when reached from an Eval cell (direct `tool.mcp__*`, MCP namespace globals, static `xd://` device writes); direct calls to those tools outside Eval keep their own host approval policy. `debug` has a native approval prompt available (`tools.approval.debug: prompt`); recommend the same for any other tool you want gated natively.
 - Permanent allow-list entries predate rule upgrades; an explicit human decision is honored over static analysis.
 
-## Install
-
-The npm command below installs the published version. To try this development branch, [build the checkout](CONTRIBUTING.md) and load its `dist/index.js` through your host.
-
-```sh
-npm install smart-approve
-```
-
-Then configure OMP to load the extension:
-
-```yaml
-# ~/.omp/agent/config.yml
-extensions:
-  - smart-approve
-```
-
-The host’s built-in approval settings remain independent. On Pi, load the extension through its package or extension settings.
-
-OMP wraps Bash/Eval by name and delegates to their native implementations; Pi keeps its native tools and authorizes them before execution. Restart the host after installing or editing.
+The host's built-in approval settings remain independent of Smart Approve.
 
 ## Configuration
 
@@ -328,7 +333,7 @@ Session grants expire on shutdown or session switch (new, fork, resume). Switchi
 | `@oh-my-pi/pi-ai.createNativeJudge()` | OMP native judgment transport, loaded only when supported |
 | `pi.on("tool_call", handler)` | Pi Bash/Eval gates; OMP protected-path/proc-input checks and final input rewrites for native wrappers |
 | `pi.on("session_start" / "session_switch" / "session_shutdown")` | Session grants, cancellation and status |
-| `pi.registerCommand("smart-approve", …)` | Runtime mode switching + status |
+| `pi.registerCommand("smart-approve", …)` | Mode, model, analysis, status and argument completion |
 | `ctx.hasUI` | Detect headless/subagent context |
 | `ctx.sessionManager.getBranch()` / `getEntries()` | Gather session context for LLM review |
 | `ctx.ui.setStatus / notify / confirm / select / approve` | Status, notifications, dialogs |

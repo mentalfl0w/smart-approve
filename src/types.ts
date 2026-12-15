@@ -34,6 +34,7 @@ export interface ExtensionAPI {
     name: string,
     def: {
       description: string;
+      getArgumentCompletions?: (prefix: string) => { value: string; label: string }[] | null;
       handler: (args: unknown, ctx: ExtensionCtx) => void | Promise<void>;
     },
   ): void;

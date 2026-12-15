@@ -21,9 +21,11 @@ Both host manifests point at `dist/index.js`. The build bundles the syntax parse
 | Tool-specific parameters or delegation | `src/tools` | Corresponding tool tests and `gate-harness.ts` |
 | Interactive or headless decisions | `src/approval/flow.ts` and `policy.ts` | Policy tests and the affected gate tests |
 | Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
-| Slash command and status | `src/runtime/command.ts` and `src/runtime/mode-manager.ts` | `src/index.test.ts` and `src/runtime/mode-manager.test.ts` |
+| Slash command and status | `src/runtime/command.ts` and `src/runtime/mode-manager.ts` | `src/runtime/command.test.ts` and `src/runtime/mode-manager.test.ts` |
 | Concurrent reviews and cancellation | `src/approval/queue.ts` and `src/runtime/session.ts` | `src/approval/concurrency.test.ts` and `src/tools/write-scope.test.ts` |
 | Configuration and persistence | `src/runtime/config.ts` and `src/approval/allowlist.ts` | Both host profiles, session switches and legacy files |
+
+Host-level tests share `src/testing/host.ts`. Use an isolated profile for SDK tests. Set `HOME` and `PI_CODING_AGENT_DIR` before starting the process and check the path reported by `/smart-approve status` before exercising commands that save settings.
 
 ## Adding a behavior
 

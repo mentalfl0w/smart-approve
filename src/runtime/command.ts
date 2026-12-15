@@ -4,9 +4,14 @@ import { waitForDialog } from "../approval/dialog";
 import type { I18n } from "../i18n";
 import { unsupportedRole } from "../models/reviewer";
 import type { ExtensionCtx } from "../types";
-import type { ConfigStore } from "./config";
+import { validSelector, type ConfigStore, type ReviewChange } from "./config";
 import type { ModeManager } from "./mode-manager";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
+
+const ACTIONS = [
+  "status", "interactive", "auto", "on", "off", "on --persist", "off --persist",
+  "analysis auto-only", "analysis on", "analysis off", "model @current",
+];
 
 /** The slash command and status bar share the same session-local state. */
 export class ApprovalCommand {
@@ -49,8 +54,41 @@ export class ApprovalCommand {
     ctx.ui.setStatus("smart-approve-mode", enabled ? this.configStore.config.mode : "off");
   }
 
+  complete(prefix: string) {
+    const start = prefix.trimStart().toLowerCase().replace(/\s+/g, " ");
+    const items = ACTIONS.filter(value => value.startsWith(start));
+    return items.length ? items.map(value => ({ value, label: value })) : null;
+  }
+
+  private configure(ctx: ExtensionCtx, name: string, value: string): void {
+    const warning = this.configWarning();
+    if (warning) return ctx.ui.notify?.(warning, "warning");
+
+    let change: ReviewChange;
+    if (name === "model" && validSelector(value)) {
+      if (unsupportedRole(ctx, value)) return ctx.ui.notify?.(this.t.unsupportedRole(value), "warning");
+      change = { model: value };
+    } else if (name === "analysis" && ["on", "off", "auto-only"].includes(value)) {
+      change = { llmAnalysis: value === "auto-only" ? value : value === "on" };
+    } else {
+      return ctx.ui.notify?.(this.t.cmdHelp, "info");
+    }
+
+    if (!this.configStore.setReview(change)) return ctx.ui.notify?.(this.t.reviewSaveFailed, "warning");
+    const { model, llmAnalysis } = this.configStore.config;
+    ctx.ui.notify?.(this.t.reviewSaved(model, String(llmAnalysis)), "info");
+    const hint = this.modelHint(ctx);
+    if (hint) ctx.ui.notify?.(hint, "warning");
+  }
+
   async handle(args: unknown, ctx: ExtensionCtx): Promise<void> {
-    const arg = String(args ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    const input = String(args ?? "").trim().replace(/\s+/g, " ");
+    const arg = input.toLowerCase();
+    const option = /^(model|analysis) (\S+)$/i.exec(input);
+    if (option) {
+      const name = option[1].toLowerCase();
+      return this.configure(ctx, name, name === "model" ? option[2] : option[2].toLowerCase());
+    }
     const sessionId = sessionIdOf(ctx);
     const toggle = /^(on|off)( --persist)?$/.exec(arg);
     if (arg === "" || arg === "auto" || arg === "interactive") {
@@ -58,6 +96,8 @@ export class ApprovalCommand {
       const active = this.modeManager.enabled(sessionId);
       ctx.ui.notify?.(active ? this.t.modeSwitched(mode) : this.t.modeWhileOff(mode), active ? "info" : "warning");
       if (!saved) ctx.ui.notify?.(this.t.saveFailed, "warning");
+      const hint = active && mode === "auto" ? this.modelHint(ctx) : undefined;
+      if (hint) ctx.ui.notify?.(hint, "warning");
     } else if (toggle) {
       const enabled = toggle[1] === "on";
       const persist = !!toggle[2];
