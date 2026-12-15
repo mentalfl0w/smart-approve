@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, lstatSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, lstatSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AllowList } from "./allowlist";
@@ -90,4 +90,22 @@ test("linked stores preserve the link and respect another writer's lock", t => {
   assert.ok(grants.rememberPermanent("write", ["c"], dir));
   assert.ok(lstatSync(file).isSymbolicLink());
   assert.deepEqual(new AllowList(target).unapproved("write", ["a", "b", "c"], dir), ["a", "b"]);
+});
+
+test("same-size external edits invalidate the index even with an unchanged modification time", t => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-index-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "memory.json");
+  const grants = new AllowList(file);
+  const timestamp = new Date("2026-01-01T00:00:00Z");
+  for (const name of ["one", "two", "one"]) {
+    writeFileSync(file, JSON.stringify([{ tool: "write", cwd: dir, key: join(dir, name) }]));
+    utimesSync(file, timestamp, timestamp);
+    const missing = name === "one" ? "two" : "one";
+    assert.deepEqual(grants.unapproved("write", ["one", "two"], dir), [missing]);
+    assert.equal(grants.isAllowed("edit", name, dir), false);
+    assert.equal(grants.isAllowed("write", join(dir, name), join(dir, "other")), false);
+  }
+  writeFileSync(file, "[null]");
+  assert.equal(grants.isAllowed("write", "one", dir), false);
 });

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readJson, updateJson } from "../runtime/json-file";
+import { readFileSync } from "node:fs";
+import { updateJson } from "../runtime/json-file";
 import { resolveFilesystemPathCandidates } from "../analysis/paths";
 import { fileGrantKey, type WriteTarget } from "../analysis/write-scope";
 import type { AllowEntry } from "../types";
@@ -12,6 +13,10 @@ function identity(tool: string, content: GrantSubject, cwd: string): string {
     return createHash("sha256").update(content).digest("hex");
   }
   return fileGrantKey(resolveFilesystemPathCandidates(content, cwd));
+}
+
+function scopedKey(tool: string, key: string, cwd: string): string {
+  return JSON.stringify([tool, key, cwd]);
 }
 
 function isEntry(value: unknown): value is AllowEntry {
@@ -35,6 +40,8 @@ function grantFile(raw: unknown): { permanent: AllowEntry[] } {
 export class AllowList {
   private readonly sessionAllows = new Map<string | undefined, Set<string>>();
 
+  private snapshot?: { bytes: Buffer; keys: Set<string> };
+
   constructor(private readonly allowListPath: string) {}
 
   endSession(sessionId?: string): void {
@@ -50,32 +57,37 @@ export class AllowList {
     const session = this.sessionAllows.get(sessionId);
     let permanent: Set<string> | undefined;
     return subjects.filter(subject => {
-      const key = identity(tool, subject, cwd);
-      if (session?.has(JSON.stringify([tool, key, cwd]))) return false;
+      const key = scopedKey(tool, identity(tool, subject, cwd), cwd);
+      if (session?.has(key)) return false;
       if (tool === "eval") return true;
-      permanent ??= this.permanentKeys(tool, cwd);
+      permanent ??= this.permanentKeys();
       return !permanent.has(key);
     });
   }
 
-  private permanentKeys(tool: string, cwd: string): Set<string> {
-    const keys = new Set<string>();
+  /** A same-size edit can preserve timestamps. Only identical bytes can reuse the index. */
+  private permanentKeys(): Set<string> {
     try {
-      const { permanent } = grantFile(readJson(this.allowListPath));
-      for (const entry of permanent) {
-        if (entry.tool === tool && entry.cwd === cwd && (tool !== "bash" || entry.version === 2)) {
-          keys.add(entry.key);
-        }
+      const bytes = readFileSync(this.allowListPath);
+      if (this.snapshot?.bytes.equals(bytes)) return this.snapshot.keys;
+      const { permanent } = grantFile(JSON.parse(bytes.toString("utf8")));
+      const keys = new Set<string>();
+      for (const { tool, version, key, cwd } of permanent) {
+        if (tool === "eval" || (tool === "bash" && version !== 2)) continue;
+        keys.add(scopedKey(tool, key, cwd));
       }
+      this.snapshot = { bytes, keys };
+      return keys;
     } catch {
       // An invalid or inaccessible file cannot authorize a request.
+      this.snapshot = undefined;
+      return new Set();
     }
-    return keys;
   }
 
   rememberSession(tool: string, content: GrantSubject, cwd: string, sessionId?: string): void {
     const keys = this.sessionAllows.get(sessionId) ?? new Set<string>();
-    keys.add(JSON.stringify([tool, identity(tool, content, cwd), cwd]));
+    keys.add(scopedKey(tool, identity(tool, content, cwd), cwd));
     this.sessionAllows.set(sessionId, keys);
   }
 
