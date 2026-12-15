@@ -12,6 +12,7 @@ import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 // ── Extension API surface (minimal; no host import) ──────────────────
 
 export interface ExtensionAPI {
+  pi?: { getAgentDir?: () => string };
   on(
     event: "tool_call",
     handler: (
@@ -24,7 +25,7 @@ export interface ExtensionAPI {
     handler: (event: ToolResultEvent, ctx: ExtensionCtx) => Promise<void | ToolResultEventPatch>,
   ): void;
   on(
-    event: "session_start" | "session_shutdown",
+    event: "session_start" | "session_switch" | "session_shutdown",
     handler: (event: unknown, ctx: ExtensionCtx) => void | Promise<void>,
   ): void;
   /** Register a slash command callable from the TUI/RPC host. */
@@ -233,7 +234,9 @@ export interface DangerAnalysis {
 export interface AllowEntry {
   /** "bash", "write", or "edit". */
   tool: string;
-  /** Normalized command (for bash) or resolved path (for write/edit). */
+  /** Old Bash keys lost whitespace, so never reuse them for the new exact match. */
+  version?: 2;
+  /** Digest of exact code or an absolute file path. */
   key: string;
   /** cwd at time of allow, for scoping. */
   cwd: string;

@@ -13,6 +13,7 @@
  */
 
 import type { AgentToolResult, ExtensionCtx, RememberChoice, RiskAnalysis } from "./types";
+import { sessionIdOf, type SessionLifetimes } from "./session";
 import type { SmartApproveConfig } from "./config";
 import type { AutoDecisionPolicy, PolicyDecision } from "./policy";
 import type { LoggerLike } from "./logger";
@@ -22,8 +23,8 @@ import { confirmWithRemember, formatAnalysis } from "./dialog";
 /** Narrow collaborator contracts (dependency inversion): concrete classes
  *  satisfy these structurally; tests can supply stubs. */
 export interface AllowListLike {
-  isAllowed(tool: string, content: string, cwd: string): boolean;
-  rememberSession(tool: string, content: string, cwd: string): void;
+  isAllowed(tool: string, content: string, cwd: string, sessionId?: string): boolean;
+  rememberSession(tool: string, content: string, cwd: string, sessionId?: string): void;
   rememberPermanent(tool: string, content: string, cwd: string): void;
 }
 
@@ -46,6 +47,7 @@ export interface ModelInvokerLike {
 }
 
 export interface ApprovalDeps {
+  lifetimes?: SessionLifetimes;
   config: SmartApproveConfig;
   allowList: AllowListLike;
   contextGatherer: ContextGathererLike;
@@ -132,12 +134,15 @@ export class ApprovalFlow {
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
 
+    const sessionId = sessionIdOf(ctx);
+    const lifetime = this.deps.lifetimes?.signal(sessionId);
+    if (lifetime) signal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
     if (signal?.aborted) return this.aborted();
 
     // Remembered decisions are human decisions; they are honored before the
     // analysis so an explicitly allowed command stays zero-interruption.
     if (config.rememberDecisions && request.memoryKey !== null) {
-      if (allowList.isAllowed(request.toolName, request.memoryKey, request.cwd)) {
+      if (allowList.isAllowed(request.toolName, request.memoryKey, request.cwd, sessionId)) {
         logger.log(`${request.toolName}: remembered decision allows review`);
         return { allowed: true, source: "allowlist" };
       }
@@ -221,7 +226,7 @@ export class ApprovalFlow {
       const sessionCtx = contextGatherer.gather(ctx, config.contextMaxChars);
       const contextSection = contextGatherer.format(sessionCtx, t);
       logger.log(
-        `${request.toolName}: analyzeRisk subject="${request.promptSubject.slice(0, 80)}" behaviors=[${request.behaviorLabels.join(",")}]`,
+        `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
       return await modelInvoker.analyze(
         request.promptSubject,
@@ -331,7 +336,7 @@ export class ApprovalFlow {
     if (outcome.remember === "session") {
       if (request.remember) request.remember("session");
       else if (request.memoryKey !== null) {
-        allowList.rememberSession(request.toolName, request.memoryKey, request.cwd);
+        allowList.rememberSession(request.toolName, request.memoryKey, request.cwd, sessionIdOf(ctx));
       }
     } else if (outcome.remember === "permanent") {
       if (request.remember) request.remember("permanent");

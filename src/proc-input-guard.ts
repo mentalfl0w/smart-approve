@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import type { ExtensionCtx } from "./types";
+export { sessionIdOf } from "./session";
 
 export type InteractiveProcessRuntime = "shell" | "python" | "javascript";
 export type ProcServiceMode = "session" | "detached" | "persist";
@@ -22,18 +22,6 @@ export interface TrackedProcInput {
 }
 
 const services = new Map<string, ProcService>();
-
-/** Public session id, when the host exposes a stable one. */
-export function sessionIdOf(
-  ctx: Pick<ExtensionCtx, "sessionManager"> | undefined,
-): string | undefined {
-  try {
-    const id = ctx?.sessionManager?.getSessionId?.();
-    return typeof id === "string" && id.trim() ? id.trim() : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Public proc routing is project + name: `write proc://<name>` reaches the

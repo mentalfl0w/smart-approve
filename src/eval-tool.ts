@@ -251,9 +251,10 @@ export class EvalToolGate extends ToolGate {
     };
   }
 
-  protected buildKey(subject: string): string {
-    // Trim + collapse whitespace for a stable session allowlist key.
-    return subject.replace(/\s+/g, " ").trim();
+  protected buildKey(subject: string, params?: unknown): string {
+    const language = params && typeof params === "object" && "language" in params
+      ? params.language : undefined;
+    return JSON.stringify([language, subject]);
   }
 
   protected subjectDisplayLabel(): string {

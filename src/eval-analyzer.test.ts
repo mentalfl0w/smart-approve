@@ -1259,3 +1259,16 @@ test("labels map 1:1 to behaviors with natural bilingual text", () => {
   assert.equal(r.labels[1].zh, "子进程调用携带危险载荷");
   assert.equal(r.requiresUserApproval, true);
 });
+
+test("OMP embedded shell in either kernel and standalone JS source loading", () => {
+  for (const code of ["await sh('pwd')", "await sh`pwd`", "sh('pwd')"]) {
+    const result = analyzer.analyze(code, code.startsWith("await") ? "js" : "py");
+    assert.ok(result.behaviors.includes(SPAWN), code);
+  }
+  assert.equal(analyzer.analyze("await sh(command)", "js").memoryEligible, false);
+  assert.equal(analyzer.analyze("await sh`echo ${input}`", "js").memoryEligible, false);
+  assert.equal(analyzer.analyze("await sh('sudo id')", "js").requiresUserApproval, true);
+  assert.equal(analyzer.analyze("%load helper.js", "js").memoryEligible, false);
+  assert.deepEqual(analyzer.analyze("const doc = 'sh(123)'", "js"), EMPTY);
+  assert.deepEqual(analyzer.analyze("%%writefile notes.txt\nimport subprocess", "py"), EMPTY);
+});

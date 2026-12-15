@@ -820,7 +820,7 @@ test("retrying an empty RPC verdict does not interrupt a queued analysis", { tim
   }
 });
 
-for (const [interruption, timeoutMs] of [["cancelling", 0], ["timing out", 50]] as const) {
+for (const [interruption, timeoutMs] of [["cancelling", 0], ["timing out", 350]] as const) {
   test(`${interruption} an RPC prompt retires an unresponsive worker before the next verdict`, { timeout: 2_000 }, async () => {
     const { dir, logger, fakeHost, holdingPrompt } = queuedRpcFixture();
     const rpc = new RpcModelInvoker(fakeHost, logger, 0);
@@ -829,8 +829,8 @@ for (const [interruption, timeoutMs] of [["cancelling", 0], ["timing out", 50]] 
     try {
       const active = rpc.prompt("@tiny", "hold", { timeoutMs, signal: controller?.signal });
       const queued = rpc.prompt("@tiny", "second", { timeoutMs: 0 });
+      await holdingPrompt;
       if (controller) {
-        await holdingPrompt;
         controller.abort();
       }
       assert.deepEqual(await Promise.all([active, queued]), [
@@ -946,6 +946,31 @@ test("@current declines ambiguous upstream lists and mismatched native classifie
     assert.equal(await analyze(), null);
   } finally {
     invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup, disposal and queue waits respect cancellation before ready", { timeout: 4000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sa-no-ready-"));
+  const fake = path.join(dir, "silent");
+  fs.writeFileSync(fake, `#!${process.execPath}\nsetInterval(() => {}, 1000);\n`, { mode: 0o700 });
+  const rpc = new RpcModelInvoker(fake, new Logger(dir), 0);
+  try {
+    const abort = new AbortController();
+    const hold = rpc.prompt("fixture", "first", { timeoutMs: 0, signal: abort.signal });
+    assert.equal(await rpc.prompt("fixture", "queued", { timeoutMs: 100 }), null);
+    assert.equal(rpc.isAlive, true);
+    abort.abort();
+    assert.equal(await hold, null);
+    assert.equal(rpc.isAlive, false);
+    assert.equal(await rpc.prompt("fixture", "timeout", { timeoutMs: 100 }), null);
+    assert.equal(rpc.isAlive, false);
+    const active = rpc.prompt("fixture", "dispose", { timeoutMs: 0 });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    rpc.dispose();
+    assert.equal(await active, null);
+  } finally {
+    rpc.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

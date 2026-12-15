@@ -1063,3 +1063,74 @@ test("failed persistent changes warn, stay local and never piggyback on a mode w
     assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { enabled: true, mode: "interactive" });
   });
 });
+
+test("session switch resets volatile grants, status and unfinished confirmations", async () => {
+  await withTemporaryHome(async (home) => {
+    fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"),
+      JSON.stringify({ llmAnalysis: false, rememberDecisions: true, mode: "interactive" }));
+    const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
+    smartApprove(host.api);
+    let id = "one";
+    const ctx = makeContext(host.delegated, host.notices, true);
+    ctx.sessionManager = { getSessionId: () => id };
+    let status: string | undefined;
+    ctx.ui.setStatus = (key, text) => { if (key === "smart-approve-mode") status = text; };
+    await host.initialize(ctx);
+    const write = (file: string) => host.handlers.get("tool_call")!.at(-1)!(
+      { toolName: "write", input: { path: file, content: "fixture" } }, ctx,
+    );
+    const switchTo = async (next: string, reason: string) => {
+      id = next;
+      for (const handler of host.handlers.get("session_switch") ?? []) await handler({ reason }, ctx);
+    };
+    assert.equal(await write(".env"), undefined);
+    const dialog = Promise.withResolvers<string>();
+    const opened = Promise.withResolvers<string>();
+    ctx.ui.select = async (_, choices) => { opened.resolve(choices[0]); return dialog.promise; };
+    const late = write(".env.local");
+    const choice = await opened.promise;
+    await host.commands.get("smart-approve")!.handler("off", ctx);
+    assert.equal(status, "off");
+    await switchTo("two", "new");
+    assert.equal(status, "interactive");
+    dialog.resolve(choice);
+    assert.ok(isBlocked(await late));
+    ctx.ui.select = async () => undefined;
+    assert.ok(isBlocked(await write(".env")));
+    assert.ok(isBlocked(await write(".env.local")));
+    await switchTo("three", "fork");
+    await switchTo("one", "resume");
+    assert.ok(isBlocked(await write(".env")));
+  });
+});
+
+test("host profile owns the config even with both hosts installed", async () => {
+  await withTemporaryHome(async (home) => {
+    const saved = process.env.PI_CODING_AGENT_DIR;
+    const piDir = path.join(home, "custom-pi");
+    const ompDir = path.join(home, "custom-omp");
+    try {
+      process.env.PI_CODING_AGENT_DIR = piDir;
+      for (const dir of [piDir, ompDir, path.join(home, ".pi/agent")]) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), '{"enabled":false}');
+      for (const dir of [piDir, ompDir]) {
+        const host = makeHost([builtin("write", {})]);
+        if (dir === ompDir) host.api.pi = { getAgentDir: () => dir };
+        else host.api.zod = undefined;
+        smartApprove(host.api);
+        const ctx = makeContext(host.delegated, host.notices);
+        await host.initialize(ctx);
+        assert.ok(isBlocked(await host.handlers.get("tool_call")!.at(-1)!(
+          { toolName: "write", input: { path: ".env" } }, ctx,
+        )));
+        ctx.hasUI = true;
+        ctx.ui.confirm = async () => true;
+        await host.commands.get("smart-approve")!.handler("off --persist", ctx);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "smart-approve.json"), "utf8")).enabled, false);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = saved;
+    }
+  });
+});

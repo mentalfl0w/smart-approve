@@ -112,7 +112,7 @@ SmartApprove (orchestrator)
 Chat models keep using one persistent `omp --mode rpc` child per session:
 
 - **One process, many prompts** — extension loading and process startup are paid once per host session.
-- **Per-attempt timeout and fallback** — each chat attempt is bounded by `analysisTimeoutMs`. The ordinary chain is the configured model, then `@tiny` → `@smol` → `@default`, deduplicated in that order. `@current` uses only the resolved current model's exact spec, with no alias fallback.
+- **Per-attempt timeout and fallback** — each chat attempt, including queueing and worker startup, is bounded by `analysisTimeoutMs`. The ordinary chain is the configured model, then `@tiny` → `@smol` → `@default`, deduplicated in that order. `@current` uses only the resolved current model's exact spec, with no alias fallback.
 - **Interruption and lifecycle** — the tool's `AbortSignal` cancels the active RPC prompt; the child is closed on `session_shutdown` and reaped after `rpcIdleTimeoutMs`.
 - **Quota waits (OMP only)** — the RPC child receives a private `--config` overlay with `retry.waitForUsageReset: false`, so it does not wait for the quota reset window. The user's global config remains unchanged; Pi receives no OMP-specific option.
 
@@ -155,6 +155,7 @@ Command-specific checks preserve destructive Git, container, and filesystem rule
 
 Static analysis decides what evidence to hand the model. When a target cannot be determined statically — a computed path, an unresolved working directory, `%run`/`%load`, or dynamic MCP dispatch — the cell is still reviewed; it is not auto-approved or skipped. Without a valid model verdict, a UI session asks the user and a headless session blocks.
 
+- **OMP helpers**: `sh()` in either kernel and JS tagged `sh` templates trigger process review. Dynamic commands and JS `%load` source files cannot reuse remembered approvals.
 - **JS/Bun**: ``Bun.$`…` ``, `Bun.spawn`, `Bun.spawnSync`, `Bun.shell`, `child_process` imports, and Node `exec`/`spawn` APIs
 - **Python**: `subprocess` (including `run`, `Popen`, `check_call`, and `check_output`), `asyncio.create_subprocess_*`, `os.system`/`os.popen`, `os.exec*`/`os.spawn*`, `os.fork`/`os.forkpty`, `os.posix_spawn*`, and `multiprocessing.Process` (including bare `Process` when multiprocessing is imported)
 - Literal executable arguments to `os.exec*`/`os.spawn*`/`os.posix_spawn*` are parsed for launch-head and interpreter-flag checks; computed executable targets remain a static-analysis limit.
@@ -205,7 +206,7 @@ The interactive dialog offers three choices (two for eval):
 | Always allow | `~/.omp/agent/smart-approve-allow.json` | Persists across restarts |
 | Deny | — | Blocks the operation |
 
-Keys are scoped to `tool + normalized-content + cwd`, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
+Keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
 
 Remembered decisions are checked before model analysis and apply to every flagged operation, including critical ones: an explicit human choice is never overridden by static analysis. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
 
@@ -284,7 +285,7 @@ OMP wraps Bash/Eval by name and delegates to their native implementations; Pi ke
 
 ## Configuration
 
-Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve.json` on pi-agent). All fields are optional — defaults apply when missing:
+Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve.json` on pi-agent). OMP profiles use the injected agent directory. Pi respects `PI_CODING_AGENT_DIR`, including `--agent-dir`. When both are installed, check the active profile before upgrading. No grants or configuration are copied across hosts. All fields are optional — defaults apply when missing:
 
 ```json
 {
@@ -329,14 +330,15 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 
 ## Allow-list (decision memory)
 
-Permanent allow entries are stored at `~/.omp/agent/smart-approve-allow.json`:
+Permanent grants live in `smart-approve-allow.json` in the active agent directory. Version 2 Bash entries hash exact command text. Older normalized Bash grants remain on disk but require fresh approval because they lost whitespace. Existing file grants remain valid.
 
 ```json
 {
   "permanent": [
     {
       "tool": "bash",
-      "key": "git push origin main",
+      "version": 2,
+      "key": "16f880284c51ff513ff5465f0082c75d9c7ebb186e65e98b4fa362534044846a",
       "cwd": "/home/user/myproject",
       "timestamp": "2026-07-23T05:00:00.000Z"
     }
@@ -344,7 +346,7 @@ Permanent allow entries are stored at `~/.omp/agent/smart-approve-allow.json`:
 }
 ```
 
-Session allows are in-memory only, cleared on restart. You can edit or delete this file to revoke remembered decisions.
+Session grants expire on shutdown or session switch (new, fork, resume). Switching sessions also cancels pending approvals and resets the session pause. You can edit or delete this file to revoke remembered decisions.
 
 ## Extension API surface used
 
@@ -358,7 +360,7 @@ Session allows are in-memory only, cleared on restart. You can edit or delete th
 | `ctx.modelRegistry.classify()` | Pi classifier lookup, credentials, and typed classification |
 | `@oh-my-pi/pi-ai.createNativeJudge()` | OMP native judgment transport, loaded only when supported |
 | `pi.on("tool_call", handler)` | Pi Bash/Eval gates; OMP protected-path/proc-input checks and final input rewrites for native wrappers |
-| `pi.on("session_start" / "session_shutdown")` | Status chip / RPC child cleanup |
+| `pi.on("session_start" / "session_switch" / "session_shutdown")` | Status chip / RPC child cleanup |
 | `pi.registerCommand("smart-approve", …)` | Runtime mode switching + status |
 | `ctx.hasUI` | Detect headless/subagent context |
 | `ctx.sessionManager.getBranch()` / `getEntries()` | Gather session context for LLM review |
@@ -410,7 +412,7 @@ smart-approve/
 ```
 ~/.omp/agent/smart-approve.json          — config (mode changes and explicit --persist requests)
 ~/.omp/agent/smart-approve-allow.json    — permanent allow-list (auto-maintained)
-~/.omp/logs/smart-approve.log            — diagnostic log
+~/.omp/agent/logs/smart-approve.log            — diagnostic log
 ```
 
 ## License

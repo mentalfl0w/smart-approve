@@ -9,6 +9,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import type { ExtensionAPI } from "./types";
 import type { LoggerLike } from "./logger";
 import { DEFAULT_PROTECTED_PATHS } from "./paths";
 
@@ -116,14 +117,15 @@ function mergeConfig(user: unknown): SmartApproveConfig {
   };
 }
 
-/** Resolve config directory: ~/.omp/agent or ~/.pi/agent. */
-export function getConfigDir(): string {
+/** Select the active host profile even when both hosts are installed. */
+export function getConfigDir(api?: Pick<ExtensionAPI, "pi" | "zod">): string {
   const home = process.env.HOME || os.homedir();
-  const ompDir = path.join(home, ".omp", "agent");
-  const piDir = path.join(home, ".pi", "agent");
-  if (fs.existsSync(ompDir)) return ompDir;
-  if (fs.existsSync(piDir)) return piDir;
-  return ompDir;
+  const active = api?.pi?.getAgentDir?.();
+  if (active) return active;
+  if (api?.zod || api?.pi) return path.join(home, ".omp", "agent");
+  const custom = process.env.PI_CODING_AGENT_DIR;
+  if (!custom) return path.join(home, ".pi", "agent");
+  return path.resolve(custom.replace(/^~(?=[/\\]|$)/, () => home));
 }
 
 /** Read defaults once and write only the keys explicitly requested by a command. */

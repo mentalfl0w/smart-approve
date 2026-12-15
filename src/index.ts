@@ -19,7 +19,8 @@ import { Logger } from "./logger";
 import { detectLang, getI18n } from "./i18n";
 import type { Lang } from "./i18n";
 import { ProtectedPathMatcher, resolveFilesystemPathCandidates } from "./paths";
-import { ConfigStore } from "./config";
+import { SessionLifetimes } from "./session";
+import { ConfigStore, getConfigDir } from "./config";
 import { AllowList } from "./allowlist";
 import { SessionContextGatherer } from "./context";
 import { HostResolver, ModelInvoker } from "./host";
@@ -180,6 +181,7 @@ class SmartApprove {
   private readonly lang: Lang;
   private readonly t = getI18n(detectLang());
   private readonly configStore: ConfigStore;
+  private readonly lifetimes = new SessionLifetimes();
   private readonly allowList: AllowList;
   private readonly pathMatcher: ProtectedPathMatcher;
   private readonly contextGatherer: SessionContextGatherer;
@@ -196,9 +198,10 @@ class SmartApprove {
   private toolsInitialized = false;
 
   constructor(private readonly pi: ExtensionAPI) {
-    this.logger = new Logger();
+    const dir = getConfigDir(pi);
+    this.logger = new Logger(path.join(dir, "logs"));
     this.lang = detectLang();
-    this.configStore = new ConfigStore(this.logger);
+    this.configStore = new ConfigStore(this.logger, dir);
     this.allowList = new AllowList(this.configStore.allowListPath, this.logger);
     this.pathMatcher = new ProtectedPathMatcher(this.configStore.config.protectedPaths);
     this.contextGatherer = new SessionContextGatherer(this.logger);
@@ -212,6 +215,7 @@ class SmartApprove {
     this.approvalFlow = new ApprovalFlow({
       config: this.configStore.config,
       allowList: this.allowList,
+      lifetimes: this.lifetimes,
       contextGatherer: this.contextGatherer,
       modelInvoker: this.modelInvoker,
       policy: this.policy,
@@ -229,6 +233,7 @@ class SmartApprove {
       isEnabled: (ctx: ExtensionCtx) => this.modeManager.enabled(sessionIdOf(ctx)),
       config: this.configStore.config,
       allowList: this.allowList,
+      lifetimes: this.lifetimes,
       contextGatherer: this.contextGatherer,
       modelInvoker: this.modelInvoker,
       policy: this.policy,
@@ -332,7 +337,8 @@ class SmartApprove {
     });
 
     this.pi.on("session_start", async (_event, ctx: ExtensionCtx) => {
-      this.modeManager.start(sessionIdOf(ctx));
+      this.hostSessionId = sessionIdOf(ctx);
+      this.modeManager.start(this.hostSessionId);
       this.initializeHostTools(ctx);
       this.updateStatus(ctx);
       // The unified flow no longer auto-allows operations without a model
@@ -350,15 +356,27 @@ class SmartApprove {
       },
     });
 
-    this.pi.on("session_shutdown", async (_event, ctx: ExtensionCtx) => {
-      // Named proc services are project-unique; session-lifetime registrations
-      // are removed, while detached/persist services stay tracked for the
-      // host lifetime because they remain publicly routable.
-      this.modeManager.end(sessionIdOf(ctx) ?? this.hostSessionId);
-      forgetSessionServices(sessionIdOf(ctx) ?? this.hostSessionId);
-      this.hostSessionId = undefined;
-      this.modelInvoker.dispose();
+    this.pi.on("session_switch", (_event, ctx) => {
+      this.endSession(this.hostSessionId);
+      this.hostSessionId = sessionIdOf(ctx);
+      this.modeManager.start(this.hostSessionId);
+      ctx.ui.setStatus("smart-approve", undefined);
+      this.updateStatus(ctx);
     });
+
+    this.pi.on("session_shutdown", (_event, ctx) => {
+      const id = sessionIdOf(ctx) ?? this.hostSessionId;
+      this.endSession(id);
+      if (this.hostSessionId === id) this.hostSessionId = undefined;
+    });
+  }
+
+  private endSession(id?: string): void {
+    this.lifetimes.end(id);
+    this.modeManager.end(id);
+    this.allowList.endSession(id);
+    forgetSessionServices(id);
+    this.modelInvoker.dispose();
   }
 
   /** Runtime actions such as getAllTools() are unavailable during factory loading. */
@@ -433,8 +451,9 @@ class SmartApprove {
       const enabled = toggle[1] === "on";
       const persist = !!toggle[2];
       if (persist && !enabled) {
+        const lifetime = this.lifetimes.signal(sessionId);
         if (!ctx.hasUI || !(await ctx.ui.confirm(this.t.disableTitle, this.t.disableBody)) ||
-            ctx.signal?.aborted || sessionIdOf(ctx) !== sessionId) {
+            lifetime.aborted || ctx.signal?.aborted || sessionIdOf(ctx) !== sessionId) {
           ctx.ui.notify?.(this.t.disableCancelled, "warning");
           return;
         }
@@ -470,8 +489,9 @@ class SmartApprove {
     const candidates = [...new Set([...systemSensitivePaths, ...protectedPaths])];
     if (candidates.length === 0) return;
 
+    const id = sessionIdOf(ctx);
     const needsReview = config.rememberDecisions
-      ? candidates.filter((target) => !this.allowList.isAllowed(event.toolName, target, cwd))
+      ? candidates.filter((target) => !this.allowList.isAllowed(event.toolName, target, cwd, id))
       : candidates;
     if (needsReview.length === 0) return;
 
@@ -506,7 +526,7 @@ class SmartApprove {
         remember: (choice) => {
           for (const target of needsReview) {
             if (choice === "session") {
-              this.allowList.rememberSession(event.toolName, target, cwd);
+              this.allowList.rememberSession(event.toolName, target, cwd, id);
             } else {
               this.allowList.rememberPermanent(event.toolName, target, cwd);
             }

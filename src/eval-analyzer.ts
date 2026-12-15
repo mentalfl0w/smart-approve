@@ -1514,6 +1514,31 @@ function extractSpawnCommandText(code: string, childProcessImport: boolean): str
   return [...commands];
 }
 
+/** OMP exposes sh() in both kernels and tagged sh templates in JS.
+ * Keep the original offsets when inspecting arguments after masking strings. */
+function shellHelpers(view: StaticStringView): { commands: string[]; dynamic: boolean } {
+  const commands: string[] = [];
+  let dynamic = false;
+  for (const match of view.code.matchAll(/\bsh\b/g)) {
+    const open = skipStaticWhitespace(view.text, match.index + 2);
+    const tag = view.text[open] === "`";
+    if (!tag && view.text[open] !== "(") continue;
+    const start = tag ? open : skipStaticWhitespace(view.text, open + 1);
+    if (view.text[start] === "`") {
+      const end = view.text.indexOf("`", start + 1);
+      const body = view.text.slice(start + 1, end);
+      if (end < 0 || body.includes("${") || body.includes("\\")) dynamic = true;
+      else commands.push(body);
+    } else {
+      const literal = readQuotedArgument(view.text, start);
+      if (literal && /[),]/.test(view.text[skipStaticWhitespace(view.text, literal.end)] ?? "")) {
+        commands.push(literal.value);
+      } else dynamic = true;
+    }
+  }
+  return { commands, dynamic };
+}
+
 // ── Composite analysis ───────────────────────────────────────────────
 
 /**
@@ -1554,6 +1579,9 @@ export class EvalCodeBehaviorAnalyzer {
     const hostView: StaticStringView = pythonScan
       ? { text: withStrings, code: pythonScan.maskedCode }
       : view;
+    const shell = shellHelpers(hostView);
+    const external = pythonScan?.externalSource || /^\s*%load(?:[ \t]|$)/.test(source);
+    if (shell.commands.length || shell.dynamic) found.add("eval-process-spawn");
     const bridgeScan = scanToolBridgeCalls(hostView, hostContext);
     const namespaceScan = scanMcpNamespaceCalls(hostView, hostContext);
     if (bridgeScan.mcp || namespaceScan.mcp) {
@@ -1569,7 +1597,7 @@ export class EvalCodeBehaviorAnalyzer {
     if (BUN_DOLLAR.test(withStrings)) found.add("eval-process-spawn");
 
     for (const pattern of SPAWN_PATTERNS) {
-      if (pattern.test(scrubbed)) found.add("eval-process-spawn");
+      if (pattern.test(pattern === PACKAGE_MANAGER_MAGIC ? scrubbed : hostView.code)) found.add("eval-process-spawn");
     }
     if (childProcessImport && BARE_EXEC_FAMILY.test(scrubbed)) {
       found.add("eval-process-spawn");
@@ -1599,6 +1627,7 @@ export class EvalCodeBehaviorAnalyzer {
     const launchView = shellText.replace(/["'`]+/g, " ").replace(/\s*,\s*/g, " ");
     const launchCommands = [
       ...extractSpawnCommandText(codeText, childProcessImport),
+      ...shell.commands,
       ...(pythonScan?.commands ?? []),
     ].flatMap(splitShellSegments);
     const launchAnalyses = hasProcessSpawn
@@ -1647,7 +1676,7 @@ export class EvalCodeBehaviorAnalyzer {
     let shellCwd: string | undefined = base;
     let shellSensitiveCwd = false;
     let shellUnresolvedCwd = false;
-    for (const command of pythonScan?.commands ?? []) {
+    for (const command of [...(pythonScan?.commands ?? []), ...shell.commands]) {
       for (const segment of splitShellSegments(command)) {
         const leading = parseLeadingShellCwd(segment);
         if (leading.unresolved) {
@@ -1682,9 +1711,9 @@ export class EvalCodeBehaviorAnalyzer {
 
     const requiresConfirmation =
       shellUnresolvedCwd ||
-      pythonScan?.externalSource === true ||
+      shell.dynamic || external === true ||
       found.has("eval-dynamic-host-tool-invocation");
-    if (pythonScan?.externalSource) found.add("eval-external-source");
+    if (external) found.add("eval-external-source");
 
     const requiresUserApproval =
       dangerousPayload ||
@@ -1709,7 +1738,7 @@ export class EvalCodeBehaviorAnalyzer {
     // dispatch resolves its target at runtime.  None of them can be safely
     // represented by a remembered decision on the source text.
     const memoryEligible = !shellUnresolvedCwd &&
-      pythonScan?.externalSource !== true &&
+      !shell.dynamic && !external &&
       !found.has("eval-dynamic-host-tool-invocation");
     const result = requiresConfirmation
       ? { ...analysis, requiresConfirmation: true }

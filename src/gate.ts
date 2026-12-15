@@ -80,7 +80,7 @@ export abstract class ToolGate {
   /** Per-tool behavior analysis. */
   protected abstract analyze(subject: string, params: unknown, ctx: ExtensionCtx): DangerAnalysis;
   /** Allowlist key derived from the subject. */
-  protected abstract buildKey(subject: string): string;
+  protected abstract buildKey(subject: string, params?: unknown): string;
   /** Display label for the subject ("Command" / "Code"). */
   protected abstract subjectDisplayLabel(): string;
   /** LLM prompt section label for the subject. */
@@ -134,7 +134,7 @@ export abstract class ToolGate {
     if (!subject.trim()) return { allowed: true };
 
     const effectiveCwd = this.resolveCwd(params, ctx);
-    logger.log(`${this.toolName}: subject="${subject.slice(0, 80)}" cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
+    logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
     const label = analysis.labels[0]?.[lang] || analysis.labels[0]?.en || "danger";
@@ -159,7 +159,7 @@ export abstract class ToolGate {
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: subject,
         behaviorLabels: analysis.labels.map((item) => item[lang] || item.en),
-        memoryKey: memoryEligible ? this.buildKey(subject) : null,
+        memoryKey: memoryEligible ? this.buildKey(subject, params) : null,
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
         requiresUserApproval: analysis.requiresUserApproval,

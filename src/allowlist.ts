@@ -10,15 +10,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AllowEntry } from "./types";
-import { normalize } from "./behaviors";
+import { createHash } from "node:crypto";
 import type { Logger } from "./logger";
 
-/** Normalize a key for dedup: tool + normalized-content + cwd. */
-function makeAllowKey(tool: string, content: string, cwd: string): string {
-  const normalized = tool === "bash"
-    ? normalize(content)
-    : path.resolve(content);
-  return `${tool}::${normalized}::${cwd}`;
+function identity(tool: string, content: string, cwd: string): string {
+  if (tool === "bash" || tool === "eval") {
+    return createHash("sha256").update(content).digest("hex");
+  }
+  return path.resolve(cwd, content);
 }
 
 /**
@@ -26,7 +25,7 @@ function makeAllowKey(tool: string, content: string, cwd: string): string {
  * Session allows live in-memory; permanent allows are JSON-persisted.
  */
 export class AllowList {
-  private readonly sessionAllows = new Set<string>();
+  private readonly sessionAllows = new Map<string | undefined, Set<string>>();
   private permanent: AllowEntry[];
   private readonly allowListPath: string;
 
@@ -61,26 +60,31 @@ export class AllowList {
     }
   }
 
-  /** Check if a decision is remembered (session or permanent). */
-  isAllowed(tool: string, content: string, cwd: string): boolean {
-    const key = makeAllowKey(tool, content, cwd);
-    if (this.sessionAllows.has(key)) return true;
-    const normalized = tool === "bash" ? normalize(content) : path.resolve(content);
-    return this.permanent.some(
-      (e) => e.tool === tool && e.key === normalized && e.cwd === cwd,
+  endSession(sessionId?: string): void {
+    this.sessionAllows.delete(sessionId);
+  }
+
+  isAllowed(tool: string, content: string, cwd: string, sessionId?: string): boolean {
+    const key = identity(tool, content, cwd);
+    if (this.sessionAllows.get(sessionId)?.has(JSON.stringify([tool, key, cwd]))) return true;
+    return this.permanent.some((entry) =>
+      entry.tool === tool && entry.cwd === cwd && entry.key === key &&
+      (tool !== "bash" || entry.version === 2) && tool !== "eval",
     );
   }
 
-  /** Record a session allow. */
-  rememberSession(tool: string, content: string, cwd: string): void {
-    this.sessionAllows.add(makeAllowKey(tool, content, cwd));
+  rememberSession(tool: string, content: string, cwd: string, sessionId?: string): void {
+    const keys = this.sessionAllows.get(sessionId) ?? new Set<string>();
+    keys.add(JSON.stringify([tool, identity(tool, content, cwd), cwd]));
+    this.sessionAllows.set(sessionId, keys);
   }
 
   /** Record a permanent allow (persisted to disk). */
   rememberPermanent(tool: string, content: string, cwd: string): void {
     const entry: AllowEntry = {
       tool,
-      key: tool === "bash" ? normalize(content) : path.resolve(content),
+      version: 2,
+      key: identity(tool, content, cwd),
       cwd,
       timestamp: new Date().toISOString(),
     };

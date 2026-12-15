@@ -2,7 +2,7 @@
  * Smart Approve — structured logger with rotation.
  *
  * Writes timestamped lines to a dedicated log file
- * (~/.omp/logs/smart-approve.log) so diagnosis does not depend on whether
+ * (logs/smart-approve.log in the active agent directory) so diagnosis does not depend on whether
  * the host captures extension stderr.  All other modules route diagnostics
  * through this single sink.
  *
@@ -12,7 +12,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
+import { getConfigDir } from "./config";
 import { RotatingLog } from "./utils/rotating-log.js";
 
 /** Minimal logger contract for dependency injection (tests, stubs). */
@@ -42,14 +42,7 @@ export class Logger implements LoggerLike {
   }
 
   private defaultLogDir(): string {
-    const home = os.homedir();
-    const ompLogs = path.join(home, ".omp", "logs");
-    const piLogs = path.join(home, ".pi", "logs");
-    if (fs.existsSync(ompLogs)) return ompLogs;
-    if (fs.existsSync(piLogs)) return piLogs;
-    // Fall back to .omp/agent (config dir) if logs dir doesn't exist yet
-    const ompAgent = path.join(home, ".omp", "agent");
-    return ompAgent;
+    return path.join(getConfigDir(), "logs");
   }
 
   /** Write a line.  Never throws — diagnostics are best-effort. */

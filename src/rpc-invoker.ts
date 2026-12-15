@@ -22,6 +22,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as child_process from "node:child_process";
 import * as readline from "node:readline";
+import { withDeadline } from "./deadline";
 import type { Logger } from "./logger";
 import { currentModel, type CurrentModel } from "./current-model";
 import {
@@ -48,7 +49,6 @@ interface PendingPrompt {
   verifiedStream?: boolean;
   resolve: (text: string | null) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout> | undefined;
   /** Accumulated text_delta deltas from message_update frames, used when
    *  agent_end.messages carries no assistant text. */
   deltaBuffer: string;
@@ -70,6 +70,7 @@ function sameModel(model: unknown, expected: CurrentModel): boolean {
 export class RpcModelInvoker {
   private proc: child_process.ChildProcess | null = null;
   private rl: readline.Interface | null = null;
+  private readonly shutdown = new AbortController();
   private disposed = false;
   private currentModel: string | null = null;
   private overlay: "none" | "normal" | "pinned" = "none";
@@ -97,10 +98,23 @@ export class RpcModelInvoker {
 
   /** Run a one-shot prompt on the given model spec. Returns raw text or null. */
   prompt(model: string, promptText: string, opts: PromptOptions): Promise<string | null> {
-    // Serialize prompts: one analysis at a time over the shared connection.
-    // A rejected prior spawn must not poison this prompt.
-    this.chain = enqueueSerialized(this.chain, () => this.runPrompt(model, promptText, opts));
-    return this.chain;
+    const parent = opts.signal
+      ? AbortSignal.any([this.shutdown.signal, opts.signal])
+      : this.shutdown.signal;
+    return withDeadline(opts.timeoutMs, parent, async (signal) => {
+      // Expiring a queued request must never retire another request's worker.
+      this.chain = enqueueSerialized(this.chain, async () => {
+        if (signal.aborted) return null;
+        const onAbort = () => this.kill();
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          return await this.runPrompt(model, promptText, { ...opts, signal });
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      });
+      return this.chain;
+    });
   }
 
   /** Retire the worker before releasing its slot to the next prompt. */
@@ -111,7 +125,13 @@ export class RpcModelInvoker {
     }
     if (this.proc && this.isAlive) {
       this.logger.log("rpc: killing model invoker process");
-      this.proc.kill("SIGTERM");
+      const retiring = this.proc;
+      retiring.kill("SIGTERM");
+      const force = setTimeout(() => {
+        if (retiring.exitCode === null && retiring.signalCode === null) retiring.kill("SIGKILL");
+      }, 500);
+      force.unref();
+      retiring.once("exit", () => clearTimeout(force));
     }
     this.proc = null;
     this.rl?.close();
@@ -122,6 +142,7 @@ export class RpcModelInvoker {
   /** Kill the child and remove its process-local configuration overlay. */
   dispose(): void {
     this.disposed = true;
+    this.shutdown.abort();
     this.kill();
     this.removeConfigOverlay();
   }
@@ -131,7 +152,7 @@ export class RpcModelInvoker {
   private async runPrompt(
     model: string,
     promptText: string,
-    opts: PromptOptions,
+    opts: PromptOptions & { signal: AbortSignal },
   ): Promise<string | null> {
     if (this.disposed || opts.signal?.aborted) return null;
 
@@ -142,7 +163,7 @@ export class RpcModelInvoker {
       this.kill();
       if (overlay !== this.overlay) this.removeConfigOverlay();
       this.overlay = overlay;
-      await this.spawn(model);
+      await this.spawn(model, opts.signal);
       if (this.disposed || opts.signal?.aborted) {
         this.kill();
         return null;
@@ -159,21 +180,9 @@ export class RpcModelInvoker {
     this.logger.log(`rpc: prompt ${id} model=${model}`);
 
     const { promise, resolve, reject } = Promise.withResolvers<string | null>();
-    const pending: PendingPrompt = { resolve, reject, timer: undefined, deltaBuffer: "", current: opts.current };
+    const pending: PendingPrompt = { resolve, reject, deltaBuffer: "", current: opts.current };
     this.pending = pending;
 
-    if (opts.timeoutMs > 0) {
-      pending.timer = setTimeout(() => {
-        this.logger.log(`rpc: prompt ${id} timed out after ${opts.timeoutMs}ms, retiring worker`);
-        this.kill();
-      }, opts.timeoutMs);
-    }
-
-    const onAbort = () => {
-      this.logger.log(`rpc: prompt ${id} aborted by signal`);
-      this.kill();
-    };
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
     const proc = this.proc;
 
     const prompt = { id, type: "prompt", message: promptText };
@@ -187,7 +196,6 @@ export class RpcModelInvoker {
     }
 
     return promise.finally(() => {
-      opts.signal?.removeEventListener("abort", onAbort);
       // Only reap the child that served this prompt.
       if (proc && this.proc === proc && this.idleTimeoutMs > 0) {
         this.idleTimer = setTimeout(() => {
@@ -236,7 +244,7 @@ export class RpcModelInvoker {
 
 
   /** Spawn the RPC child and wait for the ready frame. */
-  private spawn(model: string): Promise<void> {
+  private spawn(model: string, signal: AbortSignal): Promise<void> {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const args = [
       "--mode", "rpc",
@@ -261,6 +269,9 @@ export class RpcModelInvoker {
       env: { ...process.env, PI_MEMORY_BACKEND: "off" },
     });
     this.proc = proc;
+    proc.stdin?.on("error", () => {
+      if (this.proc === proc) this.kill();
+    });
     this.currentModel = model;
     this.logger.log(`rpc: spawned ${this.bin} --mode rpc --model ${model} pid=${proc.pid}`);
 
@@ -272,6 +283,9 @@ export class RpcModelInvoker {
     const rl = readline.createInterface({ input: proc.stdout!, crlfDelay: Infinity });
     this.rl = rl;
 
+    // Release the queue even if the child never emits ready or exits.
+    const stopWaiting = () => resolve();
+    signal.addEventListener("abort", stopWaiting, { once: true });
     let ready = false;
     const onLine = (line: string) => {
       if (this.proc !== proc) return;
@@ -312,7 +326,7 @@ export class RpcModelInvoker {
       }
       if (!ready) reject(new Error(`rpc process exited before ready (code ${code})`));
     });
-    return promise;
+    return promise.finally(() => signal.removeEventListener("abort", stopWaiting));
   }
 
   /** Validate the source of both streaming deltas and terminal verdicts. */
@@ -428,7 +442,6 @@ export class RpcModelInvoker {
     const p = this.pending;
     if (!p) return;
     this.pending = null;
-    clearTimeout(p.timer);
     p.resolve(text);
   }
 
