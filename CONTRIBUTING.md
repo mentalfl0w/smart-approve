@@ -11,6 +11,8 @@ bun test src
 
 Both host manifests point at `dist/index.js`. The build bundles the syntax parsers. OMP's model SDK stays external and loads on demand. Run the build after editing source when testing the plugin in a host.
 
+Before publishing, run `npm run check:package` with Bun on your path and dependencies installed. The `prepack` hook rebuilds the entry. The check installs the actual tarball offline into a temporary directory with install scripts disabled, then imports both manifest entries under Node. It leaves the checkout's `dist/index.js` available for host testing. A local import checks the package layout only. Exercise both host loaders separately.
+
 ## Where to make a change
 
 | Change | Start here | Check alongside it |
@@ -23,7 +25,7 @@ Both host manifests point at `dist/index.js`. The build bundles the syntax parse
 | Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
 | Slash command and status | `src/runtime/command.ts` and `src/runtime/mode-manager.ts` | `src/runtime/command.test.ts` and `src/runtime/mode-manager.test.ts` |
 | Concurrent reviews and cancellation | `src/approval/queue.ts` and `src/runtime/session.ts` | `src/approval/concurrency.test.ts` and `src/tools/write-scope.test.ts` |
-| Configuration and persistence | `src/runtime/config.ts` and `src/approval/allowlist.ts` | Both host profiles, session switches and legacy files |
+| Configuration and persistence | `src/runtime/config.ts`, `src/approval/allowlist.ts` and `src/runtime/json-file.ts` | Both host profiles, session switches and legacy files |
 
 Host-level tests share `src/testing/host.ts`. Use an isolated profile for SDK tests. Set `HOME` and `PI_CODING_AGENT_DIR` before starting the process and check the path reported by `/smart-approve status` before exercising commands that save settings.
 

@@ -4,7 +4,8 @@
   "version": "3.0.0-dev.0",
   "type": "module",
   "files": [
-    "dist",
+    "dist/index.js",
+    "CONTRIBUTING.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "keywords": [
@@ -26,6 +27,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "bun build src/index.ts --outdir dist --target node --format esm --minify-syntax --minify-whitespace --external @oh-my-pi/pi-ai",
+    "check:package": "node scripts/check-package.mjs",
+    "prepack": "bun run build",
     "dev": "bun run src/index.ts",
     "test": "bun test src"
   },
