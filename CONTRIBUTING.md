@@ -22,6 +22,7 @@ Both host manifests point at `dist/index.js`. The build bundles the syntax parse
 | Interactive or headless decisions | `src/approval/flow.ts` and `policy.ts` | Policy tests and the affected gate tests |
 | Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
 | Slash command and status | `src/runtime/command.ts` and `src/runtime/mode-manager.ts` | `src/index.test.ts` and `src/runtime/mode-manager.test.ts` |
+| Concurrent reviews and cancellation | `src/approval/queue.ts` and `src/runtime/session.ts` | `src/approval/concurrency.test.ts` and `src/tools/write-scope.test.ts` |
 | Configuration and persistence | `src/runtime/config.ts` and `src/approval/allowlist.ts` | Both host profiles, session switches and legacy files |
 
 ## Adding a behavior

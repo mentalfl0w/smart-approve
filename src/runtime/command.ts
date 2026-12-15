@@ -1,3 +1,4 @@
+import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
 import type { I18n } from "../i18n";
 import { CURRENT_MODEL_SELECTOR } from "../models/reviewer";
@@ -53,9 +54,12 @@ export class ApprovalCommand {
       const enabled = toggle[1] === "on";
       const persist = !!toggle[2];
       if (persist && !enabled) {
-        const signal = reviewSignal(this.lifetimes.signal(sessionId), ctx.signal);
-        const approved = ctx.hasUI && await waitForDialog(signal, () =>
-          ctx.ui.confirm(this.t.disableTitle, this.t.disableBody, { signal }));
+        const lifetime = this.lifetimes.signal(sessionId);
+        const signal = reviewSignal(lifetime, ctx.signal);
+        const approved = ctx.hasUI && await inReviewTurn(lifetime, DIALOG, signal, async () => {
+          if (!ctx.hasUI || sessionIdOf(ctx) !== sessionId) return false;
+          return waitForDialog(signal, () => ctx.ui.confirm(this.t.disableTitle, this.t.disableBody, { signal }));
+        });
         if (approved !== true || signal?.aborted || sessionIdOf(ctx) !== sessionId) {
           ctx.ui.notify?.(this.t.disableCancelled, "warning");
           return;

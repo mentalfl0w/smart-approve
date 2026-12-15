@@ -133,22 +133,11 @@ export class FileToolGate {
         promptSubjectLabel: t.filePath,
         displaySubject: targetLabel,
         behaviorLabels,
-        // Targets were already filtered through the allow-list above; the
-        // flow must review exactly `needsReview`, and remember each target.
-        memoryKey: null,
+        grants: needsReview,
         cwd,
         rememberScope: "both",
         title,
         requiresUserApproval,
-        remember: (choice) => {
-          for (const target of needsReview) {
-            if (choice === "session") {
-              this.deps.allowList.rememberSession(event.toolName, target, cwd, id);
-            } else {
-              this.deps.allowList.rememberPermanent(event.toolName, target, cwd);
-            }
-          }
-        },
       },
       ctx,
       ctx.signal,

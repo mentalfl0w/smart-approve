@@ -12,9 +12,10 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
+import { DIALOG, inReviewTurn } from "./queue";
 import type { GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
-import type { AgentToolResult, ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
+import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
 import { reviewPlan, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
@@ -77,10 +78,8 @@ export interface ApprovalRequest {
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
   behaviorLabels: string[];
-  /** Allow-list key.  null means this operation cannot be safely keyed for
-   *  remembered decisions (e.g. its working directory is runtime-defined),
-   *  so no memory option is offered. */
-  memoryKey: string | null;
+  /** Each subject needs its own grant. An empty list disables memory. */
+  grants: readonly GrantSubject[];
   cwd: string;
   rememberScope: "session" | "both";
   /** Overrides the default "Dangerous command" dialog title. */
@@ -88,9 +87,6 @@ export interface ApprovalRequest {
   /** Critical behavior: only the user may decide.  Auto-mode verdicts are
    *  shown as advice but never applied; without a UI the call blocks. */
   requiresUserApproval?: boolean;
-  /** Persists a remembered decision for multi-target reviews.  When omitted,
-   *  the flow writes the single memoryKey through the allow-list. */
-  remember?: (choice: Exclude<RememberChoice, "none">) => void;
 }
 
 export type ApprovalSource =
@@ -110,23 +106,23 @@ export type ApprovalOutcome =
   | { allowed: true; source: "allowlist" | "model" | "user" }
   | { allowed: false; source: ApprovalSource; result: AgentToolResult };
 
-/** Per-context in-flight analysis count so parallel calls do not clear each
+/** Per-session in-flight analysis count so parallel calls do not clear each
  *  other's status indicator. */
 const activeAnalyses = new WeakMap<object, number>();
 
-function beginAnalysisStatus(ctx: ExtensionCtx, text: string): void {
-  const active = (activeAnalyses.get(ctx) ?? 0) + 1;
-  activeAnalyses.set(ctx, active);
+function beginAnalysisStatus(owner: object, ctx: ExtensionCtx, text: string): void {
+  const active = (activeAnalyses.get(owner) ?? 0) + 1;
+  activeAnalyses.set(owner, active);
   ctx.ui.setStatus("smart-approve", text);
 }
 
-function endAnalysisStatus(ctx: ExtensionCtx): void {
-  const active = Math.max(0, (activeAnalyses.get(ctx) ?? 1) - 1);
+function endAnalysisStatus(owner: object, ctx: ExtensionCtx): void {
+  const active = Math.max(0, (activeAnalyses.get(owner) ?? 1) - 1);
   if (active === 0) {
-    activeAnalyses.delete(ctx);
+    activeAnalyses.delete(owner);
     ctx.ui.setStatus("smart-approve", undefined);
   } else {
-    activeAnalyses.set(ctx, active);
+    activeAnalyses.set(owner, active);
   }
 }
 
@@ -143,44 +139,59 @@ export class ApprovalFlow {
     signal?: AbortSignal,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
-
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.deps.lifetimes?.signal(sessionId);
     signal = reviewSignal(signal, ctx.signal, lifetime);
-    if (signal?.aborted) return this.aborted();
+    const owner = lifetime ?? ctx;
+    const initialMode = config.mode;
+    const plan = () => reviewPlan(config, ctx.hasUI === true, request.requiresUserApproval === true, initialMode);
+    const remember = config.rememberDecisions && request.grants.length > 0;
 
-    // Remembered decisions are human decisions; they are honored before the
-    // analysis so an explicitly allowed command stays zero-interruption.
-    if (config.rememberDecisions && request.memoryKey !== null) {
-      if (allowList.isAllowed(request.toolName, request.memoryKey, request.cwd, sessionId)) {
+    // Recheck after waiting. Only an explicit grant covering every target
+    // can spare the next caller its own review.
+    const preflight = (): ApprovalOutcome | undefined => {
+      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+      if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
+      if (remember && request.grants.every(subject =>
+        allowList.isAllowed(request.toolName, subject, request.cwd, sessionId))) {
         logger.log(`${request.toolName}: remembered decision allows review`);
         return { allowed: true, source: "allowlist" };
       }
-    }
+      const current = plan();
+      if (current.kind === "blocked") return this.noUI(request, current.reason);
+    };
 
-    const initialMode = config.mode;
-    const plan = () => reviewPlan(config, ctx.hasUI === true, request.requiresUserApproval === true, initialMode);
-    const initial = plan();
-    if (initial.kind === "blocked") return this.noUI(request, initial.reason);
+    const review = async (): Promise<ApprovalOutcome> => {
+      const early = preflight();
+      if (early) return early;
+      const analysis = await this.analyze(request, ctx, owner, signal);
+      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
 
-    const analysis = await this.analyze(request, ctx, signal);
-    if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+      const current = plan();
+      if (current.kind === "blocked") return this.noUI(request, current.reason);
+      const decision = this.deps.policy.decide(analysis);
+      const prompt = (note?: string) => inReviewTurn(owner, DIALOG, signal, async () => {
+        const stopped = preflight();
+        if (stopped) return stopped;
+        if (!ctx.hasUI) return this.noUI(request, "interactive");
+        return this.askUser(request, analysis, decision, ctx, signal, note);
+      });
+      if (current.kind === "human") return prompt();
+      if (!decision) {
+        if (current.askOnMissing) return prompt();
+        return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, t.decisionSourceNoVerdictNoUI);
+      }
+      if (decision.verdict === "block" && current.askOnDeny) return prompt(t.autoDenyReviewNote);
+      if (decision.verdict === "allow" && request.writes && !unchangedWrites(request.writes)) {
+        return this.changedTarget();
+      }
+      return this.applyAutoDecision(request, decision, analysis, ctx);
+    };
 
-    const current = plan();
-    if (current.kind === "blocked") return this.noUI(request, current.reason);
-    const decision = this.deps.policy.decide(analysis);
-    if (current.kind === "human") return this.askUser(request, analysis, decision, ctx, signal);
-    if (!decision) {
-      if (current.askOnMissing) return this.askUser(request, analysis, null, ctx, signal);
-      return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, t.decisionSourceNoVerdictNoUI);
-    }
-    if (decision.verdict === "block" && current.askOnDeny) {
-      return this.askUser(request, analysis, decision, ctx, signal, t.autoDenyReviewNote);
-    }
-    if (decision.verdict === "allow" && request.writes && !unchangedWrites(request.writes)) {
-      return this.changedTarget();
-    }
-    return this.applyAutoDecision(request, decision, analysis, ctx);
+    if (!remember || plan().kind !== "human") return review();
+    const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
+    const key = JSON.stringify([request.toolName, request.cwd, subjects]);
+    return inReviewTurn(owner, key, signal, review);
   }
 
   private noUI(request: ApprovalRequest, reason: NoUIReason): ApprovalOutcome {
@@ -199,12 +210,13 @@ export class ApprovalFlow {
   private async analyze(
     request: ApprovalRequest,
     ctx: ExtensionCtx,
+    owner: object,
     signal?: AbortSignal,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
     if (!config.llmAnalysis) return null;
 
-    beginAnalysisStatus(ctx, t.analyzing);
+    beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
       const contextSection = request.includeContext !== false && config.contextMaxChars > 0
         ? contextGatherer.format(contextGatherer.gather(ctx, config.contextMaxChars), t)
@@ -228,7 +240,7 @@ export class ApprovalFlow {
       );
       return null;
     } finally {
-      endAnalysisStatus(ctx);
+      endAnalysisStatus(owner, ctx);
     }
   }
 
@@ -286,8 +298,7 @@ export class ApprovalFlow {
       t.allowPrompt,
     ].join("\n");
 
-    const remember = config.rememberDecisions &&
-      (request.memoryKey !== null || request.remember !== undefined);
+    const remember = config.rememberDecisions && request.grants.length > 0;
     const sessionId = sessionIdOf(ctx);
     const outcome = await confirmWithRemember(
       ctx,
@@ -313,15 +324,11 @@ export class ApprovalFlow {
     }
 
     if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
-    if (outcome.remember === "session") {
-      if (request.remember) request.remember("session");
-      else if (request.memoryKey !== null) {
-        allowList.rememberSession(request.toolName, request.memoryKey, request.cwd, sessionId);
-      }
-    } else if (outcome.remember === "permanent") {
-      if (request.remember) request.remember("permanent");
-      else if (request.memoryKey !== null) {
-        allowList.rememberPermanent(request.toolName, request.memoryKey, request.cwd);
+    for (const subject of request.grants) {
+      if (outcome.remember === "session") {
+        allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
+      } else if (outcome.remember === "permanent") {
+        allowList.rememberPermanent(request.toolName, subject, request.cwd);
       }
     }
 

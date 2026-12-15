@@ -163,7 +163,7 @@ export abstract class ToolGate {
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
         behaviorLabels: analysis.labels.map((item) => item[lang] || item.en),
-        memoryKey: analysis.memoryEligible === false ? null : scopedKey,
+        grants: analysis.memoryEligible === false ? [] : [scopedKey],
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
         requiresUserApproval: analysis.requiresUserApproval,

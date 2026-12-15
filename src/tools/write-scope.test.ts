@@ -83,3 +83,20 @@ test("model approval cannot outlive a write target change", async t => {
   assert.deepEqual(result.details, { blocked: true, reason: "target-changed" });
   assert.equal(h.calls.delegate, 0);
 });
+
+test("a queued request rechecks the destination before sending evidence or opening a dialog", async t => {
+  const { h, write, retarget, cleanup } = fixture();
+  t.after(cleanup);
+  const opened = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<string>();
+  h.ctx.ui.select = async () => { opened.resolve(); return answer.promise; };
+  const first = write();
+  await opened.promise;
+  const next = write();
+  retarget();
+  answer.resolve(h.deps.t.onceAllow);
+  for (const result of await Promise.all([first, next])) {
+    assert.equal(result?.reason, h.deps.t.targetChanged);
+  }
+  assert.equal(h.calls.analyze, 1);
+});
