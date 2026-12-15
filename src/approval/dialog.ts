@@ -7,16 +7,34 @@
 
 import type { ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
+import type { ApprovalRequest } from "./flow";
 
-/** Format model analysis into dialog body lines. */
-export function formatAnalysis(analysis: RiskAnalysis | null, t: I18n): string | null {
-  if (!analysis) return null;
+/** The operator sees the operation and scope before the model's advice.
+ * The model never receives this local-only presentation of the grant. */
+export function formatReviewBody(
+  request: ApprovalRequest,
+  analysis: RiskAnalysis | null,
+  options: { remember: boolean; reviewNote?: string; hasVerdict: boolean; enabled: boolean },
+  t: I18n,
+): string {
   const lines: string[] = [];
-  if (analysis.risk) lines.push(`${t.risk}: ${analysis.risk}`);
-  if (analysis.summary) lines.push(`${t.summary}: ${analysis.summary}`);
-  if (analysis.detail) lines.push(`${t.detail}: ${analysis.detail}`);
-  if (analysis.recommend) lines.push(`${t.recommend}: ${analysis.recommend}`);
-  return lines.length ? lines.join("\n") : null;
+  if (request.requiresUserApproval) lines.push(t.requiresUserDecisionNote);
+  if (options.reviewNote) lines.push(options.reviewNote);
+  lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
+  if (options.remember) {
+    const paths = typeof request.grants[0] !== "string";
+    lines.push(t.grantScope(request.toolName, request.cwd, paths));
+  }
+  lines.push(`${t.promptRule}: ${request.behaviorLabels.join("; ") || request.label}`, "");
+
+  if (!options.enabled) lines.push(t.decisionSourceAnalysisDisabled);
+  else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
+  else if (!request.requiresUserApproval) lines.push(t.modelAdvice);
+  if (analysis?.risk) lines.push(`${t.risk}: ${analysis.risk}`);
+  if (analysis?.recommend) lines.push(`${t.recommend}: ${analysis.recommend}`);
+  if (analysis?.summary) lines.push(`${t.summary}: ${analysis.summary}`);
+  if (analysis?.detail) lines.push(`${t.detail}: ${analysis.detail}`);
+  return [...lines, "", t.allowPrompt].join("\n");
 }
 
 /** Pass cancellation to the host and stop waiting even on older hosts

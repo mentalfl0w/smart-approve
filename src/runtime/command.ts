@@ -1,7 +1,7 @@
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
 import type { I18n } from "../i18n";
-import { CURRENT_MODEL_SELECTOR } from "../models/reviewer";
+import { unsupportedRole } from "../models/reviewer";
 import type { ExtensionCtx } from "../types";
 import type { ConfigStore } from "./config";
 import type { ModeManager } from "./mode-manager";
@@ -19,8 +19,7 @@ export class ApprovalCommand {
   // Inspect capabilities only. Checking status must not call a provider or resolve a model.
   private modelHint(ctx: ExtensionCtx): string | undefined {
     const { llmAnalysis, model } = this.configStore.config;
-    if (llmAnalysis && ctx.modelRegistry && !ctx.models?.resolve &&
-        model.startsWith("@") && model !== CURRENT_MODEL_SELECTOR) {
+    if (llmAnalysis && ctx.modelRegistry && unsupportedRole(ctx, model)) {
       return this.t.unsupportedRole(model);
     }
   }

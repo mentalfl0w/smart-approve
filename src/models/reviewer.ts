@@ -10,6 +10,12 @@ import { PiClassifierDecisionAdapter } from "./pi-classifier-adapter";
 
 export const CURRENT_MODEL_SELECTOR = "@current";
 
+/** Check host capabilities without loading credentials or resolving a model. */
+export function unsupportedRole(ctx: ExtensionCtx, selector: string): boolean {
+  return selector.startsWith("@") && selector !== CURRENT_MODEL_SELECTOR &&
+    !selector.includes("/") && !ctx.models?.resolve;
+}
+
 /** A single budget covers authentication, provider setup, inference and validation. */
 export class ModelInvoker {
   private readonly pi: PiClassifierDecisionAdapter;
@@ -24,6 +30,10 @@ export class ModelInvoker {
     const protocol = new NativeDecisionProtocol();
     this.pi = new PiClassifierDecisionAdapter(protocol, timeoutMs, logger);
     this.omp = new OmpNativeJudgeDecisionAdapter(protocol, timeoutMs, logger, judgeLoader);
+  }
+
+  canAnalyze(ctx: ExtensionCtx, selector: string): boolean {
+    return !!ctx.modelRegistry && !unsupportedRole(ctx, selector);
   }
 
   async analyze(

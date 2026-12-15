@@ -151,7 +151,7 @@ test("bash: unresolved dynamic cwd is model-reviewed but never remembered", asyn
   assert.equal(interactive.selectChoices, null);
   assert.equal(interactive.calls.session.length, 0);
   assert.match(interactive.calls.confirmBodies[0], /cannot be resolved without running the shell/);
-  assert.match(interactive.calls.confirmBodies[0], /Decision source: model analysis/);
+  assert.match(interactive.calls.confirmBodies[0], /Model advice for your review/);
 
   const deniedHarness = makeHarness();
   deniedHarness.confirmResult = false;

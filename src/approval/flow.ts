@@ -21,7 +21,7 @@ import type { SmartApproveConfig } from "../runtime/config";
 import { reviewPlan, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
 import type { I18n, Lang } from "../i18n";
-import { confirmWithRemember, formatAnalysis } from "./dialog";
+import { confirmWithRemember, formatReviewBody } from "./dialog";
 
 /** Narrow collaborator contracts (dependency inversion): concrete classes
  *  satisfy these structurally; tests can supply stubs. */
@@ -37,6 +37,7 @@ export interface ContextGathererLike {
 }
 
 export interface ModelInvokerLike {
+  canAnalyze?(ctx: ExtensionCtx, selector: string): boolean;
   analyze(
     subject: string,
     subjectLabel: string,
@@ -214,7 +215,7 @@ export class ApprovalFlow {
     signal?: AbortSignal,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
-    if (!config.llmAnalysis) return null;
+    if (!config.llmAnalysis || modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
 
     beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
@@ -279,26 +280,11 @@ export class ApprovalFlow {
     reviewNote?: string,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
-    const analysisText = formatAnalysis(analysis, t);
-    const sourceLine = decision
-      ? t.decisionSourceModel(modelDetail(analysis))
-      : config.llmAnalysis
-        ? t.decisionSourceNoVerdict
-        : t.decisionSourceAnalysisDisabled;
-    const body = [
-      ...(request.requiresUserApproval ? [t.requiresUserDecisionNote, ""] : []),
-      ...(reviewNote ? [reviewNote, ""] : []),
-      analysisText ?? (config.llmAnalysis ? t.analysisUnavailable : t.analysisDisabled),
-      "",
-      sourceLine,
-      "",
-      `${t.promptRule}: ${request.behaviorLabels.join("; ") || request.label}`,
-      `${request.subjectLabel}: ${request.displaySubject}`,
-      "",
-      t.allowPrompt,
-    ].join("\n");
-
     const remember = config.rememberDecisions && request.grants.length > 0;
+    const body = formatReviewBody(request, analysis, {
+      remember: remember && !!(ctx.ui.select || ctx.ui.approve),
+      reviewNote, hasVerdict: !!decision, enabled: config.llmAnalysis,
+    }, t);
     const sessionId = sessionIdOf(ctx);
     const outcome = await confirmWithRemember(
       ctx,

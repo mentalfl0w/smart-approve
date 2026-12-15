@@ -25,8 +25,7 @@ export interface I18nLang {
   targetChanged: string;
   fileCount: (count: number) => string;
   allowPrompt: string;
-  analysisUnavailable: string;
-  analysisDisabled: string;
+  grantScope: (tool: string, cwd: string, paths: boolean) => string;
   blockedNoUI: (label: string) => string;
   blockedNoVerdictNoUI: (label: string) => string;
   requiresUserDecisionNote: string;
@@ -34,7 +33,7 @@ export interface I18nLang {
   autoAllowedByModel: (label: string, detail: string) => string;
   autoBlockedByModel: (label: string, detail: string) => string;
   autoDenyReviewNote: string;
-  decisionSourceModel: (detail: string) => string;
+  modelAdvice: string;
   decisionSourceNoVerdict: string;
   decisionSourceNoVerdictNoUI: string;
   decisionSourceAnalysisDisabled: string;
@@ -103,16 +102,17 @@ const I18N: Record<Lang, I18nLang> = {
     contentWithheld: "仅提供路径，未提供修改正文和会话内容。",
     fileCount: (count) => `${count} 个文件`,
     allowPrompt: "是否允许执行？",
-    analysisUnavailable: "（模型分析不可用）",
-    analysisDisabled: "（模型分析已关闭）",
+    grantScope: (tool, cwd, paths) => paths
+      ? `记住后，在 ${cwd} 下使用 ${tool} 修改上述路径时，即使内容不同也会放行。`
+      : `记住后，仅对 ${cwd} 下相同的 ${tool} 命令或代码生效。`,
     blockedNoUI: (label) => `[smart-approve] 需要审查，但当前没有可确认的界面: ${label}`,
     blockedNoVerdictNoUI: (label) => `[smart-approve] 拦截：模型没有给出有效判断，且当前没有可确认的界面: ${label}`,
-    requiresUserDecisionNote: "静态分析将此操作标记为高风险：无论当前是什么模式，都必须由你确认；AI 意见仅供参考。",
+    requiresUserDecisionNote: "此操作风险较高，任何模式下都需要你确认。模型建议仅供参考。",
     userDenied: (label) => `[smart-approve] 用户拒绝: ${label}`,
     autoAllowedByModel: (label, detail) => `[smart-approve] 模型自动放行（${detail}）: ${label}`,
     autoBlockedByModel: (label, detail) => `[smart-approve] 模型自动拦截（${detail}）: ${label}`,
     autoDenyReviewNote: "自动模式会拦截此操作，现交由你确认。",
-    decisionSourceModel: (detail) => `决定来源: 模型分析（${detail}）`,
+    modelAdvice: "模型建议，仅供参考",
     decisionSourceNoVerdict: "决定来源: 模型没有给出有效判断，需要人工确认",
     decisionSourceNoVerdictNoUI: "决定来源: autoInHeadless 允许采用模型判断，但模型没有给出有效判断；无界面时按策略阻断",
     decisionSourceAnalysisDisabled: "决定来源: 模型分析已关闭，需要人工确认",
@@ -176,16 +176,17 @@ const I18N: Record<Lang, I18nLang> = {
     contentWithheld: "Path-only review. The requested changes and conversation are withheld.",
     fileCount: (count) => `${count} files`,
     allowPrompt: "Allow execution?",
-    analysisUnavailable: "(model analysis unavailable)",
-    analysisDisabled: "(model analysis disabled)",
+    grantScope: (tool, cwd, paths) => paths
+      ? `Remembering allows future ${tool} calls on these paths in ${cwd}, even with different content.`
+      : `Remembering applies only to this exact ${tool} command or code in ${cwd}.`,
     blockedNoUI: (label) => `[smart-approve] Review required, but no UI is available to confirm: ${label}`,
     blockedNoVerdictNoUI: (label) => `[smart-approve] Blocked: no usable model verdict and no UI is available to confirm: ${label}`,
-    requiresUserDecisionNote: "Static analysis flagged this operation as critical: it always requires your decision, in every mode. The model's opinion is advisory only.",
+    requiresUserDecisionNote: "This critical operation always requires your decision. Any model recommendation is advisory.",
     userDenied: (label) => `[smart-approve] User denied: ${label}`,
     autoAllowedByModel: (label, detail) => `[smart-approve] Auto-allowed by model (${detail}): ${label}`,
     autoBlockedByModel: (label, detail) => `[smart-approve] Auto-blocked by model (${detail}): ${label}`,
     autoDenyReviewNote: "Auto mode would block this operation. You can approve or deny it.",
-    decisionSourceModel: (detail) => `Decision source: model analysis (${detail})`,
+    modelAdvice: "Model advice for your review",
     decisionSourceNoVerdict: "Decision source: no usable model verdict; manual confirmation required",
     decisionSourceNoVerdictNoUI: "Decision source: autoInHeadless permits model verdicts, but none was usable; blocked without a UI",
     decisionSourceAnalysisDisabled: "Decision source: model analysis is disabled; manual confirmation required",

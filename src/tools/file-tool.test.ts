@@ -48,3 +48,11 @@ test("sharing a requested change respects the independent history budget", async
     assert.equal(evidence[1], budget ? "history" : "");
   }
 });
+
+test("file prompts disclose that a remembered path can cover different content", async () => {
+  const h = makeHarness();
+  const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+  await gate.authorize({ toolName: "write", input: { path: ".env", content: "private fixture" } }, h.ctx);
+  assert.ok(h.calls.selectBodies[0].includes(h.deps.t.grantScope("write", h.ctx.cwd!, true)));
+  assert.doesNotMatch(h.calls.selectBodies[0], /private fixture/);
+});

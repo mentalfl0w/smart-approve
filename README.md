@@ -54,7 +54,7 @@ Use the TUI or RPC client to change review settings without restarting. Mode cha
 
 Plain `on` and `off` leave `smart-approve.json` untouched. On hosts without a public session ID, a pause lasts for the current extension session. Use `--persist` to apply the change to this session and set the default for future sessions. Other active sessions retain their state. A headless request to disable review persistently is refused. If a save fails, the UI warns you and the change stays local. The command remains available even when the saved default is `enabled: false`.
 
-Run `/smart-approve status` to find the active configuration file, model selector, conversation limit (`contextMaxChars`) and protected-file sharing setting (`shareProtectedContent`). Checking status makes no model request. If the host lacks an OMP role resolver, status explains how to change `@tiny`. Interactive sessions also show this hint on startup when review and model analysis are enabled.
+Run `/smart-approve status` to find the active configuration file, model selector, conversation limit (`contextMaxChars`) and protected-file sharing setting (`shareProtectedContent`). Checking status makes no model request. If the host lacks an OMP role resolver, status explains how to change `@tiny`. Interactive sessions also show this hint on startup when review and model analysis are enabled. If the host lacks a model registry or cannot resolve the configured role, Smart Approve skips conversation collection and follows the missing-verdict policy.
 
 The coverage line reports `proc-input=tracked` for shell/Python/JavaScript, `shell-only` when Eval coverage is disabled, and `false` when the host exposes no tracked `write proc://` path.
 
@@ -177,7 +177,9 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
-Keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
+For direct file tools, a remembered grant covers the tool, working directory and approved path with its resolved destination. Future changes to the same file can reuse that grant even if their contents differ. Choose **Allow once** to review the next edit separately.
+
+Bash and Eval keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
 
 Remembered decisions are checked before model analysis and apply to every flagged operation, including critical ones: an explicit human choice is never overridden by static analysis. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
 
