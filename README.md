@@ -31,7 +31,7 @@ LLM calls bash / eval / write / edit / …
        └─ other flagged operation
               ├─ remembered session/permanent decision → execute
               ├─ no UI? interactive → block; auto without autoInHeadless → block
-              ├─ model analysis (native classifier/judge or chat RPC)
+              ├─ model analysis (native classifier/judge or direct chat)
               ├─ auto mode
               │    ├─ valid verdict → allow or block by policy
               │    │    └─ would block + autoAskOnDeny + UI → ask the user
@@ -81,7 +81,7 @@ The current mode is shown as a persistent status-bar chip, or `off` while disabl
 
 Auto-mode decision rules:
 
-- A valid model verdict is required for an automatic decision: a parseable `risk` and/or `recommend`. `recommend: "deny"` blocks; `risk` at or above `autoBlockRisk` blocks; `risk=high` but `recommend=allow` blocks (the stricter signal wins — command text is untrusted input).
+- Automatic approval requires both a recognized `risk` below the configured threshold and an affirmative `recommend`. `recommend: "deny"` blocks; `risk` at or above `autoBlockRisk` blocks; `risk=high` but `recommend=allow` blocks (the stricter signal wins — command text is untrusted input).
 - To keep automatic approvals but review denials, set `"mode": "auto"` and `"autoAskOnDeny": true` in `smart-approve.json`. The dialog shows the existing verdict and operation, and offers the usual approval choices. Eligible decisions you choose to remember still apply to the same operation; this setting does not broaden them. Without a UI, a model-based denial still blocks.
 - No valid verdict (model chain failure, invalid answer, timeout, cancellation, or `llmAnalysis: false`): with a UI the user is asked; without a UI the operation is blocked. There is no regex fallback and no automatic allow.
 - Automatic model approvals are **not** written to the allow-list. Only decisions the operator chooses to remember are saved.
@@ -107,20 +107,19 @@ SmartApprove (orchestrator)
 
 `ToolGate` defines the invariant gate flow (safe pass-through → `ApprovalFlow` → delegate). `ApprovalFlow` owns remembered decisions, the headless policy, model analysis, the interactive dialog, and auto-mode decisions; protected-path writes use it directly. Each concrete gate implements three hooks — `analyze()` / `buildKey()` / `delegate()` — plus its schema and subject extraction. Adding a new covered tool means adding one subclass, not touching the pipeline. Collaborators are injected as narrow interfaces (`AllowListLike`, `ModelInvokerLike`, `LoggerLike`), so the branch matrix is unit-testable without a running host.
 
-## Model risk analysis: chat RPC and native decisions
+## Model risk analysis in 3.0
 
-Chat models keep using one persistent `omp --mode rpc` child per session:
+The extension sends a single review prompt without tools through the host SDK. The plugin creates no RPC child. The host provider still controls network access, credentials and internal routing.
 
-- **One process, many prompts** — extension loading and process startup are paid once per host session.
-- **Per-attempt timeout and fallback** — each chat attempt, including queueing and worker startup, is bounded by `analysisTimeoutMs`. The ordinary chain is the configured model, then `@tiny` → `@smol` → `@default`, deduplicated in that order. `@current` uses only the resolved current model's exact spec, with no alias fallback.
-- **Interruption and lifecycle** — the tool's `AbortSignal` cancels the active RPC prompt; the child is closed on `session_shutdown` and reaped after `rpcIdleTimeoutMs`.
-- **Quota waits (OMP only)** — the RPC child receives a private `--config` overlay with `retry.waitForUsageReset: false`, so it does not wait for the quota reset window. The user's global config remains unchanged; Pi receives no OMP-specific option.
+| Selector | Resolution |
+|---|---|
+| `@current` | Use the live model object, including any single upstream pin. Missing, virtual or ambiguous selections produce no verdict. |
+| `provider/model-id` | Look up the exact registered classifier, judge or chat model. |
+| `@tiny` (default) and other OMP roles | Use `ctx.models.resolve`. OMP applies the configured role preferences. On Pi, choose `@current` or an exact ID explicitly. |
 
-Registered native decision models bypass chat RPC. Pi uses `ctx.modelRegistry.classify()` for registered classifier models. OMP uses its model registry, credentials, resolved headers, and `@oh-my-pi/pi-ai` `createNativeJudge()` when those APIs are available (OMP 18.10+). Use an exact `provider/model-id` selector so the adapter can identify the model unambiguously.
+Pi uses `ctx.modelRegistry.complete` or `classify`. OMP uses `@oh-my-pi/pi-ai` with the registry resolver and model headers. Older hosts lacking these capabilities can still use local rules and manual confirmation. A missing capability, unavailable model, nonterminal response or mismatched chat provider/model yields no verdict. Smart Approve never retries with another selector. Provider-internal routing cannot be independently verified.
 
-`@current` uses the live session model from `ctx.model`. Smart Approve looks up native decision models by exact provider and ID. For chat, it preserves a single OpenRouter or Vercel AI Gateway upstream pin and asks the RPC worker for its model and route before sending each review. OMP workers launched for `@current` disable retry and usage-based model fallback in their private config. An empty response can still trigger one fresh worker with the same selector.
-
-The plugin checks the provider and model reported by the assistant, including streamed responses. Missing identity, a changed model, or a route that cannot be represented by a single selector yields no verdict. The usual no-verdict policy applies. These checks rely on host-reported identity. They cannot verify how a provider routes requests internally.
+**Migration from 2.x**. Review your model selector, especially on Pi. The old `@tiny` → `@smol` → `@default` retry chain has been retired. `rpcIdleTimeoutMs` is ignored and preserved when other settings are saved. `analysisTimeoutMs` now covers the entire review. A partial positive response never authorizes an operation.
 
 Both native APIs receive the session context, detected behavior labels, and the exact command or code as untrusted evidence. They return typed choices for risk (`low`/`medium`/`high`) and recommendation (`allow`/`deny`); auto mode passes valid results through `AutoDecisionPolicy`. Native results do not include chat summaries or details.
 
@@ -128,7 +127,7 @@ For example, OMP 18.10+ can use `openrouter/openai/gpt-6-luna-decisions`. Pi req
 
 If a selected native model is unavailable, returns invalid answers, times out, or is cancelled, analysis returns no verdict; it is not silently sent through a different chat model. In interactive mode the dialog says the model has no usable verdict and the user still decides. In auto mode, a UI session asks the user; without a UI the operation is blocked. `autoFallback` no longer changes this.
 
-The configured `analysisTimeoutMs` bounds each chat attempt and the complete native judgment attempt. `0` disables the plugin deadline; provider-level limits still apply.
+Set `analysisTimeoutMs` to `0` to disable the plugin deadline. Provider and host limits still apply.
 
 ## Features
 
@@ -305,7 +304,6 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
   "rememberDecisions": true,
   "contextMaxChars": 3000,
   "analysisTimeoutMs": 30000,
-  "rpcIdleTimeoutMs": 600000,
   "model": "@tiny"
 }
 ```
@@ -324,9 +322,8 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | Whether to invoke the model for risk analysis; `false` = static rules only. Reviewable operations then have no model verdict: a UI session asks the user and a headless session blocks |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `contextMaxChars` | `3000` | Max chars of session context to feed the model |
-| `analysisTimeoutMs` | `30000` | Chat: timeout per RPC attempt. Native decision: deadline for the whole analysis, including model-header resolution. `0` disables the plugin timeout; provider limits still apply |
-| `rpcIdleTimeoutMs` | `600000` | Idle lifetime of the persistent RPC child in ms; `0` = keep alive until session end |
-| `model` | `@tiny` | Chat role alias/provider/id, or a fully qualified registered Pi classifier / OMP native-judgment model. `@current` is strict current-only: it uses the live session model (`ctx.model`; OMP today) at its exact provider/model-id, with no alias fallback, and returns no verdict when the host exposes no live model or the current attempt fails |
+| `analysisTimeoutMs` | `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
+| `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 
 ## Allow-list (decision memory)
 
@@ -356,11 +353,11 @@ Session grants expire on shutdown or session switch (new, fork, resume). Switchi
 | `pi.getAllTools()` | Runtime capability discovery from `session_start`; action methods are unavailable during factory loading |
 | `pi.zod` | Injected zod module for tool parameter schemas |
 | `ctx.invokeTool(params, opts)` | OMP same-name native delegation; keeps native Bash/Eval results and lifecycle |
-| `child_process.spawn(hostBin, ["--mode", "rpc", ...])` | Persistent RPC child for chat-model risk analysis |
+| `ctx.modelRegistry.complete()` / `completeSimple()` | Tool-free Pi / OMP chat review |
 | `ctx.modelRegistry.classify()` | Pi classifier lookup, credentials, and typed classification |
 | `@oh-my-pi/pi-ai.createNativeJudge()` | OMP native judgment transport, loaded only when supported |
 | `pi.on("tool_call", handler)` | Pi Bash/Eval gates; OMP protected-path/proc-input checks and final input rewrites for native wrappers |
-| `pi.on("session_start" / "session_switch" / "session_shutdown")` | Status chip / RPC child cleanup |
+| `pi.on("session_start" / "session_switch" / "session_shutdown")` | Session grants, cancellation and status |
 | `pi.registerCommand("smart-approve", …)` | Runtime mode switching + status |
 | `ctx.hasUI` | Detect headless/subagent context |
 | `ctx.sessionManager.getBranch()` / `getEntries()` | Gather session context for LLM review |

@@ -1,7 +1,8 @@
 {
   "name": "smart-approve",
   "description": "High-risk-only approval hook with LLM risk analysis, behavior detection, protected-path interception, and decision memory for oh-my-pi (OMP) and pi-agent.",
-  "version": "2.9.1",
+  "version": "3.0.0-dev.0",
+  "type": "module",
   "files": [
     "dist",
     "THIRD_PARTY_NOTICES.md"
@@ -24,7 +25,7 @@
   "author": "",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/index.ts --outdir dist --target bun --external @oh-my-pi/pi-ai",
+    "build": "bun build src/index.ts --outdir dist --target node --format esm --external @oh-my-pi/pi-ai",
     "dev": "bun run src/index.ts",
     "test": "bun test src"
   },

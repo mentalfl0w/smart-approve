@@ -40,24 +40,18 @@ export interface SmartApproveConfig {
   coverage: { eval: boolean };
   /** Protected path glob patterns for write/edit interception. */
   protectedPaths: string[];
-  /** Whether to run LLM risk analysis (requires host binary). */
+  /** Whether to run LLM risk analysis. */
   llmAnalysis: boolean;
   /** Whether to remember decisions. */
   rememberDecisions: boolean;
   /** Max characters of session context to feed the LLM. */
   contextMaxChars: number;
-  /** Chat: timeout per RPC attempt. Native decisions: total analysis deadline.
-   *  0 = no plugin deadline; provider limits still apply. Default 30s. */
+  /** Total model review deadline in milliseconds. Zero disables the deadline. */
   analysisTimeoutMs: number;
-  /** Idle lifetime of the persistent RPC child, in milliseconds.
-   *  After this long without a prompt the child is killed (freed memory);
-   *  the next analysis lazily respawns it. 0 = keep alive until session end.
-   *  Default 10 minutes. */
-  rpcIdleTimeoutMs: number;
   /** Chat role alias/provider/id, or an exact provider/model-id registered as
    *  a Pi classifier or OMP native judgment model. Default @tiny.
    *  `@current` is plugin-local and strict current-only: it follows the live
-   *  session model (OMP today) at its exact provider/model-id, never falls back
+   *  session model at its exact provider/model-id, never falls back
    *  to an alias, and returns no verdict when no live model is exposed or the
    *  current attempt fails. */
   model: string;
@@ -76,7 +70,6 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   rememberDecisions: true,
   contextMaxChars: 3000,
   analysisTimeoutMs: 30_000,
-  rpcIdleTimeoutMs: 600_000,
   model: "@tiny",
 };
 
@@ -110,9 +103,6 @@ function mergeConfig(user: unknown): SmartApproveConfig {
     analysisTimeoutMs: typeof u.analysisTimeoutMs === "number" && u.analysisTimeoutMs >= 0
       ? u.analysisTimeoutMs
       : DEFAULT_CONFIG.analysisTimeoutMs,
-    rpcIdleTimeoutMs: typeof u.rpcIdleTimeoutMs === "number" && u.rpcIdleTimeoutMs >= 0
-      ? u.rpcIdleTimeoutMs
-      : DEFAULT_CONFIG.rpcIdleTimeoutMs,
     model: typeof u.model === "string" && u.model.trim() ? u.model.trim() : DEFAULT_CONFIG.model,
   };
 }

@@ -60,9 +60,8 @@ export class AutoDecisionPolicy {
       return { verdict: "block", reason: "ai-risk" };
     }
 
-    // Any parseable verdict (recommend=allow, or risk=low/medium below the
-    // threshold) permits execution.  Not enough information -> no verdict.
-    if (recommend === "allow" || risk !== null) return { verdict: "allow", reason: "ai-risk" };
+    // A veto stands on its own. Allow needs agreement on both fields.
+    if (recommend === "allow" && risk !== null) return { verdict: "allow", reason: "ai-risk" };
 
     return null;
   }

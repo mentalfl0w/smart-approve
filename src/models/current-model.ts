@@ -1,9 +1,7 @@
-/** Identity shared by the live context and the RPC get_state response. */
+/** Keep the live model object intact. Decline ambiguous upstream pins. */
 export interface CurrentModel {
   /** Registry key and expected assistant provider/model. */
   key: string;
-  /** CLI selector including an optional single-upstream pin. */
-  selector: string;
 }
 
 export function currentModel(value: unknown): CurrentModel | null {
@@ -20,10 +18,8 @@ export function currentModel(value: unknown): CurrentModel | null {
     ]) {
       if (!route || typeof route !== "object" || !("only" in route) || route.only == null) continue;
       const only = route.only;
-      // An ambiguous allow-list cannot be expressed by a single CLI selector.
       if (!Array.isArray(only) || only.length !== 1 || typeof only[0] !== "string" || !only[0].trim()) return null;
-      return { key, selector: `${key}@${only[0]}` };
     }
   }
-  return { key, selector: key };
+  return { key };
 }

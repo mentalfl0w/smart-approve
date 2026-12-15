@@ -32,7 +32,6 @@ function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveCo
     rememberDecisions: true,
     contextMaxChars: 3000,
     analysisTimeoutMs: 30_000,
-    rpcIdleTimeoutMs: 600_000,
     model: "@tiny",
     ...overrides,
   };

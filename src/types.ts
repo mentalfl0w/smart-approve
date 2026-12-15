@@ -139,7 +139,12 @@ export interface HostModelRegistry {
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ) => Promise<unknown>;
   find?: (provider: string, modelId: string) => Model<Api> | undefined;
-  resolver?: (model: Model<Api>) => ApiKey;
+  resolver?: (model: Model<Api>, sessionId?: string) => ApiKey;
+  complete?: (
+    model: Model<Api>,
+    context: { messages: Array<{ role: "user"; content: string; timestamp: number }> },
+    options: { signal: AbortSignal; maxTokens: number },
+  ) => Promise<unknown>;
   resolveModelHeaders?: (
     model: Model<Api>,
     signal?: AbortSignal,
@@ -152,7 +157,11 @@ export interface ExtensionCtx {
   signal?: AbortSignal;
   lang?: string;
   modelRegistry?: HostModelRegistry;
-  /** Live session model exposed by OMP; `@current` resolves through it. */
+  models?: {
+    current?: () => Model<Api> | undefined;
+    resolve?: (spec: string) => Model<Api> | undefined;
+  };
+  /** Live session model exposed by either host; `@current` resolves through it. */
   model?: Model<Api>;
   sessionManager?: {
     getBranch?: () => unknown[];

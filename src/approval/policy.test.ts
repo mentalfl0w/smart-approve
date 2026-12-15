@@ -19,7 +19,6 @@ function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveCo
     rememberDecisions: true,
     contextMaxChars: 3000,
     analysisTimeoutMs: 30_000,
-    rpcIdleTimeoutMs: 600_000,
     model: "@tiny",
     ...overrides,
   };
@@ -45,7 +44,7 @@ test("risk high blocks even when recommend says allow (conflict resolves stricte
 });
 
 test("risk medium blocks only when autoBlockRisk is medium", () => {
-  assert.equal(decided(new AutoDecisionPolicy(makeConfig()), { risk: "medium" }).verdict, "allow");
+  assert.equal(decided(new AutoDecisionPolicy(makeConfig()), { risk: "medium", recommend: "allow" }).verdict, "allow");
   assert.equal(
     decided(new AutoDecisionPolicy(makeConfig({ autoBlockRisk: "medium" })), {
       risk: "medium",
@@ -54,15 +53,17 @@ test("risk medium blocks only when autoBlockRisk is medium", () => {
   );
 });
 
-test("low risk or explicit allow passes", () => {
+test("only complete low-risk approval passes", () => {
   const p = new AutoDecisionPolicy(makeConfig());
-  assert.equal(decided(p, { risk: "low" }).verdict, "allow");
+  assert.equal(p.decide({ risk: "low" }), null);
+  assert.equal(p.decide({ recommend: "allow" }), null);
+  assert.equal(p.decide({ risk: "unknown", recommend: "allow" }), null);
   assert.equal(decided(p, { risk: "low", recommend: "allow" }).verdict, "allow");
 });
 
 test("recommend values are normalized (yes/no variants)", () => {
   const p = new AutoDecisionPolicy(makeConfig());
-  assert.equal(decided(p, { recommend: "yes" }).verdict, "allow");
+  assert.equal(decided(p, { risk: "low", recommend: "yes" }).verdict, "allow");
   assert.equal(decided(p, { recommend: "NO" }).verdict, "block");
 });
 

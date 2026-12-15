@@ -21,7 +21,7 @@ import { SessionLifetimes, sessionIdOf } from "./runtime/session";
 import { ConfigStore, getConfigDir } from "./runtime/config";
 import { AllowList } from "./approval/allowlist";
 import { SessionContextGatherer } from "./models/context";
-import { HostResolver, ModelInvoker } from "./models/reviewer";
+import { ModelInvoker } from "./models/reviewer";
 import { AutoDecisionPolicy } from "./approval/policy";
 import { ModeManager, type CoverageSummary } from "./runtime/mode-manager";
 import { BashToolGate } from "./tools/bash-tool";
@@ -49,7 +49,6 @@ class SmartApprove {
   private readonly configStore: ConfigStore;
   private readonly lifetimes = new SessionLifetimes();
   private readonly allowList: AllowList;
-  private readonly modelInvoker: ModelInvoker;
   private readonly files: FileToolGate;
   private readonly coverage: CoverageSummary;
   private readonly modeManager: ModeManager;
@@ -66,12 +65,6 @@ class SmartApprove {
     this.configStore = new ConfigStore(this.logger, dir);
     this.allowList = new AllowList(this.configStore.allowListPath);
     const pathMatcher = new ProtectedPathMatcher(this.configStore.config.protectedPaths);
-    const host = new HostResolver(this.logger);
-    this.modelInvoker = new ModelInvoker(
-      host, this.logger,
-      this.configStore.config.analysisTimeoutMs,
-      this.configStore.config.rpcIdleTimeoutMs,
-    );
     this.coverage = { bash: false, eval: false, procInput: "false", protectedPaths: false };
     this.modeManager = new ModeManager(this.configStore, this.logger, this.coverage);
     const shared = {
@@ -80,7 +73,7 @@ class SmartApprove {
       allowList: this.allowList,
       lifetimes: this.lifetimes,
       contextGatherer: new SessionContextGatherer(this.logger),
-      modelInvoker: this.modelInvoker,
+      modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
       policy: new AutoDecisionPolicy(this.configStore.config),
       logger: this.logger,
       lang: this.lang,
@@ -162,7 +155,6 @@ class SmartApprove {
     this.modeManager.end(id);
     this.allowList.endSession(id);
     forgetSessionServices(id);
-    this.modelInvoker.dispose();
   }
 
   /** Runtime actions such as getAllTools() are unavailable during factory loading. */

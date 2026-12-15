@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 /**
  * Smart Approve — i18n strings + locale detection.
  *
@@ -242,8 +243,7 @@ export function detectLang(): Lang {
   if (lang) return lang;
   if (process.platform === "darwin") {
     try {
-      const { execSync } = require("child_process");
-      const apple = execSync("defaults read .GlobalPreferences AppleLocale", {
+      const apple = execFileSync("defaults", ["read", ".GlobalPreferences", "AppleLocale"], {
         encoding: "utf-8",
         timeout: 2000,
         stdio: ["pipe", "pipe", "ignore"],
