@@ -27,6 +27,8 @@ Both host manifests point at `dist/index.js`. The build bundles the syntax parse
 
 Start with a pair of examples. Include the operation you want to flag and a similar piece of data that should pass. A quoted shell example in a document and an executable command make a useful pair. Keep fixtures as source strings. Give tests an explicit workspace when the distinction between a project path and a temporary directory matters.
 
+For Eval parser work, add fixtures to `src/analysis/eval/syntax.test.ts`. Include a literal argument vector, a dynamic or malformed variant and a cell that combines output text with a separate executable call. Shell wrappers and command chains should also exercise the shared Bash tests.
+
 Keep syntax and path checks independent of model verdicts and UI. Add the behavior identifier and localized label alongside the analyzer. Then test what the gate does with a missing model verdict, a headless caller and a cancelled request. When a target can change between calls, check whether a previous grant is still meaningful.
 
 ## Reviewing changes to the approval flow

@@ -61,3 +61,56 @@ test("a failed cd in one shell escape cannot change the base of the next escape"
   assert.equal(result.requiresUserApproval, true);
   assert.equal(result.memoryEligible, false);
 });
+
+test("literal documentation in console output stays data alongside real launches", () => {
+  for (const [language, source] of [
+    ["js", "console.log(\"require('child_process')\")"],
+    ["js", "console.log('Bun.$(example)')"],
+    ["py", "print(\"__import__('subprocess')\")"],
+  ]) {
+    assert.deepEqual(analyzer.analyze(source, language).behaviors, [], source);
+  }
+  for (const [language, source] of [
+    ["js", "const label: string = 'shutdown'; Bun.spawn(['pwd'])"],
+    ["py", "print('shutdown')\nsubprocess.run(['pwd'])"],
+    ["js", "Bun.spawn(['echo', 'shutdown'])"],
+    ["py", "subprocess.run(['printf', 'shutdown'])"],
+  ]) {
+    const result = analyzer.analyze(source, language);
+    assert.deepEqual(result.behaviors, ["eval-process-spawn"], source);
+    assert.equal(result.requiresUserApproval, false, source);
+  }
+});
+
+test("a literal vector is analyzed once and never split on punctuation in an argument", () => {
+  const source = "Bun.spawn(['printf', 'hello; world']); await sh('pwd')";
+  const evidence = processEvidence(source, "js");
+  assert.deepEqual(evidence.launches, [["printf", "hello; world"]]);
+  assert.ok(!evidence.legacy.includes("Bun.spawn"));
+  assert.ok(evidence.legacy.includes("await sh('pwd')"));
+  assert.equal(evidence.legacy.length, source.length);
+  assert.deepEqual(processEvidence(String.raw`Bun.spawn(["\x70wd", "a\u0020b"])`, "js").launches, [["pwd", "a b"]]);
+});
+
+test("incomplete vectors and unknown calls keep the fallback evidence", () => {
+  for (const [lang, source] of [
+    ["js", "Bun.spawn(['pwd',, 'arg'])"],
+    ["js", "Bun.spawn(['pwd', ...args])"],
+    ["js", "Bun.spawn(['pwd'], options)"],
+    ["py", "subprocess.run(['pwd', f'{value}'])"],
+    ["py", "subprocess.run(['pwd'], shell=True)"],
+  ]) {
+    assert.equal(processEvidence(source, lang).legacy, source);
+    assert.ok(analyzer.analyze(source, lang).behaviors.includes("eval-process-spawn"));
+  }
+});
+
+test("one output call cannot conceal a separate command requiring confirmation", () => {
+  for (const [lang, source] of [
+    ["js", "Bun.spawn(['echo', 'sample']); Bun.spawn(['sudo', 'id'])"],
+    ["py", "print('data')\nsubprocess.run(['sudo', 'id'])"],
+    ["js", "console.log(Bun.spawn(['sudo', 'id']))"],
+  ]) {
+    assert.equal(analyzer.analyze(source, lang).requiresUserApproval, true, source);
+  }
+});

@@ -107,7 +107,7 @@ export class EvalCodeBehaviorAnalyzer {
     if (bridgeScan.dynamic || namespaceScan.dynamic) {
       found.add("eval-dynamic-host-tool-invocation");
     }
-    const { text: codeText, launches } = processEvidence(
+    const { text: codeText, legacy, launches } = processEvidence(
       pythonScan?.codeText ?? withStrings.replace(MAGIC_DIRECTIVE, " "), language,
     );
     if (launches.length) found.add("eval-process-spawn");
@@ -146,7 +146,7 @@ export class EvalCodeBehaviorAnalyzer {
     // so `["rm", "-rf", …]` and `/etc/passwd` references keep blocking.
     const launchView = shellText.replace(/["'`]+/g, " ").replace(/\s*,\s*/g, " ");
     const launchCommands = [
-      ...extractSpawnCommandText(codeText, childProcessImport),
+      ...extractSpawnCommandText(legacy, childProcessImport),
       ...shell.commands,
       ...(pythonScan?.commands ?? []),
     ];

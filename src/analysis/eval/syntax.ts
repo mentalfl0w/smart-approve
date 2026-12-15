@@ -1,140 +1,137 @@
-import { isPythonLanguage } from "./magics";
-import type { Node } from "@babel/types";
+import { readStringContents } from "@babel/helper-string-parser";
 import type { SyntaxNode } from "@lezer/common";
-import { parse } from "@babel/parser";
+import { parser as javascript } from "@lezer/javascript";
 import { parser as python } from "@lezer/python";
+import { isPythonLanguage } from "./magics";
+import { readStaticString } from "./static-values";
 
-interface Range { start: number; end: number }
+const typescript = javascript.configure({ dialect: "ts" });
+const JS_SPAWN = /^Bun\s*\.\s*spawn(?:Sync)?$/;
+const PY_SPAWN = /^subprocess\s*\.\s*(?:run|Popen|call|check_call|check_output)$/;
+
+type Range = Pick<SyntaxNode, "from" | "to">;
 interface Literal extends Range { binding: string }
-interface Evidence {
-  literals: Literal[];
-  launches: string[][];
-  unknownCalls: boolean;
-  names: Map<string, number>;
+interface Launch extends Range { argv: string[] }
+
+function invalidEscape(): never {
+  throw new SyntaxError("Invalid string literal in process arguments");
 }
 
-function count(e: Evidence, name: string): void {
-  e.names.set(name, (e.names.get(name) ?? 0) + 1);
+// Decode JS escapes without evaluating the cell. Python accepts plain literals only.
+function argument(node: SyntaxNode, source: string, js: boolean): string | undefined {
+  if (node.name !== "String") return;
+  const raw = source.slice(node.from, node.to);
+  const simple = readStaticString(raw, 0);
+  if (simple?.end === raw.length) return simple.value;
+  if (!js || !/^['"]/.test(raw)) return;
+  const result = readStringContents(raw[0] === "'" ? "single" : "double", raw, 1, 0, 1, {
+    unterminated: invalidEscape, strictNumericEscape: invalidEscape,
+    invalidEscapeSequence: invalidEscape, numericSeparatorInEscapeSequence: invalidEscape,
+    unexpectedNumericSeparator: invalidEscape, invalidDigit: invalidEscape, invalidCodePoint: invalidEscape,
+  });
+  if (!result.firstInvalidLoc && result.pos === raw.length - 1) return result.str;
 }
 
-/** Record only complete argument vectors. Unknown calls may consume a
- * binding indirectly, so they disable removal of unrelated literals. */
-function jsArgv(node: Node): string[] | undefined {
-  if (node.type !== "CallExpression" || node.arguments.length !== 1) return;
-  const callee = node.callee;
-  if (callee.type !== "MemberExpression" || callee.computed ||
-      callee.object.type !== "Identifier" || callee.object.name !== "Bun" ||
-      callee.property.type !== "Identifier" || !["spawn", "spawnSync"].includes(callee.property.name)) return;
-  const arg = node.arguments[0];
-  if (arg.type !== "ArrayExpression" || !arg.elements.length) return;
+/** Both grammars represent single-argument calls and literal arrays alike. */
+function literalVector(array: SyntaxNode, text: string, js: boolean): string[] | undefined {
+  if (array.name !== "ArrayExpression") return;
   const words: string[] = [];
-  for (const item of arg.elements) {
-    if (item?.type !== "StringLiteral") return;
-    words.push(item.value);
-  }
-  return words;
-}
-
-function pythonArgv(node: SyntaxNode, text: string): string[] | undefined {
-  const callee = node.firstChild;
-  const args = callee?.nextSibling;
-  if (!callee || args?.name !== "ArgList" ||
-      !/^subprocess\s*\.\s*(?:run|Popen|call|check_call|check_output)$/.test(text.slice(callee.from, callee.to))) return;
-  const array = args.firstChild?.nextSibling;
-  if (array?.name !== "ArrayExpression" || array.nextSibling?.name !== ")") return;
-  const words: string[] = [];
-  for (let item = array.firstChild; item; item = item.nextSibling) {
-    if (["[", "]", ","].includes(item.name)) continue;
-    if (item.name !== "String") return;
-    const literal = /^(["'])([^"'\\\n]*)\1$/.exec(text.slice(item.from, item.to));
-    if (!literal) return;
-    words.push(literal[2]);
+  let expectWord = true;
+  for (let item = array.firstChild?.nextSibling; item && item.name !== "]"; item = item.nextSibling) {
+    if (expectWord) {
+      const word = argument(item, text, js);
+      if (word === undefined) return;
+      words.push(word);
+    } else if (item.name !== ",") return;
+    expectWord = !expectWord;
   }
   return words.length ? words : undefined;
 }
 
-function recordCall(e: Evidence, argv?: string[]): void {
-  if (argv) e.launches.push(argv);
-  else e.unknownCalls = true;
+/** Only top-level, single literal initializers are candidates for masking. */
+function assignment(node: SyntaxNode, text: string, js: boolean): Literal | undefined {
+  if (node.parent?.name !== "Script") return;
+  const id = js ? node.firstChild?.nextSibling : node.firstChild;
+  if (id?.name !== (js ? "VariableDefinition" : "VariableName")) return;
+  let op = id.nextSibling;
+  if (js && op?.name === "TypeAnnotation") op = op.nextSibling;
+  if (!op || text.slice(op.from, op.to) !== "=") return;
+  const value = op.nextSibling;
+  if (value?.name !== "String" || (value.nextSibling && value.nextSibling.name !== ";")) return;
+  if (!/^["']/.test(text[value.from])) return;
+  return { binding: text.slice(id.from, id.to), from: value.from, to: value.to };
 }
 
-/** TypeScript parsing follows OMP's JS cell grammar. No evaluation or import resolution. */
-function javascriptEvidence(text: string, e: Evidence): boolean {
-  const file = parse(text, {
-    sourceType: "module", plugins: ["typescript"], allowAwaitOutsideFunction: true,
-    allowReturnOutsideFunction: true, allowImportExportEverywhere: true,
-    allowNewTargetOutsideFunction: true, allowSuperOutsideMethod: true, allowUndeclaredExports: true,
-  });
-  for (const stmt of file.program.body) {
-    if (stmt.type !== "VariableDeclaration") continue;
-    for (const declaration of stmt.declarations) {
-      const { init, id } = declaration;
-      if (id.type === "Identifier" && init?.type === "StringLiteral") {
-        e.literals.push({ binding: id.name, start: init.start!, end: init.end! });
-      }
-    }
+function mask(text: string, ranges: Range[]): string {
+  if (!ranges.length) return text;
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const { from, to } of ranges.sort((a, b) => a.from - b.from)) {
+    parts.push(text.slice(cursor, from), text.slice(from, to).replace(/[^\r\n]/g, " "));
+    cursor = to;
   }
-  // Walk iteratively so source nesting cannot overflow an extension's call stack.
-  const stack: unknown[] = [file.program];
-  while (stack.length) {
-    const node = stack.pop();
-    if (!node || typeof node !== "object") continue;
-    if (Array.isArray(node)) {
-      for (const element of node) stack.push(element);
-      continue;
-    }
-    if (!("type" in node)) continue;
-    const ast = node as Node;
-    if (ast.type === "Identifier") count(e, ast.name);
-    if (ast.type === "CallExpression" || ast.type === "OptionalCallExpression" ||
-        ast.type === "NewExpression" || ast.type === "TaggedTemplateExpression") {
-      recordCall(e, jsArgv(ast));
-    }
-    for (const value of Object.values(node)) if (typeof value === "object") stack.push(value);
-  }
-  return true;
+  return parts.join("") + text.slice(cursor);
 }
 
-function pythonEvidence(text: string, e: Evidence): boolean {
+/** Offset-preserving evidence for this cell only. Never resolve imports or execute code.
+ * Unknown calls can consume a binding indirectly, so retain its initializer. */
+export function processEvidence(source: string, language?: string) {
+  const fallback = { text: source, legacy: source, launches: [] as string[][] };
+  const js = language === "js";
+  if ((!js && !isPythonLanguage(language)) || !source || source.length > 128_000) return fallback;
+
+  const names = new Map<string, number>();
+  const literals: Literal[] = [];
+  const data: Range[] = [];
+  const launches: Launch[] = [];
+  let unknownCalls = false;
   let complete = true;
-  python.parse(text).iterate({
-    enter(ref) {
-      if (ref.type.isError) complete = false;
-      if (ref.name === "VariableName") count(e, text.slice(ref.from, ref.to));
-      if (ref.name === "CallExpression") recordCall(e, pythonArgv(ref.node, text));
-      if (ref.name !== "AssignStatement" || ref.node.parent?.name !== "Script") return;
-      const id = ref.node.firstChild;
-      const op = id?.nextSibling;
-      const value = op?.nextSibling;
-      if (id?.name === "VariableName" && op?.name === "AssignOp" &&
-          value?.name === "String" && !value.nextSibling && /^["']/.test(text[value.from])) {
-        e.literals.push({ binding: text.slice(id.from, id.to), start: value.from, end: value.to });
-      }
-    },
-  });
-  return complete;
-}
 
-/** Scope launch evidence to the current cell. Only hide standalone data literals
- * with no other reference to the binding. Never discard an argument or an
- * interpolation. Ambiguous syntax keeps the original conservative scan. */
-export function processEvidence(text: string, language?: string) {
-  const fallback = { text, launches: [] as string[][] };
-  if ((!isPythonLanguage(language) && language !== "js") || !text || text.length > 128_000) return fallback;
-  const e: Evidence = { literals: [], launches: [], unknownCalls: false, names: new Map() };
   try {
-    const complete = language === "js" ? javascriptEvidence(text, e) : pythonEvidence(text, e);
+    (js ? typescript : python).parse(source).iterate({
+      enter(ref) {
+        if (ref.type.isError) complete = false;
+        if (["VariableName", "VariableDefinition", "PropertyDefinition", "PropertyName"].includes(ref.name)) {
+          const name = source.slice(ref.from, ref.to);
+          if (name.includes("\\")) unknownCalls = true;
+          names.set(name, (names.get(name) ?? 0) + 1);
+        }
+        if (ref.name === (js ? "VariableDeclaration" : "AssignStatement")) {
+          const literal = assignment(ref.node, source, js);
+          if (literal) literals.push(literal);
+        }
+        if (ref.name === "NewExpression" || ref.name === "TaggedTemplateExpression") unknownCalls = true;
+        if (ref.name !== "CallExpression") return;
+        const callee = ref.node.firstChild;
+        const args = callee?.nextSibling;
+        const arg = args?.firstChild?.nextSibling;
+        if (callee && args?.name === "ArgList" && arg?.nextSibling?.name === ")") {
+          const name = source.slice(callee.from, callee.to);
+          if ((js ? JS_SPAWN : PY_SPAWN).test(name)) {
+            const argv = literalVector(arg, source, js);
+            if (argv) {
+              launches.push({ from: ref.from, to: ref.to, argv });
+              return;
+            }
+          }
+          if (name === (js ? "console.log" : "print") && argument(arg, source, js) !== undefined) {
+            data.push({ from: arg.from, to: arg.to });
+            return;
+          }
+        }
+        unknownCalls = true;
+      },
+    });
     if (!complete) return fallback;
-    if (e.unknownCalls || !e.literals.length) return { text, launches: e.launches };
-    const out: string[] = [];
-    let cursor = 0;
-    for (const { start, end, binding } of e.literals) {
-      if (e.names.get(binding) !== 1) continue;
-      out.push(text.slice(cursor, start), text.slice(start, end).replace(/[^\r\n]/g, " "));
-      cursor = end;
-    }
-    out.push(text.slice(cursor));
-    return { text: out.join(""), launches: e.launches };
+    if (!unknownCalls) data.push(...literals.filter(item => names.get(item.binding) === 1));
+    // Output-only arguments contain data. The launch itself still gets reviewed.
+    const output = launches.filter(({ argv }) => argv[0] === "echo" || argv[0] === "printf");
+    const text = mask(source, [...data, ...output]);
+    return {
+      text,
+      legacy: launches.length ? mask(source, [...data, ...launches]) : text,
+      launches: launches.map(item => item.argv),
+    };
   } catch {
     return fallback;
   }
