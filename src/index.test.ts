@@ -848,3 +848,124 @@ test("OMP retains detached service classification after owner-session shutdown",
     assert.equal(await dangerousWrite(other), undefined);
   });
 });
+
+test("/smart-approve off bypasses every gate; on restores them", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([
+      builtin("bash", { native: "bash" }),
+      builtin("eval", { native: "eval" }),
+      builtin("write", { native: "write" }),
+    ]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, false);
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const callHandler = host.handlers.get("tool_call")!.at(-1)!;
+    const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
+
+    const blockedBash = await bashTool.execute(
+      "bash-off-baseline",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(blockedBash.isError, true);
+    assert.equal(isBlocked(await callHandler(
+      { toolName: "write", input: { path: ".env", content: "secret" } },
+      ctx,
+    )), true);
+
+    await command.handler("off", ctx);
+    assert.equal(host.notices.at(-1), getI18n(detectLang()).enabledSwitched(false));
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf-8")).enabled, false);
+
+    const passedBash = await bashTool.execute(
+      "bash-off",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(passedBash.content[0].text, "native result");
+    assert.equal(await callHandler(
+      { toolName: "write", input: { path: ".env", content: "secret" } },
+      ctx,
+    ), undefined);
+
+    await bashTool.execute(
+      "service-off",
+      { command: "bash", name: "off-shell", pty: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(await callHandler(
+      { toolName: "write", input: { path: "proc://off-shell", content: "rm -rf /" } },
+      ctx,
+    ), undefined);
+
+    await command.handler("on", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf-8")).enabled, true);
+    const blockedAgain = await bashTool.execute(
+      "bash-on",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(blockedAgain.isError, true);
+    assert.equal(isBlocked(await callHandler(
+      { toolName: "write", input: { path: ".env", content: "secret" } },
+      ctx,
+    )), true);
+    assert.equal(isBlocked(await callHandler(
+      { toolName: "write", input: { path: "proc://off-shell", content: "rm -rf /" } },
+      ctx,
+    )), true);
+  });
+});
+
+test("enabled=false at startup still registers the command and can be turned on", async () => {
+  await withTemporaryHome(async (home) => {
+    fs.writeFileSync(
+      path.join(home, ".omp", "agent", "smart-approve.json"),
+      JSON.stringify({ enabled: false }),
+    );
+    const host = makeHost([
+      builtin("bash", { native: "bash" }),
+      builtin("eval", { native: "eval" }),
+      builtin("write", { native: "write" }),
+    ]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, false);
+    await host.initialize(ctx);
+    assert.deepEqual(host.registered.map((tool) => tool.name), ["bash", "eval"]);
+    const command = host.commands.get("smart-approve")!;
+
+    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const offResult = await bashTool.execute(
+      "bash-disabled-startup",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(offResult.content[0].text, "native result");
+
+    await command.handler("on", ctx);
+    const onDisk = JSON.parse(
+      fs.readFileSync(path.join(home, ".omp", "agent", "smart-approve.json"), "utf-8"),
+    );
+    assert.equal(onDisk.enabled, true);
+    const blocked = await bashTool.execute(
+      "bash-enabled-after-command",
+      { command: "rm -rf /" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(blocked.isError, true);
+  });
+});

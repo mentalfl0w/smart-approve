@@ -225,8 +225,6 @@ class SmartApprove {
 
   /** Register host-specific gates, hooks and the slash command. */
   register(): void {
-    if (!this.configStore.config.enabled) return;
-
     const shared = {
       config: this.configStore.config,
       allowList: this.allowList,
@@ -334,7 +332,7 @@ class SmartApprove {
 
     this.pi.on("session_start", async (_event, ctx: ExtensionCtx) => {
       this.initializeHostTools(ctx);
-      ctx.ui.setStatus("smart-approve-mode", this.configStore.config.mode);
+      ctx.ui.setStatus("smart-approve-mode", this.configStore.config.enabled ? this.configStore.config.mode : "off");
       // The unified flow no longer auto-allows operations without a model
       // verdict.  Tell users who explicitly configured the deprecated key
       // instead of silently changing its effect.
@@ -344,7 +342,7 @@ class SmartApprove {
     });
 
     this.pi.registerCommand("smart-approve", {
-      description: "Toggle or inspect smart-approve mode (auto/interactive)",
+      description: "Toggle/inspect smart-approve mode or turn it off/on (auto|interactive|off|on|status)",
       handler: async (args: unknown, ctx: ExtensionCtx) => {
         this.handleCommand(args, ctx);
       },
@@ -412,7 +410,7 @@ class SmartApprove {
       toolInventory.some((tool) => ["write", "edit", "apply_patch", "ast_edit"].includes(tool.name));
   }
 
-  // ── slash command: /smart-approve [auto|interactive|status] ────────
+  // ── slash command: /smart-approve [auto|interactive|off|on|status] ─
 
   private handleCommand(args: unknown, ctx: ExtensionCtx): void {
     const arg = String(args ?? "").trim().toLowerCase();
@@ -422,12 +420,15 @@ class SmartApprove {
     } else if (arg === "auto" || arg === "interactive") {
       const next = this.modeManager.set(arg);
       ctx.ui.notify?.(this.t.modeSwitched(next), "info");
+    } else if (arg === "off" || arg === "on") {
+      const enabled = this.modeManager.setEnabled(arg === "on");
+      ctx.ui.notify?.(this.t.enabledSwitched(enabled), "info");
     } else if (arg === "status") {
       ctx.ui.notify?.(this.modeManager.status(), "info");
     } else {
       ctx.ui.notify?.(this.t.cmdHelp, "info");
     }
-    ctx.ui.setStatus("smart-approve-mode", this.configStore.config.mode);
+    ctx.ui.setStatus("smart-approve-mode", this.configStore.config.enabled ? this.configStore.config.mode : "off");
   }
 
 
@@ -438,6 +439,7 @@ class SmartApprove {
     ctx: ExtensionCtx,
   ): Promise<void | { block: true; reason: string }> {
     const config = this.configStore.config;
+    if (!config.enabled) return;
     const cwd = ctx.cwd || process.cwd();
     const targets = collectProtectedTargets(event).filter(
       (target) => !/^(?:proc|xd|agent|out):\/\//i.test(target),

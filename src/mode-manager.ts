@@ -1,10 +1,10 @@
 /**
  * Smart Approve — runtime mode manager.
  *
- * Owns dynamic switching between interactive / auto approval mode from
- * the TUI slash command.  Changes apply immediately in memory and are
- * selectively persisted by ConfigStore so they survive restarts without
- * clobbering other user-edited config fields.
+ * Owns dynamic switching between interactive / auto approval mode and the
+ * enabled master switch from the TUI slash command.  Changes apply immediately
+ * in memory and are selectively persisted by ConfigStore so they survive
+ * restarts without clobbering other user-edited config fields.
  */
 
 import type { ConfigStore } from "./config";
@@ -42,10 +42,19 @@ export class ModeManager {
     return mode;
   }
 
+  /** Enable or disable every review gate at runtime. */
+  setEnabled(enabled: boolean): boolean {
+    this.configStore.update({ enabled });
+    this.configStore.persist();
+    this.logger.log(`mode-manager: ${enabled ? "enabled" : "disabled"}`);
+    return enabled;
+  }
+
   /** Human-readable status block for `/smart-approve status`. */
   status(): string {
     const c = this.configStore.config;
     return [
+      `enabled: ${c.enabled}`,
       `mode: ${c.mode}`,
       `autoBlockRisk: ${c.autoBlockRisk}`,
       `autoAskOnDeny: ${c.autoAskOnDeny} (ask when auto mode would block and a UI is available)`,
