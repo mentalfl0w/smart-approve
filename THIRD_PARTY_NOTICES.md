@@ -2,7 +2,7 @@
 
 ## VS Code terminal auto-approval rules
 
-`src/auto-approve-rules.ts` ports the default `chat.tools.terminal.autoApprove`
+`src/analysis/shell/auto-approve-rules.ts` ports the negative rules from the default `chat.tools.terminal.autoApprove`
 rule table from the Visual Studio Code repository:
 
 - `src/vs/platform/terminal/common/autoApprove/defaultAutoApproveRules.ts`

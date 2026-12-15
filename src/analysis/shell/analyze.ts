@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { isUnresolvedCwd, reviewShellCwd, UNRESOLVED_CWD_LABEL } from "./cwd";
 import { makeLabel } from "../../i18n";
 import type { DangerAnalysis } from "../../types";
-import { compileAutoApproveRules, evaluateAutoApprove, VSCODE_DEFAULT_AUTO_APPROVE_RULES } from "./auto-approve-rules";
+import { matchesReviewRule } from "./auto-approve-rules";
 import {
   splitShellCommands,
   stripShellComments,
@@ -26,10 +26,6 @@ import {
   isSensitiveWorkingDirectory,
 } from "./shell-paths";
 import { analyzeGit } from "./git-rules";
-
-const AUTO_APPROVE_RULES = compileAutoApproveRules(
-  VSCODE_DEFAULT_AUTO_APPROVE_RULES,
-);
 
 // ── Behavior catalog ─────────────────────────────────────────────────
 
@@ -319,8 +315,7 @@ export function analyzeCommand(
       } else if (name !== "rmdir") {
         // rmdir stays governed by the analyzer's own root check; VS Code's
         // blanket rmdir deny would otherwise re-flag every ordinary rmdir.
-        const autoApprove = evaluateAutoApprove(segment, AUTO_APPROVE_RULES);
-        if (autoApprove.result === "denied") behaviorSet.add("auto-approve-denied");
+        if (matchesReviewRule(segment)) behaviorSet.add("auto-approve-denied");
       }
       if (name === "rm" && positional.includes("/")) behaviorSet.add("delete-root");
       if (
@@ -435,8 +430,7 @@ export function analyzeCommand(
     if (ephemeralOnly) continue;
     const workspaceOnly = !aliasSeen &&
       deletesOnlyWithinSession(deletion.targets, deletion.cwd, sessionRoot);
-    const autoApprove = evaluateAutoApprove(deletion.segment, AUTO_APPROVE_RULES);
-    if (autoApprove.result === "denied") behaviorSet.add("auto-approve-denied");
+    if (matchesReviewRule(deletion.segment)) behaviorSet.add("auto-approve-denied");
     behaviorSet.add(
       workspaceOnly ? "recursive-force-delete-workspace" : "recursive-force-delete",
     );

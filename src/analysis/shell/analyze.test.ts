@@ -665,3 +665,16 @@ test("analysis budget exhaustion requires mandatory review", () => {
   assert.ok(result.behaviors.includes("analysis-limit-exceeded"));
   assert.equal(result.requiresUserApproval, true);
 });
+
+test("git clean distinguishes preview flags from pathspecs and exclusions", () => {
+  for (const flags of ["-nd", "-dfxn", "-f -n", "--dry-run -fd", "-qndX -e '*.o'", "-nefoo -fd"]) {
+    assert.deepEqual(analyzeCommand("git clean " + flags).behaviors, [], flags);
+  }
+  for (const flags of [
+    "-fd -- -n", "-fd -- --dry-run", "-fd -e -n", "-fe --dry-run",
+    "-f --exclude -n", "-fen", "-f -nefoo --no-dry-run", "-n -fd --no-dry",
+  ]) {
+    assert.ok(analyzeCommand("git clean " + flags).behaviors.includes("git-clean"), flags);
+  }
+  assert.ok(analyzeCommand("git clean -nd && git clean -fd").behaviors.includes("git-clean"));
+});

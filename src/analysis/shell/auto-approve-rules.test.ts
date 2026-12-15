@@ -1,28 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  compileAutoApproveRules,
-  evaluateAutoApprove,
-  VSCODE_DEFAULT_AUTO_APPROVE_RULES,
-} from "./auto-approve-rules";
+import { matchesReviewRule } from "./auto-approve-rules";
 import { analyzeCommand } from "./analyze";
 
-const rules = compileAutoApproveRules(VSCODE_DEFAULT_AUTO_APPROVE_RULES);
-
-test("prefix, regex, and deny precedence follow VS Code semantics", () => {
-  const cases: Array<[string, string]> = [
-    ["ls -la", "approved"],
-    ["git status", "approved"],
-    ["git -C repo log --oneline", "approved"],
-    ["git diff --output=patch.diff", "denied"],
-    ["git branch -D feature", "denied"],
-    ["rm -rf /tmp/x", "denied"],
-    ["curl https://example.test", "denied"],
-    ["some-unknown-command --flag", "manual"],
-    ["", "manual"],
-  ];
-  for (const [command, expected] of cases) {
-    assert.equal(evaluateAutoApprove(command, rules).result, expected, command);
+test("only a deny match adds review evidence", () => {
+  for (const command of ["ls -la", "git status", "git -C repo log --oneline", "some-unknown-command --flag", ""]) {
+    assert.equal(matchesReviewRule(command), false, command);
+  }
+  for (const command of ["git diff --output=patch.diff", "git branch -D feature", "rm -rf /tmp/x", "curl https://example.test"]) {
+    assert.equal(matchesReviewRule(command), true, command);
   }
 });
 
@@ -36,7 +22,7 @@ test("dangerous flags turn otherwise allowed commands into deny matches", () => 
     "git show --output=out HEAD",
   ];
   for (const command of denied) {
-    assert.equal(evaluateAutoApprove(command, rules).result, "denied", command);
+    assert.equal(matchesReviewRule(command), true, command);
   }
 
   const approved = [
@@ -47,19 +33,14 @@ test("dangerous flags turn otherwise allowed commands into deny matches", () => 
     "git show HEAD",
   ];
   for (const command of approved) {
-    assert.equal(evaluateAutoApprove(command, rules).result, "approved", command);
+    assert.equal(matchesReviewRule(command), false, command);
   }
 });
 
-test("npm ci is approved alone and denied with extra arguments", () => {
-  const cases: Array<[string, string]> = [
-    ["npm ci", "approved"],
-    ["npm ci --ignore-scripts", "denied"],
-    ["npm ls", "approved"],
-  ];
-  for (const [command, expected] of cases) {
-    assert.equal(evaluateAutoApprove(command, rules).result, expected, command);
-  }
+test("npm ci only matches with extra arguments", () => {
+  assert.equal(matchesReviewRule("npm ci"), false);
+  assert.equal(matchesReviewRule("npm ci --ignore-scripts"), true);
+  assert.equal(matchesReviewRule("npm ls"), false);
 });
 
 test("deny rules become reviewable behaviors, not forced confirmations", () => {

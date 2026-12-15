@@ -92,19 +92,36 @@ function analyzeBranchDelete(args: string[]): string[] {
   return ["git-branch-delete"];
 }
 
+/** -e consumes the rest of its cluster or the next word. File names
+ * after -- and exclude patterns cannot enable a dry run. */
 function isGitCleanDestructive(args: string[]): boolean {
-  for (const arg of args) {
-    if (arg === "-n" || arg === "--dry-run") return false;
-  }
-  for (const arg of args) {
+  let destructive = false;
+  let dryRun = false;
+  let uncertain = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
     if (arg === "--") break;
-    if (["-f", "--force", "-x", "-X", "-d", "--directories"].includes(arg)) return true;
-    if (arg.startsWith("-") && !arg.startsWith("--")) {
-      if (/[fxXd]/.test(arg)) return true;
+    if (arg === "--dry-run") dryRun = true;
+    else if (arg === "--no-dry-run") dryRun = false;
+    else if (arg === "--force" || arg === "--directories") destructive = true;
+    else if (arg === "--exclude") i++;
+    else if (/^-[^-]/.test(arg)) {
+      const exclude = arg.indexOf("e");
+      if (exclude === arg.length - 1) i++;
+      const flags = exclude < 0 ? arg.slice(1) : arg.slice(1, exclude);
+      for (const flag of flags) {
+        if (flag === "n") dryRun = true;
+        else if ("fxXd".includes(flag)) destructive = true;
+        else if (!"iq".includes(flag)) uncertain = true;
+      }
+    } else if (arg.startsWith("--") && !arg.startsWith("--exclude=") &&
+               arg !== "--quiet" && arg !== "--interactive") {
+      uncertain = true;
     }
   }
-  return false;
+  return destructive && (!dryRun || uncertain);
 }
+
 export function analyzeGit(args: string[]): string[] {
   const skipped = skipGitGlobalOptions(args);
   if (!skipped) return [];

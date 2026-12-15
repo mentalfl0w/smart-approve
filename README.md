@@ -107,7 +107,7 @@ Matches executable names, parsed arguments, and filesystem targets instead of se
 | `git branch -d feature` | branch-delete | every local delete needs review: `-d` checks the branch's configured upstream, not `HEAD`, so `-c branch.<name>.remote`/`.merge` can make it discard commits `HEAD` cannot reach |
 | `git branch -D feature` | branch-delete | forced delete (`-D`, or `-d`/`--delete` with `-f`/`--force`) |
 | `git branch -r -d origin/feature` | branch-delete-remote | remote-tracking refs get their own label |
-| `git clean -fd` | git-clean | `--dry-run` excluded |
+| `git clean -fd` | git-clean | Recognizes `--dry-run` and `-n` in short-option groups such as `-nd`. File names after `--` and exclusion patterns do not count as flags. |
 | `git reset --hard` | hard-reset | `--hard` flag |
 | `git worktree remove` | worktree-remove | subcommand parsing |
 
@@ -140,7 +140,7 @@ The Bash analyzer classifies launch and flag shapes as follows:
 - reviewable: high-risk executables (`osascript`, `ssh`, `scp`, `nc`/`netcat`/`ncat`, `socat`, `telnet`, `openssl`, `curl`, `wget`), interpreters used with `-c`, `-e`, `-i`, `--eval`, or `--command`, ordinary `chmod`/`chown`, and every command matched by a VS Code auto-approve deny rule;
 - critical: `rm -rf` variants (including `rm -r -f` and long forms) outside the session root and temp/cache dirs, `dd` to a device or system path, `chmod`/`chown` on system paths, `sudo`/`doas`, sensitive working directories outside the session root, `mkfs`, shutdown/reboot, raw block-device writes, root deletion, fork bombs, remote fetch-and-execute, and `/etc/shadow`/`/etc/sudoers` references.
 
-VS Code's default terminal auto-approve table is ported in `src/analysis/shell/auto-approve-rules.ts` (MIT, see `THIRD_PARTY_NOTICES.md`). Rule keys follow its syntax (plain prefix, path prefix, `/regex/flags`); deny rules win over allow rules, and every subcommand is evaluated separately. A deny match adds the reviewable `auto-approve-denied` behavior; it never overrides a critical behavior. Project-scoped deletes stay reviewable; temp/cache contents and ordinary `rmdir` stay zero-interruption.
+Smart Approve checks each shell segment against the negative rules from VS Code's terminal auto-approve table (MIT, see `THIRD_PARTY_NOTICES.md`). A match adds `auto-approve-denied` for review. Critical behaviors still require human confirmation. Project-scoped deletes stay reviewable; temp/cache contents and ordinary `rmdir` stay zero-interruption.
 
 Force-push to a protected branch is reviewed by the model, distinct from these critical behaviors. Eval subprocess code (including Python `!` escapes and `%%bash`) receives static process-intent, sensitive-working-directory, and destructive-payload checks. Reviewable operations use the model: interactive mode shows the analysis and lets the user decide; auto mode applies a valid verdict to ordinary operations, always asks the user for critical ones, and blocks headless without a UI.
 
