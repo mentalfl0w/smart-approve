@@ -197,8 +197,11 @@ test("bash: tilde cwd expands before sensitive-directory analysis", async () => 
   assert.equal(h.calls.delegate, 0);
 
   const viaCd = makeHarness();
+  // Missing directories use the non-rememberable confirm dialog. Deny both UI paths.
+  viaCd.confirmResult = false;
   const cdResult = await run(BashToolGate, viaCd, { command: "cd ~/.ssh && ls" });
   assert.equal(cdResult.isError, true);
+  assert.match([...viaCd.calls.confirmBodies, ...viaCd.calls.selectBodies].join(" "), /sensitive directory/);
   assert.equal(viaCd.calls.delegate, 0);
 });
 
@@ -211,8 +214,11 @@ test("bash: $HOME and ${HOME} cwd forms expand before analysis", async () => {
   }
 
   const viaCd = makeHarness();
+  // Missing directories use the non-rememberable confirm dialog. Deny both UI paths.
+  viaCd.confirmResult = false;
   const quoted = await run(BashToolGate, viaCd, { command: 'cd "$HOME/.ssh" && ls' });
   assert.equal(quoted.isError, true);
+  assert.match([...viaCd.calls.confirmBodies, ...viaCd.calls.selectBodies].join(" "), /sensitive directory/);
   assert.equal(viaCd.calls.delegate, 0);
 });
 
