@@ -76,7 +76,11 @@ test("status reports enabled protection surfaces without legacy Hub coverage", (
   assert.match(status, /mode: interactive/);
   assert.match(status, /coverage: bash=true eval=false proc-input=false protected-paths=direct-tools/);
   assert.match(status, /eval-scope: current cell only/);
-  assert.match(status, /autoFallback: regex \(legacy key/);
+  assert.doesNotMatch(status, /autoFallback/);
+  assert.match(status, /model: @tiny/);
+  assert.match(status, /contextMaxChars: 3000/);
+  assert.match(status, /shareProtectedContent: false/);
+  assert.ok(status.includes(path.join(dir, "smart-approve.json")));
   assert.match(status, /autoInHeadless: false \(valid model verdicts only/);
   assert.doesNotMatch(status, /hub=/i);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -96,7 +100,8 @@ test("wasConfigured tracks only keys present in the user's config file", () => {
     JSON.stringify({ autoFallback: "regex", mode: "auto" }),
     "utf-8",
   );
-  const configured = new ConfigStore(silentLogger, configuredDir);
+  const { store: configured, manager } = makeManager(configuredDir);
+  assert.match(manager.status(), /autoFallback: regex .*ignored/);
   assert.equal(configured.wasConfigured("autoFallback"), true);
   assert.equal(configured.wasConfigured("mode"), true);
   assert.equal(configured.wasConfigured("autoInHeadless"), false);

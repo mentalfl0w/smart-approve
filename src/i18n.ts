@@ -53,6 +53,7 @@ export interface I18nLang {
   disableCancelled: string;
   saveFailed: string;
   cmdHelp: string;
+  unsupportedRole: (role: string) => string;
   autoFallbackDeprecated: string;
   promptIntro: string;
   promptContext: string;
@@ -129,6 +130,7 @@ const I18N: Record<Lang, I18nLang> = {
     disableBody: "当前会话和以后使用此配置的新会话都将跳过所有审查，包括高风险操作。使用 /smart-approve on --persist 恢复默认审批。",
     disableCancelled: "[smart-approve] 未获得交互确认，审批设置未更改。",
     saveFailed: "[smart-approve] 无法保存 smart-approve.json。更改仅在当前会话生效，请检查配置后重试。",
+    unsupportedRole: role => `[smart-approve] 当前宿主无法解析 ${role}，模型审查不可用。请在 smart-approve.json 中将 model 设为 "@current" 或具体的 "provider/model-id"，然后重新加载插件。`,
     cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status（无参数时切换模式）",
     autoFallbackDeprecated: "[smart-approve] 配置项 autoFallback 已弃用：模型没有有效判断时，有界面会要求人工确认，无界面则阻断。该键仍会保留但不再影响裁决，可从 smart-approve.json 移除。",
     promptIntro: "你是 shell 命令风险分析器。分析下面这条命令，给出风险评估。",
@@ -201,6 +203,7 @@ const I18N: Record<Lang, I18nLang> = {
     disableBody: "This session and future sessions using this config will skip every review, including critical operations. Use /smart-approve on --persist to restore the default.",
     disableCancelled: "[smart-approve] Interactive confirmation required. Review settings unchanged.",
     saveFailed: "[smart-approve] Could not save smart-approve.json. The change applies only to this session. Check the file and try again.",
+    unsupportedRole: role => `[smart-approve] This host cannot resolve ${role}. To use model review, set model to "@current" or an exact "provider/model-id" in smart-approve.json and reload the extension.`,
     cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status (no args toggles mode)",
     autoFallbackDeprecated: "[smart-approve] autoFallback is deprecated: when the model has no usable verdict, a UI session asks you and a headless session blocks. The key is preserved in config but no longer affects decisions.",
     promptIntro: "You are a shell command risk analyzer. Analyze the following command and provide a risk assessment.",

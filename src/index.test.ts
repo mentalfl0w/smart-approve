@@ -1138,3 +1138,48 @@ test("host profile owns the config even with both hosts installed", async () => 
     }
   });
 });
+
+test("an unsupported role explains how to configure review without switching models", async () => {
+  await withTemporaryHome(async (home) => {
+    const file = path.join(home, ".omp/agent/smart-approve.json");
+    const host = makeHost([builtin("bash", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    let calls = 0;
+    ctx.modelRegistry = { complete: async () => { calls++; } };
+    await host.initialize(ctx);
+    const hint = getI18n(detectLang()).unsupportedRole("@tiny");
+    assert.deepEqual(host.notices, [`${hint}\n${file}`]);
+    await host.commands.get("smart-approve")!.handler("status", ctx);
+    const status = host.notices.at(-1)!;
+    assert.ok(status.includes(hint));
+    assert.ok(status.includes(file));
+    assert.match(status, /model: @tiny/);
+    assert.equal(calls, 0);
+    assert.equal(fs.existsSync(file), false);
+  });
+});
+
+test("startup hints respect the selected model, available host capabilities and session state", async () => {
+  await withTemporaryHome(async (home) => {
+    for (const { config, resolver, headless } of [
+      { config: { model: "@current" } }, { config: { model: "provider/id" } },
+      { config: { llmAnalysis: false } }, { config: { enabled: false } },
+      { config: {}, resolver: true }, { config: {}, headless: true },
+    ]) {
+      const file = path.join(home, ".omp/agent/smart-approve.json");
+      fs.writeFileSync(file, JSON.stringify(config));
+      const host = makeHost([builtin("bash", {})]);
+      smartApprove(host.api);
+      const ctx = makeContext(host.delegated, host.notices, !headless);
+      ctx.modelRegistry = {};
+      if (resolver) ctx.models = { resolve: () => assert.fail("status resolved a model") };
+      await host.initialize(ctx);
+      assert.equal(host.notices.length, 0);
+      await host.commands.get("smart-approve")!.handler("status", ctx);
+      const status = host.notices.at(-1)!;
+      assert.equal(status.includes("provider/model-id"), !!headless || "enabled" in config);
+      assert.equal(fs.readFileSync(file, "utf8"), JSON.stringify(config));
+    }
+  });
+});

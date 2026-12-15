@@ -17,8 +17,8 @@ import type {
 import { Logger } from "./runtime/logger";
 import { detectLang, getI18n } from "./i18n";
 import { ProtectedPathMatcher } from "./analysis/paths";
-import { waitForDialog } from "./approval/dialog";
-import { reviewSignal, SessionLifetimes, sessionIdOf } from "./runtime/session";
+import { ApprovalCommand } from "./runtime/command";
+import { SessionLifetimes, sessionIdOf } from "./runtime/session";
 import { ConfigStore, getConfigDir } from "./runtime/config";
 import { AllowList } from "./approval/allowlist";
 import { SessionContextGatherer } from "./models/context";
@@ -45,8 +45,7 @@ function findNativeTool(tools: HostToolInfo[] | undefined, name: string): HostTo
  */
 class SmartApprove {
   private readonly logger: Logger;
-  private readonly lang = detectLang();
-  private readonly t = getI18n(this.lang);
+  private readonly command: ApprovalCommand;
   private readonly configStore: ConfigStore;
   private readonly lifetimes = new SessionLifetimes();
   private readonly allowList: AllowList;
@@ -68,6 +67,9 @@ class SmartApprove {
     const pathMatcher = new ProtectedPathMatcher(this.configStore.config.protectedPaths);
     this.coverage = { bash: false, eval: false, procInput: "false", protectedPaths: false };
     this.modeManager = new ModeManager(this.configStore, this.logger, this.coverage);
+    const lang = detectLang();
+    const t = getI18n(lang);
+    this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t);
     const shared = {
       isEnabled: (ctx: ExtensionCtx) => this.modeManager.enabled(sessionIdOf(ctx)),
       config: this.configStore.config,
@@ -77,8 +79,8 @@ class SmartApprove {
       modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
       policy: new AutoDecisionPolicy(this.configStore.config),
       logger: this.logger,
-      lang: this.lang,
-      t: this.t,
+      lang,
+      t,
       protectedPathMatcher: pathMatcher,
       hostTools: () => this.pi.getAllTools?.() ?? [],
     };
@@ -120,20 +122,12 @@ class SmartApprove {
       this.hostSessionId = sessionIdOf(ctx);
       this.modeManager.start(this.hostSessionId);
       this.initializeHostTools(ctx);
-      this.updateStatus(ctx);
-      // The unified flow no longer auto-allows operations without a model
-      // verdict.  Tell users who explicitly configured the deprecated key
-      // instead of silently changing its effect.
-      if (this.configStore.wasConfigured("autoFallback")) {
-        ctx.ui.notify?.(this.t.autoFallbackDeprecated, "warning");
-      }
+      this.command.start(ctx);
     });
 
     this.pi.registerCommand("smart-approve", {
       description: "Manage approval mode and session review (auto|interactive|off|on|status, --persist for off/on)",
-      handler: async (args: unknown, ctx: ExtensionCtx) => {
-        await this.handleCommand(args, ctx);
-      },
+      handler: (args: unknown, ctx: ExtensionCtx) => this.command.handle(args, ctx),
     });
 
     this.pi.on("session_switch", (_event, ctx) => {
@@ -141,7 +135,7 @@ class SmartApprove {
       this.hostSessionId = sessionIdOf(ctx);
       this.modeManager.start(this.hostSessionId);
       ctx.ui.setStatus("smart-approve", undefined);
-      this.updateStatus(ctx);
+      this.command.updateStatus(ctx);
     });
 
     this.pi.on("session_shutdown", (_event, ctx) => {
@@ -209,47 +203,6 @@ class SmartApprove {
       this.coverage.eval ||
       toolInventory.some((tool) => ["write", "edit", "apply_patch", "ast_edit"].includes(tool.name));
   }
-
-  // ── slash command: /smart-approve [auto|interactive|off|on|status] ─
-
-  private updateStatus(ctx: ExtensionCtx): void {
-    const enabled = this.modeManager.enabled(sessionIdOf(ctx));
-    ctx.ui.setStatus("smart-approve-mode", enabled ? this.configStore.config.mode : "off");
-  }
-
-  private async handleCommand(args: unknown, ctx: ExtensionCtx): Promise<void> {
-    const arg = String(args ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-    const sessionId = sessionIdOf(ctx);
-    const toggle = /^(on|off)( --persist)?$/.exec(arg);
-    if (arg === "" || arg === "auto" || arg === "interactive") {
-      const { mode, saved } = this.modeManager.setMode(arg || undefined);
-      const active = this.modeManager.enabled(sessionId);
-      ctx.ui.notify?.(active ? this.t.modeSwitched(mode) : this.t.modeWhileOff(mode), active ? "info" : "warning");
-      if (!saved) ctx.ui.notify?.(this.t.saveFailed, "warning");
-    } else if (toggle) {
-      const enabled = toggle[1] === "on";
-      const persist = !!toggle[2];
-      if (persist && !enabled) {
-        const signal = reviewSignal(this.lifetimes.signal(sessionId), ctx.signal);
-        const approved = ctx.hasUI && await waitForDialog(signal, () =>
-          ctx.ui.confirm(this.t.disableTitle, this.t.disableBody, { signal }));
-        if (approved !== true || signal?.aborted || sessionIdOf(ctx) !== sessionId) {
-          ctx.ui.notify?.(this.t.disableCancelled, "warning");
-          return;
-        }
-      }
-      const ok = this.modeManager.setEnabled(sessionId, enabled, persist);
-      ctx.ui.notify?.(this.t.enabledSwitched(enabled, persist && ok), enabled ? "info" : "warning");
-      if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
-    } else if (arg === "status") {
-      ctx.ui.notify?.(this.modeManager.status(sessionId), "info");
-    } else {
-      ctx.ui.notify?.(this.t.cmdHelp, "info");
-    }
-    this.updateStatus(ctx);
-  }
-
-
 }
 
 // Extension host expects a default export: (pi) => void, registering hooks.

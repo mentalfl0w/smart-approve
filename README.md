@@ -54,7 +54,9 @@ Use the TUI or RPC client to change review settings without restarting. Mode cha
 
 Plain `on` and `off` leave `smart-approve.json` untouched. On hosts without a public session ID, a pause lasts for the current extension session. Use `--persist` to apply the change to this session and set the default for future sessions. Other active sessions retain their state. A headless request to disable review persistently is refused. If a save fails, the UI warns you and the change stays local. The command remains available even when the saved default is `enabled: false`.
 
-`/smart-approve status` reports `proc-input=tracked` for shell/Python/JavaScript, `shell-only` when Eval coverage is disabled, and `false` when the host exposes no tracked `write proc://` path.
+Run `/smart-approve status` to find the active configuration file, model selector, conversation limit (`contextMaxChars`) and protected-file sharing setting (`shareProtectedContent`). Checking status makes no model request. If the host lacks an OMP role resolver, status explains how to change `@tiny`. Interactive sessions also show this hint on startup when review and model analysis are enabled.
+
+The coverage line reports `proc-input=tracked` for shell/Python/JavaScript, `shell-only` when Eval coverage is disabled, and `false` when the host exposes no tracked `write proc://` path.
 
 The current mode is shown as a persistent status-bar chip, or `off` while disabled. The command writes only the changed keys back to `smart-approve.json` — every other user-edited field is preserved.
 
@@ -348,7 +350,7 @@ Tests live beside the production modules and run with `bun test src`. See [CONTR
 | `src/tools` | Route host calls, delegate approved operations, track proc services |
 | `src/approval` | Approval flow, policy, user choices and remembered grants |
 | `src/models` | Model selection, request deadlines, host adapters and response validation |
-| `src/runtime` | Host profile, session lifetimes, mode state and logging |
+| `src/runtime` | Host profile, session lifetimes, slash command, mode state and logging |
 
 ### Runtime artifacts
 
