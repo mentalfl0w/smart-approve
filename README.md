@@ -176,7 +176,7 @@ The Bash analyzer classifies launch and flag shapes as follows:
 - reviewable: high-risk executables (`osascript`, `ssh`, `scp`, `nc`/`netcat`/`ncat`, `socat`, `telnet`, `openssl`, `curl`, `wget`), interpreters used with `-c`, `-e`, `-i`, `--eval`, or `--command`, ordinary `chmod`/`chown`, and every command matched by a VS Code auto-approve deny rule;
 - critical: `rm -rf` variants (including `rm -r -f` and long forms) outside the session root and temp/cache dirs, `dd` to a device or system path, `chmod`/`chown` on system paths, `sudo`/`doas`, sensitive working directories outside the session root, `mkfs`, shutdown/reboot, raw block-device writes, root deletion, fork bombs, remote fetch-and-execute, and `/etc/shadow`/`/etc/sudoers` references.
 
-VS Code's default terminal auto-approve table is ported in `src/auto-approve-rules.ts` (MIT, see `THIRD_PARTY_NOTICES.md`). Rule keys follow its syntax (plain prefix, path prefix, `/regex/flags`); deny rules win over allow rules, and every subcommand is evaluated separately. A deny match adds the reviewable `auto-approve-denied` behavior; it never overrides a critical behavior. Project-scoped deletes stay reviewable; temp/cache contents and ordinary `rmdir` stay zero-interruption.
+VS Code's default terminal auto-approve table is ported in `src/analysis/shell/auto-approve-rules.ts` (MIT, see `THIRD_PARTY_NOTICES.md`). Rule keys follow its syntax (plain prefix, path prefix, `/regex/flags`); deny rules win over allow rules, and every subcommand is evaluated separately. A deny match adds the reviewable `auto-approve-denied` behavior; it never overrides a critical behavior. Project-scoped deletes stay reviewable; temp/cache contents and ordinary `rmdir` stay zero-interruption.
 
 Force-push to a protected branch is reviewed by the model, distinct from these critical behaviors. Eval subprocess code (including Python `!` escapes and `%%bash`) receives static process-intent, sensitive-working-directory, and destructive-payload checks. Reviewable operations use the model: interactive mode shows the analysis and lets the user decide; auto mode applies a valid verdict to ordinary operations, always asks the user for critical ones, and blocks headless without a UI.
 
@@ -369,43 +369,18 @@ Session grants expire on shutdown or session switch (new, fork, resume). Switchi
 
 ## Project layout
 
-```
-smart-approve/
-├── README.md
-├── package.json          ← omp.extensions / pi.extensions manifest
-├── LICENSE               ← MIT
-├── src/
-│   ├── index.ts          ← SmartApprove orchestrator: wiring + commands + protected-path/proc hooks
-│   ├── approval.ts       ← ApprovalFlow (allow-list → model → user/auto decision)
-│   ├── gate.ts           ← ToolGate (approval flow + delegation) + dep contracts
-│   ├── bash-tool.ts      ← OMP BashToolGate wrapper; Pi uses native tool_call gate
-│   ├── eval-tool.ts      ← OMP EvalToolGate wrapper; Pi uses native tool_call gate
-│   ├── policy.ts         ← AutoDecisionPolicy (auto-mode verdict rules; no fallback)
-│   ├── mode-manager.ts   ← ModeManager (runtime switching + status)
-│   ├── behaviors.ts      ← bash behavior catalog (hard/review rules) + git parser
-│   ├── eval-analyzer.ts  ← EvalCodeBehaviorAnalyzer (subprocess intent)
-│   ├── proc-input-guard.ts ← tracked interactive OMP process stdin
-│   ├── types.ts          ← ExtensionAPI, ToolDefinition, DangerAnalysis, …
-│   ├── host.ts           ← HostResolver + ModelInvoker (chat/native routing)
-│   ├── current-model.ts  ← live provider, model ID and upstream route
-│   ├── rpc-invoker.ts    ← persistent worker and model verification
-│   ├── native-decision-adapter.ts  ← selector + shared timeout/cancellation lifecycle
-│   ├── native-decision-protocol.ts ← host-neutral state, questions, and answer mapping
-│   ├── omp-native-judge-adapter.ts ← OMP registry/auth + native Judgment API
-│   ├── pi-classifier-adapter.ts    ← Pi classifier registry adapter
-│   ├── paths.ts          ← ProtectedPathMatcher (symlink-aware)
-│   ├── config.ts         ← ConfigStore (load and selectively persist settings)
-│   ├── allowlist.ts      ← AllowList (session + permanent)
-│   ├── context.ts        ← SessionContextGatherer
-│   ├── dialog.ts         ← confirmWithRemember + formatAnalysis
-│   ├── i18n.ts           ← locale detection + bilingual strings (zh/en)
-│   ├── logger.ts         ← Logger (+ LoggerLike contract)
-│   ├── *.test.ts         ← unit tests (bun test src)
-│   └── utils/
-│       └── rotating-log.ts
-└── dist/
-    └── index.js          ← bundled output (OMP AI module stays external)
-```
+Start in `src/index.ts` for registration, capability selection and session lifecycle.
+Tests live beside the production modules and run with `bun test src`.
+
+| Directory | Responsibility |
+|---|---|
+| `src/analysis/shell` | Shell words, Git arguments, cwd and command risk rules |
+| `src/analysis/eval` | Source masking, kernel directives, process calls, MCP and file targets |
+| `src/analysis/paths.ts` | Shared protected path matching and symlink resolution |
+| `src/tools` | Route host calls, delegate approved operations, track proc services |
+| `src/approval` | Approval flow, policy, user choices and remembered grants |
+| `src/models` | Model selection, request deadlines, host adapters and response validation |
+| `src/runtime` | Host profile, session lifetimes, mode state and logging |
 
 ### Runtime artifacts
 

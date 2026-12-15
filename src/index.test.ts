@@ -3,9 +3,9 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import smartApprove from "./index.ts";
-import { detectLang, getI18n } from "./i18n.ts";
-import type { AgentToolResult, ExtensionAPI, ExtensionCtx, HostToolInfo, ToolDefinition } from "./types.ts";
+import smartApprove from "./index";
+import { detectLang, getI18n } from "./i18n";
+import type { AgentToolResult, ExtensionAPI, ExtensionCtx, HostToolInfo, ToolDefinition } from "./types";
 
 interface TestCallEvent {
   toolName: string;
