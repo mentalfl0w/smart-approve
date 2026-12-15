@@ -25,6 +25,11 @@ export function reviewPlan(
   return { kind: "auto", askOnDeny: hasUI && config.autoAskOnDeny, askOnMissing: hasUI };
 }
 
+/** The same policy drives model calls and host configuration hints. */
+export function usesModel(setting: SmartApproveConfig["llmAnalysis"], plan: ReviewPlan): boolean {
+  return plan.kind !== "blocked" && (setting === true || (setting === "auto-only" && plan.kind === "auto"));
+}
+
 /** One resolved verdict for the auto-mode path. */
 export interface PolicyDecision {
   verdict: "allow" | "block";

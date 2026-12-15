@@ -630,3 +630,37 @@ test("a session changing during the dialog invalidates the answer before it is r
   assert.equal(h.calls.delegate, 0);
   assert.deepEqual(h.calls.permanent, []);
 });
+
+test("auto-only consults the model only when its verdict can decide the operation", async () => {
+  for (const mode of ["interactive", "auto"] as const) {
+    for (const hasUI of [true, false]) {
+      for (const autoInHeadless of [true, false]) {
+        for (const critical of [true, false]) {
+          const h = makeHarness({ mode, llmAnalysis: "auto-only", autoInHeadless }, { hasUI });
+          const command = critical ? "sudo id" : "git push -f origin feature";
+          let reads = 0;
+          h.deps.contextGatherer.gather = () => ++reads;
+          await run(BashToolGate, h, { command });
+          const consult = mode === "auto" && !critical && (hasUI || autoInHeadless);
+          const scenario = JSON.stringify({ mode, hasUI, autoInHeadless, critical });
+          assert.equal(h.calls.analyze, Number(consult), scenario);
+          assert.equal(reads, Number(consult), scenario);
+          assert.equal(h.calls.delegate, Number(consult), scenario);
+          assert.equal(h.calls.selectBodies.length, Number(hasUI && !consult), scenario);
+          if (hasUI && !consult) assert.match(h.calls.selectBodies[0], /analysis is disabled/);
+        }
+      }
+    }
+  }
+});
+
+test("auto-only preserves missing verdict and denial escalation", async () => {
+  for (const analyzeResult of [null, { risk: "high", recommend: "deny" }]) {
+    const h = makeHarness({ mode: "auto", llmAnalysis: "auto-only", autoAskOnDeny: true }, { analyzeResult });
+    await run(BashToolGate, h, { command: "git push -f origin main" });
+    assert.equal(h.calls.analyze, 1);
+    assert.equal(h.calls.delegate, 0);
+    assert.equal(h.calls.selectBodies.length, 1);
+    assert.match(h.calls.selectBodies[0], analyzeResult ? /Auto mode would block/ : /no usable model verdict/);
+  }
+});

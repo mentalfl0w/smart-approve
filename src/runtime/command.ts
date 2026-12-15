@@ -1,3 +1,4 @@
+import { reviewPlan, usesModel } from "../approval/policy";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
 import type { I18n } from "../i18n";
@@ -18,8 +19,9 @@ export class ApprovalCommand {
 
   // Inspect capabilities only. Checking status must not call a provider or resolve a model.
   private modelHint(ctx: ExtensionCtx): string | undefined {
-    const { llmAnalysis, model } = this.configStore.config;
-    if (llmAnalysis && ctx.modelRegistry && unsupportedRole(ctx, model)) {
+    const config = this.configStore.config;
+    const { llmAnalysis, model } = config;
+    if (usesModel(llmAnalysis, reviewPlan(config, true, false)) && ctx.modelRegistry && unsupportedRole(ctx, model)) {
       return this.t.unsupportedRole(model);
     }
   }

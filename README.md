@@ -72,7 +72,9 @@ See the [project layout](#project-layout) and [contributor guide](CONTRIBUTING.m
 
 ## Model risk analysis in 3.0
 
-The extension sends a single review prompt without tools through the host SDK. The plugin creates no RPC child. The host provider still controls network access, credentials and internal routing.
+Set `"llmAnalysis": "auto-only"` to skip advisory calls. Interactive reviews and critical operations then go straight to a person, without collecting conversation excerpts. Ordinary auto reviews still use the model and the same risk threshold. A headless session still needs `autoInHeadless` enabled to use any model verdict.
+
+When enabled for an operation, the extension sends a single review prompt without tools through the host SDK. The plugin creates no RPC child. The host provider still controls network access, credentials and internal routing.
 
 | Selector | Resolution |
 |---|---|
@@ -185,7 +187,7 @@ Remembered decisions are checked before model analysis and apply to every flagge
 
 ### 6. Critical behaviors that always require your confirmation
 
-These behaviors have no auto verdict and no static block: the model analysis is shown as advice, the dialog lets you choose allow once / allow for this session / always allow (when available) / deny, and a headless session blocks because nobody can confirm. Bash rules apply to command text; Eval launch/payload rules apply when process-spawn intent is detected.
+These operations need a human decision. When `llmAnalysis` is `true` the dialog includes model advice. A headless session blocks because nobody can confirm. Bash rules apply to command text; Eval launch/payload rules apply when process-spawn intent is detected.
 
 - Privilege escalation (`sudo`, `doas`)
 - Recursive force delete (`rm -rf` variants, including `rm -r -f` and long forms) when any target is outside the session root and outside temp/cache dirs. Literal paths strictly inside the session root are reviewable; literal paths strictly inside `/tmp`, `/var/tmp`, `/var/folders`, `~/.cache`, `~/Library/Caches`, and package-manager caches stay zero-interruption. The session root itself, temp roots, globs, variables, `..` escapes, and symlinks resolving outside remain critical
@@ -294,7 +296,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `autoInHeadless` | `false` | Auto mode in headless/subagent sessions: a valid model verdict may decide ordinary operations. With no valid verdict, or for a critical operation, the operation is blocked |
 | `coverage.eval` | `true` | Enable Eval analysis when the host exposes an Eval tool |
 | `protectedPaths` | 20+ built-in patterns | Glob patterns checked for write/edit/apply_patch/ast_edit and literal Eval helper writes. A match enters the normal review flow; system-sensitive files/devices always require your confirmation even when empty |
-| `llmAnalysis` | `true` | Whether to invoke the model for risk analysis; `false` = static rules only. Reviewable operations then have no model verdict: a UI session asks the user and a headless session blocks |
+| `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Include requested edits and allow history excerpts in direct protected-file reviews |
 | `contextMaxChars` | `3000` | Total conversation excerpt budget across the original task and recent assistant messages. Zero skips history for all reviews |

@@ -56,3 +56,15 @@ test("file prompts disclose that a remembered path can cover different content",
   assert.ok(h.calls.selectBodies[0].includes(h.deps.t.grantScope("write", h.ctx.cwd!, true)));
   assert.doesNotMatch(h.calls.selectBodies[0], /private fixture/);
 });
+
+test("auto-only skips building the change excerpt for a mandatory human review", async () => {
+  const h = makeHarness({ mode: "auto", llmAnalysis: "auto-only", shareProtectedContent: true });
+  const files = new FileToolGate(h.deps, new ProtectedPathMatcher());
+  let serialized = 0;
+  const edits = [{ toJSON() { serialized++; return "example"; } }];
+  const result = await files.authorize({ toolName: "edit", input: { path: "/etc/hosts", edits } }, h.ctx);
+  assert.equal(serialized, 0);
+  assert.equal(h.calls.analyze, 0);
+  assert.equal(h.calls.selectBodies.length, 1);
+  assert.equal(result?.block, true);
+});

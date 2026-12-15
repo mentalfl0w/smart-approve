@@ -13,6 +13,7 @@ import type { ExtensionAPI } from "../types";
 import type { LoggerLike } from "./logger";
 import { DEFAULT_PROTECTED_PATHS } from "../analysis/paths";
 
+export type ModelAnalysis = boolean | "auto-only";
 export type ApprovalMode = "interactive" | "auto";
 export type AutoFallback = "regex" | "block";
 export type AutoBlockRisk = "high" | "medium";
@@ -40,8 +41,8 @@ export interface SmartApproveConfig {
   coverage: { eval: boolean };
   /** Protected path glob patterns for write/edit interception. */
   protectedPaths: string[];
-  /** Whether to run LLM risk analysis. */
-  llmAnalysis: boolean;
+  /** "auto-only" skips advisory calls when only a person may decide. */
+  llmAnalysis: ModelAnalysis;
   /** Include the requested edit and conversation excerpts for direct file reviews. */
   shareProtectedContent: boolean;
   /** Whether to remember decisions. */
@@ -100,7 +101,8 @@ function mergeConfig(user: unknown): SmartApproveConfig {
       eval: typeof coverage.eval === "boolean" ? coverage.eval : DEFAULT_CONFIG.coverage.eval,
     },
     protectedPaths: Array.isArray(u.protectedPaths) ? u.protectedPaths as string[] : DEFAULT_CONFIG.protectedPaths,
-    llmAnalysis: typeof u.llmAnalysis === "boolean" ? u.llmAnalysis : DEFAULT_CONFIG.llmAnalysis,
+    llmAnalysis: u.llmAnalysis === "auto-only" || typeof u.llmAnalysis === "boolean"
+      ? u.llmAnalysis : DEFAULT_CONFIG.llmAnalysis,
     shareProtectedContent: u.shareProtectedContent === true,
     rememberDecisions: typeof u.rememberDecisions === "boolean" ? u.rememberDecisions : DEFAULT_CONFIG.rememberDecisions,
     contextMaxChars: typeof u.contextMaxChars === "number" ? u.contextMaxChars : DEFAULT_CONFIG.contextMaxChars,

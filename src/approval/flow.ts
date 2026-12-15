@@ -18,7 +18,7 @@ import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
 import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
-import { reviewPlan, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
+import { reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
 import type { I18n, Lang } from "../i18n";
 import { confirmWithRemember, formatReviewBody } from "./dialog";
@@ -71,7 +71,7 @@ export interface ApprovalRequest {
   /** Localized subject label ("Command", "Code", "File"). */
   subjectLabel: string;
   /** Subject used by the model prompt. */
-  promptSubject: string;
+  promptSubject: string | (() => string);
   /** Some reviews must omit conversation excerpts even when globally enabled. */
   includeContext?: boolean;
   writes?: readonly WriteTarget[];
@@ -165,7 +165,8 @@ export class ApprovalFlow {
     const review = async (): Promise<ApprovalOutcome> => {
       const early = preflight();
       if (early) return early;
-      const analysis = await this.analyze(request, ctx, owner, signal);
+      const enabled = usesModel(config.llmAnalysis, plan());
+      const analysis = enabled ? await this.analyze(request, ctx, owner, signal) : null;
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
 
       const current = plan();
@@ -175,7 +176,7 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        return this.askUser(request, analysis, decision, ctx, signal, note);
+        return this.askUser(request, analysis, decision, enabled, ctx, signal, note);
       });
       if (current.kind === "human") return prompt();
       if (!decision) {
@@ -215,7 +216,7 @@ export class ApprovalFlow {
     signal?: AbortSignal,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
-    if (!config.llmAnalysis || modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
+    if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
 
     beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
@@ -226,7 +227,7 @@ export class ApprovalFlow {
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
       return await modelInvoker.analyze(
-        request.promptSubject,
+        typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject,
         request.promptSubjectLabel,
         request.behaviorLabels,
         contextSection,
@@ -275,6 +276,7 @@ export class ApprovalFlow {
     request: ApprovalRequest,
     analysis: RiskAnalysis | null,
     decision: PolicyDecision | null,
+    enabled: boolean,
     ctx: ExtensionCtx,
     signal?: AbortSignal,
     reviewNote?: string,
@@ -283,7 +285,7 @@ export class ApprovalFlow {
     const remember = config.rememberDecisions && request.grants.length > 0;
     const body = formatReviewBody(request, analysis, {
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
-      reviewNote, hasVerdict: !!decision, enabled: config.llmAnalysis,
+      reviewNote, hasVerdict: !!decision, enabled,
     }, t);
     const sessionId = sessionIdOf(ctx);
     const outcome = await confirmWithRemember(

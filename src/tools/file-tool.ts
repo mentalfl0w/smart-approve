@@ -127,7 +127,7 @@ export class FileToolGate {
         toolName: event.toolName,
         label: requiresUserApproval ? t.systemSensitivePathLabel : t.protectedPathLabel,
         subjectLabel: t.filePath,
-        promptSubject: formatProtectedReviewSubject(event, targets, config.shareProtectedContent, t),
+        promptSubject: () => formatProtectedReviewSubject(event, targets, config.shareProtectedContent, t),
         writes,
         includeContext: config.shareProtectedContent === true,
         promptSubjectLabel: t.filePath,
