@@ -69,3 +69,22 @@ test("a valid profile keeps custom settings and accepts nested model IDs", t => 
   assert.ok(store.persist({ mode: "interactive" }));
   assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).extra, "untouched");
 });
+
+test("a busy profile keeps the current reviewer and preserves another host's settings", t => {
+  const load = profile(t);
+  const initial = { model: "@current", rpcIdleTimeoutMs: 700, coverage: { eval: false } };
+  const store = load(JSON.stringify(initial));
+  const signal = store.reviewSignal;
+  const lock = store.configPath + ".lock";
+  writeFileSync(lock, "busy");
+  assert.equal(store.setReview({ model: "provider/next" }), false);
+  assert.equal(store.config.model, "@current");
+  assert.equal(signal.aborted, false);
+  assert.equal(readFileSync(lock, "utf8"), "busy");
+  rmSync(lock);
+  assert.ok(load().persist({ mode: "auto" }));
+  assert.ok(store.setReview({ llmAnalysis: "auto-only" }));
+  assert.deepEqual(JSON.parse(readFileSync(store.configPath, "utf8")), {
+    ...initial, mode: "auto", llmAnalysis: "auto-only",
+  });
+});

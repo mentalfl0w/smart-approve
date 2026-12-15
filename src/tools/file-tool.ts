@@ -104,10 +104,10 @@ export class FileToolGate {
       .filter(target => !/^(?:proc|xd|agent|out):\/\//i.test(target))
       .map(target => inspectWrite(target, cwd, this.pathMatcher));
     const id = sessionIdOf(ctx);
-    const needsReview = writes.filter(write =>
-      (write.system || write.protected) &&
-      !(config.rememberDecisions && this.deps.allowList.isAllowed(event.toolName, write, cwd, id)),
-    );
+    const protectedWrites = writes.filter(write => write.system || write.protected);
+    const needsReview = config.rememberDecisions
+      ? this.deps.allowList.unapproved(event.toolName, protectedWrites, cwd, id)
+      : protectedWrites;
     if (needsReview.length === 0) return;
 
     const t = this.deps.t;
@@ -134,6 +134,7 @@ export class FileToolGate {
         displaySubject: targetLabel,
         behaviorLabels,
         grants: needsReview,
+        requiredGrants: needsReview.length < protectedWrites.length ? protectedWrites : undefined,
         cwd,
         rememberScope: "both",
         title,

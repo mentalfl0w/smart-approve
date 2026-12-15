@@ -77,15 +77,18 @@ export function makeHarness(
     deps: {
       config,
       allowList: {
-        isAllowed: (tool: string, key: GrantSubject, cwd: string) =>
-          opts.isAllowed === true || remembered.has(keyOf(tool, key, cwd)),
+        unapproved: (tool, keys, cwd) =>
+          keys.filter(key => !opts.isAllowed && !remembered.has(keyOf(tool, key, cwd))),
         rememberSession: (tool: string, key: GrantSubject, cwd: string) => {
           remembered.add(keyOf(tool, key, cwd));
           calls.session.push(keyOf(tool, key, cwd));
         },
-        rememberPermanent: (tool: string, key: GrantSubject, cwd: string) => {
-          remembered.add(keyOf(tool, key, cwd));
-          calls.permanent.push(keyOf(tool, key, cwd));
+        rememberPermanent: (tool, keys, cwd) => {
+          for (const key of keys) {
+            remembered.add(keyOf(tool, key, cwd));
+            calls.permanent.push(keyOf(tool, key, cwd));
+          }
+          return true;
         },
       },
       contextGatherer: {

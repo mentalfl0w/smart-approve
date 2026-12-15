@@ -100,3 +100,45 @@ test("a queued request rechecks the destination before sending evidence or openi
   }
   assert.equal(h.calls.analyze, 1);
 });
+
+test("an unsaved permanent decision allows only this call and warns the operator", async t => {
+  const { h, storage, write, cleanup } = fixture();
+  t.after(cleanup);
+  mkdirSync(storage);
+  h.selectResult = h.deps.t.permanentAllow;
+  assert.equal(await write(), undefined);
+  assert.deepEqual(h.calls.notify, [h.deps.t.grantSaveFailed]);
+  h.selectResult = h.deps.t.deny;
+  assert.ok((await write())?.block);
+  assert.equal(h.calls.selectBodies.length, 2);
+});
+
+for (const mode of ["interactive", "auto"] as const) {
+  test(`a revoked grant invalidates a partial ${mode} file review`, async t => {
+    const { h, storage, cleanup } = fixture();
+    t.after(cleanup);
+    const dir = h.ctx.cwd!;
+    const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+    const memory = new AllowList(storage);
+    assert.ok(memory.rememberPermanent("write", ["first/.env"], dir));
+    h.deps.config.mode = mode;
+    let evidence = "";
+    h.deps.modelInvoker.analyze = async subject => {
+      evidence = subject;
+      if (mode === "auto") unlinkSync(storage);
+      return { risk: "low", recommend: "allow" };
+    };
+    h.ctx.ui.select = async () => {
+      unlinkSync(storage);
+      return h.deps.t.permanentAllow;
+    };
+    const result = await gate.authorize({
+      toolName: "write", input: { paths: ["first/.env", "second/.env"] },
+    }, h.ctx);
+    assert.ok(result?.block);
+    assert.equal(result.reason, h.deps.t.grantRevoked);
+    assert.match(evidence, /second/);
+    assert.doesNotMatch(evidence, /first/);
+    assert.equal(memory.isAllowed("write", "second/.env", dir), false);
+  });
+}

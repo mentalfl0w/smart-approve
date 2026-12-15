@@ -6,7 +6,7 @@
  * don't repeat directory-resolution logic.
  */
 
-import * as fs from "node:fs";
+import { readJson, updateJson } from "./json-file";
 import * as path from "node:path";
 import * as os from "node:os";
 import type { ExtensionAPI } from "../types";
@@ -82,15 +82,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function readConfig(file: string): Record<string, unknown> {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(file, "utf-8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
-  const parsed: unknown = JSON.parse(raw);
+function configObject(parsed: unknown): Record<string, unknown> {
+  if (parsed === undefined) return {};
   if (!isObject(parsed)) throw new Error("Expected a configuration object");
   return parsed;
 }
@@ -196,7 +189,7 @@ export class ConfigStore {
   private load(): SmartApproveConfig {
     let raw: Record<string, unknown>;
     try {
-      raw = readConfig(this.configPath);
+      raw = configObject(readJson(this.configPath));
     } catch {
       this.issues.push("smart-approve.json");
       raw = {};
@@ -225,11 +218,7 @@ export class ConfigStore {
   /** No pending writes: a failed save must never leak into a later, unrelated command. */
   persist(change: { mode: ApprovalMode } | { enabled: boolean } | ReviewChange): boolean {
     try {
-      const raw = readConfig(this.configPath);
-      Object.assign(raw, change);
-      const dir = path.dirname(this.configPath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(this.configPath, JSON.stringify(raw, null, 2), "utf-8");
+      updateJson(this.configPath, previous => ({ ...configObject(previous), ...change }));
       this.logger?.log(`config persisted: ${this.configPath}`);
       return true;
     } catch {

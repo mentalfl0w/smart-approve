@@ -22,6 +22,8 @@ export interface I18nLang {
   targets: string;
   requestedChange: string;
   contentWithheld: string;
+  grantSaveFailed: string;
+  grantRevoked: string;
   targetChanged: string;
   fileCount: (count: number) => string;
   allowPrompt: string;
@@ -101,6 +103,8 @@ const I18N: Record<Lang, I18nLang> = {
     tool: "工具",
     targets: "目标",
     requestedChange: "请求的修改",
+    grantSaveFailed: "[smart-approve] 无法保存永久授权，仅允许本次操作。请检查 smart-approve-allow.json。",
+    grantRevoked: "等待审批时，部分文件的授权已失效。已阻止本次写入，请重新提交。",
     targetChanged: "等待审批时文件目标发生变化，已阻止本次写入。请重新提交。",
     contentWithheld: "仅提供路径，未提供修改正文和会话内容。",
     fileCount: (count) => `${count} 个文件`,
@@ -178,6 +182,8 @@ const I18N: Record<Lang, I18nLang> = {
     tool: "Tool",
     targets: "Targets",
     requestedChange: "Requested change",
+    grantSaveFailed: "[smart-approve] Could not save permanent approval. Allowed once. Check smart-approve-allow.json.",
+    grantRevoked: "A previous file approval expired during review. The write was blocked. Submit it again for review.",
     targetChanged: "The file target changed during review. The write was blocked. Submit it again for review.",
     contentWithheld: "Path-only review. The requested changes and conversation are withheld.",
     fileCount: (count) => `${count} files`,

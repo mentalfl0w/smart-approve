@@ -13,7 +13,7 @@
  */
 
 import { DIALOG, inReviewTurn } from "./queue";
-import type { GrantSubject } from "./allowlist";
+import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
 import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
@@ -25,11 +25,7 @@ import { confirmWithRemember, formatReviewBody } from "./dialog";
 
 /** Narrow collaborator contracts (dependency inversion): concrete classes
  *  satisfy these structurally; tests can supply stubs. */
-export interface AllowListLike {
-  isAllowed(tool: string, content: GrantSubject, cwd: string, sessionId?: string): boolean;
-  rememberSession(tool: string, content: GrantSubject, cwd: string, sessionId?: string): void;
-  rememberPermanent(tool: string, content: GrantSubject, cwd: string): void;
-}
+export type AllowListLike = Pick<AllowList, "unapproved" | "rememberSession" | "rememberPermanent">;
 
 export interface ContextGathererLike {
   gather(ctx: ExtensionCtx, maxChars: number): unknown;
@@ -82,6 +78,8 @@ export interface ApprovalRequest {
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
   grants: readonly GrantSubject[];
+  /** Includes targets omitted from a partial file review because they already had grants. */
+  requiredGrants?: readonly GrantSubject[];
   cwd: string;
   rememberScope: "session" | "both";
   /** Overrides the default "Dangerous command" dialog title. */
@@ -97,6 +95,7 @@ export type ApprovalSource =
   | "user"
   | "no-ui"
   | "no-verdict"
+  | "grant-revoked"
   | "target-changed"
   | "aborted";
 
@@ -140,7 +139,7 @@ export class ApprovalFlow {
     ctx: ExtensionCtx,
     signal?: AbortSignal,
   ): Promise<ApprovalOutcome> {
-    const { config, allowList, logger, t } = this.deps;
+    const { config, logger, t } = this.deps;
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.deps.lifetimes?.signal(sessionId);
     signal = reviewSignal(signal, ctx.signal, lifetime, this.deps.reviewSettingsSignal?.());
@@ -154,8 +153,9 @@ export class ApprovalFlow {
     const preflight = (): ApprovalOutcome | undefined => {
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
       if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
-      if (remember && request.grants.every(subject =>
-        allowList.isAllowed(request.toolName, subject, request.cwd, sessionId))) {
+      const pending = this.pendingGrants(request, sessionId);
+      if (pending === undefined) return this.revokedGrant();
+      if (remember && pending.length === 0) {
         logger.log(`${request.toolName}: remembered decision allows review`);
         return { allowed: true, source: "allowlist" };
       }
@@ -185,8 +185,9 @@ export class ApprovalFlow {
         return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, t.decisionSourceNoVerdictNoUI);
       }
       if (decision.verdict === "block" && current.askOnDeny) return prompt(t.autoDenyReviewNote);
-      if (decision.verdict === "allow" && request.writes && !unchangedWrites(request.writes)) {
-        return this.changedTarget();
+      if (decision.verdict === "allow") {
+        const invalid = this.validateApproval(request, sessionId);
+        if (invalid) return invalid;
       }
       return this.applyAutoDecision(request, decision, analysis, ctx);
     };
@@ -312,17 +313,22 @@ export class ApprovalFlow {
       };
     }
 
-    if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
-    for (const subject of request.grants) {
-      if (outcome.remember === "session") {
+    const invalid = this.validateApproval(request, sessionId);
+    if (invalid) return invalid;
+    let remembered = outcome.remember;
+    if (remembered === "session") {
+      for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
-      } else if (outcome.remember === "permanent") {
-        allowList.rememberPermanent(request.toolName, subject, request.cwd);
       }
+    } else if (remembered === "permanent" &&
+        !allowList.rememberPermanent(request.toolName, request.grants, request.cwd)) {
+      remembered = "none";
+      logger.log(`${request.toolName}: permanent grant save failed`);
+      ctx.ui.notify?.(t.grantSaveFailed, "warning");
     }
 
     logger.log(
-      `${request.toolName}: user allowed (remember=${outcome.remember}, model=${decision ? "verdict" : "no-verdict"})`,
+      `${request.toolName}: user allowed (remember=${remembered}, model=${decision ? "verdict" : "no-verdict"})`,
     );
     return { allowed: true, source: "user" };
   }
@@ -340,6 +346,33 @@ export class ApprovalFlow {
         `${reasonText(request.label)}\n${sourceText}\n${request.subjectLabel}: ${request.displaySubject}`,
         { blocked: true, reason: source },
       ),
+    };
+  }
+
+  /** A missing grant outside the displayed review invalidates the whole batch. */
+  private pendingGrants(request: ApprovalRequest, sessionId?: string): readonly GrantSubject[] | undefined {
+    const { config, allowList } = this.deps;
+    const all = request.requiredGrants ?? request.grants;
+    const pending = config.rememberDecisions
+      ? allowList.unapproved(request.toolName, all, request.cwd, sessionId)
+      : all;
+    if (request.requiredGrants) {
+      const displayed = new Set(request.grants);
+      if (pending.some(subject => !displayed.has(subject))) return undefined;
+    }
+    return pending;
+  }
+
+  private validateApproval(request: ApprovalRequest, sessionId?: string): ApprovalOutcome | undefined {
+    if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
+    if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
+  }
+
+  private revokedGrant(): ApprovalOutcome {
+    return {
+      allowed: false,
+      source: "grant-revoked",
+      result: this.error(this.deps.t.grantRevoked, { blocked: true, reason: "grant-revoked" }),
     };
   }
 

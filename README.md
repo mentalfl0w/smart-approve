@@ -318,7 +318,11 @@ For reviewed direct writes and literal Eval writes, Smart Approve checks the des
 }
 ```
 
-Session grants expire on shutdown or session switch (new, fork, resume). Switching sessions also cancels pending approvals and resets the session pause. You can edit or delete this file to revoke remembered decisions.
+Session grants expire on shutdown or session switch (new, fork, resume). Switching sessions also cancels pending approvals and resets the session pause. To revoke a permanent grant, edit or delete `smart-approve-allow.json`. Running sessions read the file again on the next check. Separate session grants remain valid until the session ends. If a multi-file review relies on a grant that disappears while approval is pending, submit the operation again.
+
+An unreadable or invalid grant file supplies no approvals. Smart Approve leaves it untouched. If saving a permanent approval fails, the operation is allowed once and the UI shows a warning. All targets of one decision are saved together.
+
+Configuration and grant updates use a temporary `.lock` file next to the destination. If a crash leaves one behind and saves keep failing, close all hosts using that profile before removing the stale lock. Keep the original JSON file.
 
 ## Extension API surface used
 

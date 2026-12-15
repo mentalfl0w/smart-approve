@@ -253,8 +253,8 @@ export interface AllowEntry {
   key: string;
   /** cwd at time of allow, for scoping. */
   cwd: string;
-  /** ISO timestamp of the decision. */
-  timestamp: string;
+  /** Legacy entries may omit the timestamp. */
+  timestamp?: string;
 }
 
 /** Compact excerpts of the agent's conversation history fed to the LLM. */
