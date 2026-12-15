@@ -4,7 +4,7 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine
 
 ## Quick start
 
-This branch contains the **3.0 development version**. To try it, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. To install the published version instead, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation. The commands below describe 3.0.
+This guide covers **Smart Approve 3.0**. To install the latest published version, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. To use the code in this repository, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. Restart your host after installation.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
