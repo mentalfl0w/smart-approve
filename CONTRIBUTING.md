@@ -17,7 +17,7 @@ Both host manifests point at `dist/index.js`. The build bundles the syntax parse
 |---|---|---|
 | Host registration or session switching | `src/index.ts` and `src/runtime/session.ts` | `src/index.test.ts` |
 | Bash words, redirects, Git or cwd | `src/analysis/shell/analyze.ts` | Adjacent syntax and behavior tests |
-| Eval calls, magic directives or write targets | `src/analysis/eval/source.ts` and `analyze.ts` | Adjacent analyzer tests and `src/tools/eval-tool.test.ts` |
+| Eval calls, magic directives or write targets | `src/analysis/eval/source.ts`, `analyze.ts` and `write-review.ts` | Adjacent analyzer tests and `src/tools/eval-tool.test.ts` |
 | Tool-specific parameters or delegation | `src/tools` | Corresponding tool tests and `gate-harness.ts` |
 | Interactive or headless decisions | `src/approval/flow.ts` and `policy.ts` | Policy tests and the affected gate tests |
 | Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
@@ -31,7 +31,7 @@ Keep syntax and path checks independent of model verdicts and UI. Add the behavi
 
 ## Reviewing changes to the approval flow
 
-- A remembered grant represents an explicit human choice. An automatic approval and an allow-once choice never create grants.
+- A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.
 - Keep context, prompt evidence and the display text separate. Direct protected-file requests omit edits and conversation excerpts by default. Test the fields received by the review adapter.
 - A missing model, partial positive reply, timeout or mismatched identity cannot create a new automatic approval. Use an in-memory provider to exercise this path without credentials.
 - Only the host executes native tools. Test that an approved call delegates exactly once, that a cancelled call never delegates, and that the original native result is preserved.

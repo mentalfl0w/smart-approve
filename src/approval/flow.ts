@@ -12,6 +12,8 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
+import type { GrantSubject } from "./allowlist";
+import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
 import type { AgentToolResult, ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
@@ -23,9 +25,9 @@ import { confirmWithRemember, formatAnalysis } from "./dialog";
 /** Narrow collaborator contracts (dependency inversion): concrete classes
  *  satisfy these structurally; tests can supply stubs. */
 export interface AllowListLike {
-  isAllowed(tool: string, content: string, cwd: string, sessionId?: string): boolean;
-  rememberSession(tool: string, content: string, cwd: string, sessionId?: string): void;
-  rememberPermanent(tool: string, content: string, cwd: string): void;
+  isAllowed(tool: string, content: GrantSubject, cwd: string, sessionId?: string): boolean;
+  rememberSession(tool: string, content: GrantSubject, cwd: string, sessionId?: string): void;
+  rememberPermanent(tool: string, content: GrantSubject, cwd: string): void;
 }
 
 export interface ContextGathererLike {
@@ -70,6 +72,7 @@ export interface ApprovalRequest {
   promptSubject: string;
   /** Some reviews must omit conversation excerpts even when globally enabled. */
   includeContext?: boolean;
+  writes?: readonly WriteTarget[];
   promptSubjectLabel: string;
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
@@ -96,6 +99,7 @@ export type ApprovalSource =
   | "user"
   | "no-ui"
   | "no-verdict"
+  | "target-changed"
   | "aborted";
 
 export function cancelledResult(): AgentToolResult {
@@ -172,6 +176,9 @@ export class ApprovalFlow {
     }
     if (decision.verdict === "block" && current.askOnDeny) {
       return this.askUser(request, analysis, decision, ctx, signal, t.autoDenyReviewNote);
+    }
+    if (decision.verdict === "allow" && request.writes && !unchangedWrites(request.writes)) {
+      return this.changedTarget();
     }
     return this.applyAutoDecision(request, decision, analysis, ctx);
   }
@@ -305,6 +312,7 @@ export class ApprovalFlow {
       };
     }
 
+    if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
     if (outcome.remember === "session") {
       if (request.remember) request.remember("session");
       else if (request.memoryKey !== null) {
@@ -336,6 +344,14 @@ export class ApprovalFlow {
         `${reasonText(request.label)}\n${sourceText}\n${request.subjectLabel}: ${request.displaySubject}`,
         { blocked: true, reason: source },
       ),
+    };
+  }
+
+  private changedTarget(): ApprovalOutcome {
+    return {
+      allowed: false,
+      source: "target-changed",
+      result: this.error(this.deps.t.targetChanged, { blocked: true, reason: "target-changed" }),
     };
   }
 

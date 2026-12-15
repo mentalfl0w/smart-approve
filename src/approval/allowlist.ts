@@ -9,14 +9,19 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { resolveFilesystemPathCandidates } from "../analysis/paths";
+import { fileGrantKey, type WriteTarget } from "../analysis/write-scope";
 import type { AllowEntry } from "../types";
 import { createHash } from "node:crypto";
 
-function identity(tool: string, content: string, cwd: string): string {
+export type GrantSubject = string | WriteTarget;
+
+function identity(tool: string, content: GrantSubject, cwd: string): string {
+  if (typeof content !== "string") return fileGrantKey(content.paths);
   if (tool === "bash" || tool === "eval") {
     return createHash("sha256").update(content).digest("hex");
   }
-  return path.resolve(cwd, content);
+  return fileGrantKey(resolveFilesystemPathCandidates(content, cwd));
 }
 
 /**
@@ -63,7 +68,7 @@ export class AllowList {
     this.sessionAllows.delete(sessionId);
   }
 
-  isAllowed(tool: string, content: string, cwd: string, sessionId?: string): boolean {
+  isAllowed(tool: string, content: GrantSubject, cwd: string, sessionId?: string): boolean {
     const key = identity(tool, content, cwd);
     if (this.sessionAllows.get(sessionId)?.has(JSON.stringify([tool, key, cwd]))) return true;
     return this.permanent.some((entry) =>
@@ -72,14 +77,14 @@ export class AllowList {
     );
   }
 
-  rememberSession(tool: string, content: string, cwd: string, sessionId?: string): void {
+  rememberSession(tool: string, content: GrantSubject, cwd: string, sessionId?: string): void {
     const keys = this.sessionAllows.get(sessionId) ?? new Set<string>();
     keys.add(JSON.stringify([tool, identity(tool, content, cwd), cwd]));
     this.sessionAllows.set(sessionId, keys);
   }
 
   /** Record a permanent allow (persisted to disk). */
-  rememberPermanent(tool: string, content: string, cwd: string): void {
+  rememberPermanent(tool: string, content: GrantSubject, cwd: string): void {
     const entry: AllowEntry = {
       tool,
       version: 2,

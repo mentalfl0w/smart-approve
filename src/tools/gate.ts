@@ -22,6 +22,7 @@ import type {
   ZodLike,
   HostToolInfo,
 } from "../types";
+import { describePath, type PathMatcher } from "../analysis/write-scope";
 import type { ApprovalDeps } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
@@ -35,7 +36,7 @@ export type {
 /** Shared collaborators injected into every gate instance. */
 export interface GateDeps extends ApprovalDeps {
   isEnabled?: (ctx: ExtensionCtx) => boolean;
-  protectedPathMatcher?: { isProtected(filePath: string, baseCwd?: string): boolean };
+  protectedPathMatcher?: PathMatcher;
   /** Live host tool inventory.  Eval uses it to recognize nested MCP calls
    *  and MCP namespace globals; read lazily because MCP tools connect after
    *  session start. */
@@ -147,17 +148,22 @@ export abstract class ToolGate {
       return { allowed: true };
     }
 
-    const memoryEligible = analysis.memoryEligible !== false;
+    const writes = analysis.writes ?? [];
+    const aliases = [...new Set(writes.filter(write => write.paths.length > 1).map(describePath))];
+    const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
+    const key = this.buildKey(subject, params);
+    const scopedKey = writes.length ? JSON.stringify([key, writes.map(write => write.paths)]) : key;
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
         label,
         subjectLabel,
-        promptSubject: subject,
+        promptSubject: evidence,
+        writes,
         promptSubjectLabel: this.promptSubjectLabel(),
-        displaySubject: subject,
+        displaySubject: evidence,
         behaviorLabels: analysis.labels.map((item) => item[lang] || item.en),
-        memoryKey: memoryEligible ? this.buildKey(subject, params) : null,
+        memoryKey: analysis.memoryEligible === false ? null : scopedKey,
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
         requiresUserApproval: analysis.requiresUserApproval,

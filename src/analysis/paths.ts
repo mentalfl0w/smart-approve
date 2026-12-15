@@ -125,10 +125,10 @@ export class ProtectedPathMatcher {
   }
 
   /** Check if a path matches any protected pattern, including symlinked parents. */
-  isProtected(filePath: string, baseCwd = process.cwd()): boolean {
+  isProtected(filePath: string, baseCwd = process.cwd(), paths?: string[]): boolean {
     if (!filePath || this.patterns.length === 0) return false;
 
-    for (const candidate of resolveFilesystemPathCandidates(filePath, baseCwd)) {
+    for (const candidate of paths ?? resolveFilesystemPathCandidates(filePath, baseCwd)) {
       const normalized = candidate.replace(/\\/g, "/");
       const basename = path.basename(candidate);
 

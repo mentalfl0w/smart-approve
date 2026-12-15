@@ -18,8 +18,7 @@ import { TASK_GROUP_PROC_CANCEL_MARKER } from "../analysis/eval/tool-writes";
 import { writeTargetsFor } from "../analysis/eval/write-targets";
 import { prepareCell } from "../analysis/eval/source";
 import type { EvalHostToolContext } from "../analysis/eval/bridge";
-import { makeLabel } from "../i18n";
-import { isSensitiveWorkingDirectory } from "../analysis/shell/shell-paths";
+import { reviewCellWrites } from "../analysis/eval/write-review";
 import { isUnresolvedCwd, UNRESOLVED_CWD } from "../analysis/shell/cwd";
 
 /** Derive the Eval MCP surface from the live session-tool inventory.  OMP
@@ -99,132 +98,10 @@ export class EvalToolGate extends ToolGate {
       : undefined;
     const cwd = this.resolveCwd(params, ctx);
     const sessionCwd = ctx.cwd || process.cwd();
-    const unresolvedCwd = isUnresolvedCwd(cwd);
     const cell = prepareCell(subject, language);
     const writeTargets = writeTargetsFor(cell);
     const analysis = this.analyzer.analyzeCell(cell, writeTargets, cwd, sessionCwd, this.hostToolContext());
-    const hostToolTargets = writeTargets.hostToolTargets ?? [];
-    const writeCwds = unresolvedCwd ? [sessionCwd] : [cwd];
-    let currentCwd: string | undefined = unresolvedCwd ? undefined : cwd;
-    let sensitiveCwd = false;
-    let unresolvedCwdOperation = false;
-
-    for (const target of writeTargets.cwdPaths) {
-      if (
-        currentCwd === undefined &&
-        !path.isAbsolute(target) &&
-        !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target)
-      ) {
-        unresolvedCwdOperation = true;
-        continue;
-      }
-      const baseCwd = currentCwd ?? sessionCwd;
-      const candidates = resolveFilesystemPathCandidates(target, baseCwd);
-      const resolvedCwd = candidates[candidates.length - 1] ?? path.resolve(baseCwd, target);
-      if (isSensitiveWorkingDirectory(resolvedCwd, sessionCwd)) sensitiveCwd = true;
-      writeCwds.push(...candidates);
-      currentCwd = resolvedCwd;
-    }
-
-    const relativeTarget = (target: string): boolean =>
-      !path.isAbsolute(target) && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target);
-    const relativeWriteAfterDynamicCwd =
-      writeTargets.cwdDynamic && writeTargets.paths.some(relativeTarget);
-    const dynamicWrite =
-      writeTargets.dynamic ||
-      relativeWriteAfterDynamicCwd ||
-      (unresolvedCwd && writeTargets.paths.some(relativeTarget));
-    const dynamicCwdWithSpawn =
-      (writeTargets.cwdDynamic || unresolvedCwd) &&
-      analysis.behaviors.includes("eval-process-spawn");
-    const behaviors = new Set(analysis.behaviors);
-    let requiresUserApproval = analysis.requiresUserApproval || sensitiveCwd;
-    let requiresUserApprovalForSystemWrite = false;
-    // Operations whose actual target depends on runtime cwd state, or whose
-    // write target cannot be resolved statically, cannot be represented by a
-    // stable remembered decision: the same cell text can write elsewhere after
-    // a retained variable is rebound in another cell.
-    let memoryEligible = analysis.memoryEligible !== false &&
-      !unresolvedCwd &&
-      !writeTargets.cwdDynamic &&
-      !dynamicWrite &&
-      !unresolvedCwdOperation;
-
-    if (sensitiveCwd) behaviors.add("eval-sensitive-working-directory");
-    if (hostToolTargets.length) behaviors.add("eval-host-tool-invocation");
-
-    for (const target of writeTargets.paths) {
-      const candidates = writeCwds.flatMap((writeCwd) =>
-        resolveFilesystemPathCandidates(target, writeCwd),
-      );
-      const normalizedCandidates = candidates.map((candidate) => candidate.replace(/\\/g, "/"));
-      if (
-        normalizedCandidates.some((normalized) =>
-          /^(?:\/private)?\/etc\/(?:passwd|shadow|sudoers|hosts)(?:$|[./])/i.test(normalized) ||
-          /^\/dev\/(?:sd[a-z]\d*|nvme\d+(?:n\d+)?(?:p\d+)?|disk\d+(?:s\d+)?|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|mmcblk\d+(?:p\d+)?|mapper\/[^/]+|md\d+|sg\d+|st\d+|nst\d+)$/i.test(normalized)
-        )
-      ) {
-        requiresUserApproval = true;
-        requiresUserApprovalForSystemWrite = true;
-      } else if (
-        this.deps.protectedPathMatcher?.isProtected(target, unresolvedCwd ? sessionCwd : cwd) ||
-        candidates.some((candidate) =>
-          this.deps.protectedPathMatcher?.isProtected(candidate, unresolvedCwd ? sessionCwd : cwd),
-        )
-      ) {
-        behaviors.add("eval-protected-file-write");
-      }
-    }
-
-    if (dynamicWrite) {
-      behaviors.add("eval-dynamic-file-write");
-    }
-    if (dynamicCwdWithSpawn || unresolvedCwdOperation) {
-      behaviors.add("eval-unresolved-working-directory");
-    }
-
-    const nextBehaviors = [...behaviors];
-    const labels = [...analysis.labels];
-    if (
-      sensitiveCwd &&
-      !analysis.behaviors.includes("eval-sensitive-working-directory")
-    ) {
-      labels.push(makeLabel(
-        "Eval code changes to a sensitive working directory",
-        "Eval 代码切换到敏感工作目录",
-      ));
-    }
-    if (behaviors.has("eval-protected-file-write")) {
-      labels.push(makeLabel("Writes a protected file from Eval code", "Eval 代码写入受保护文件"));
-    }
-    if (behaviors.has("eval-host-tool-invocation")) {
-      labels.push(makeLabel(
-        "Invokes a host tool from Eval code",
-        "Eval 代码调用宿主工具",
-      ));
-    }
-    if (dynamicWrite) {
-      labels.push(makeLabel(
-        "Eval writes to a path or working directory that cannot be resolved statically",
-        "Eval 写入路径或工作目录无法静态确定",
-      ));
-    }
-    if (dynamicCwdWithSpawn || unresolvedCwdOperation) {
-      labels.push(makeLabel(
-        "Eval uses a working directory that cannot be resolved statically",
-        "Eval 使用了无法静态确定的工作目录",
-      ));
-    }
-    if (requiresUserApprovalForSystemWrite) {
-      labels.push(makeLabel("Eval writes a system-sensitive file", "Eval 代码写入系统敏感文件"));
-    }
-    return {
-      ...analysis,
-      behaviors: nextBehaviors,
-      labels,
-      requiresUserApproval,
-      memoryEligible,
-    };
+    return reviewCellWrites(analysis, writeTargets, cwd, sessionCwd, this.deps.protectedPathMatcher);
   }
 
   protected buildKey(subject: string, params?: unknown): string {

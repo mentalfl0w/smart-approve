@@ -1,4 +1,5 @@
 import type { ExtensionCtx, AgentToolResult, HostToolInfo, RiskAnalysis } from "../types";
+import type { GrantSubject } from "../approval/allowlist";
 import { getI18n } from "../i18n";
 import type { Lang } from "../i18n";
 import { AutoDecisionPolicy } from "../approval/policy";
@@ -68,20 +69,23 @@ export function makeHarness(
     selectBodies: [],
   };
   const remembered = new Set<string>();
-  const keyOf = (tool: string, key: string, cwd: string): string => `${tool}:${key}:${cwd}`;
+  const keyOf = (tool: string, key: GrantSubject, cwd: string): string => {
+    const value = typeof key === "string" ? key : JSON.stringify(key.paths);
+    return `${tool}:${value}:${cwd}`;
+  };
   const harness: Harness = {
     deps: {
       config,
       allowList: {
-        isAllowed: (tool: string, key: string, cwd: string) =>
+        isAllowed: (tool: string, key: GrantSubject, cwd: string) =>
           opts.isAllowed === true || remembered.has(keyOf(tool, key, cwd)),
-        rememberSession: (tool: string, key: string, cwd: string) => {
+        rememberSession: (tool: string, key: GrantSubject, cwd: string) => {
           remembered.add(keyOf(tool, key, cwd));
-          calls.session.push(`${tool}:${key}:${cwd}`);
+          calls.session.push(keyOf(tool, key, cwd));
         },
-        rememberPermanent: (tool: string, key: string, cwd: string) => {
+        rememberPermanent: (tool: string, key: GrantSubject, cwd: string) => {
           remembered.add(keyOf(tool, key, cwd));
-          calls.permanent.push(`${tool}:${key}:${cwd}`);
+          calls.permanent.push(keyOf(tool, key, cwd));
         },
       },
       contextGatherer: {

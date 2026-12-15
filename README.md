@@ -296,7 +296,9 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 
 ## Allow-list (decision memory)
 
-Permanent grants live in `smart-approve-allow.json` in the active agent directory. Version 2 Bash entries hash exact command text. Older normalized Bash grants remain on disk but require fresh approval because they lost whitespace. Existing file grants remain valid.
+Permanent grants live in `smart-approve-allow.json` in the active agent directory. Version 2 Bash entries hash exact command text. Older normalized Bash grants remain on disk but require fresh approval because they lost whitespace. Ordinary file grants remain valid. For a symlink or a symlinked parent, a grant includes the requested absolute path and its resolved destination. A legacy grant that only identifies the alias must be renewed. Eval session grants also include the resolved paths of literal writes.
+
+For reviewed direct writes and literal Eval writes, Smart Approve checks the destination again before accepting a new model or human approval. If it changed while the request was pending, the operation stops without saving a grant. This check covers path changes visible to the plugin. It cannot make a subsequent host write atomic or detect a file replaced at the same path.
 
 ```json
 {
@@ -330,7 +332,7 @@ Session grants expire on shutdown or session switch (new, fork, resume). Switchi
 | `pi.registerCommand("smart-approve", …)` | Runtime mode switching + status |
 | `ctx.hasUI` | Detect headless/subagent context |
 | `ctx.sessionManager.getBranch()` / `getEntries()` | Gather session context for LLM review |
-| `ctx.ui.setStatus / notify / confirm / select` | Status, notifications, dialogs |
+| `ctx.ui.setStatus / notify / confirm / select / approve` | Status, notifications, dialogs |
 | `return { block: true, reason }` | Block contract for `tool_call` handlers |
 
 ## Project layout
@@ -342,7 +344,7 @@ Tests live beside the production modules and run with `bun test src`. See [CONTR
 |---|---|
 | `src/analysis/shell` | Shell words, Git arguments, cwd and command risk rules |
 | `src/analysis/eval` | Source masking, kernel directives, process calls, MCP and file targets |
-| `src/analysis/paths.ts` | Shared protected path matching and symlink resolution |
+| `src/analysis/paths.ts` and `write-scope.ts` | Protected paths, symlink resolution and write destination checks |
 | `src/tools` | Route host calls, delegate approved operations, track proc services |
 | `src/approval` | Approval flow, policy, user choices and remembered grants |
 | `src/models` | Model selection, request deadlines, host adapters and response validation |

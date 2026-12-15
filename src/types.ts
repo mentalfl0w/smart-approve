@@ -6,6 +6,7 @@
  * every other module can import the contracts it needs without pulling in
  * side-effecting state.
  */
+import type { WriteTarget } from "./analysis/write-scope";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 
 
@@ -227,6 +228,7 @@ export interface RiskAnalysis {
 export interface DangerAnalysis {
   /** Detected behavior ids (deduped). */
   behaviors: string[];
+  writes?: readonly WriteTarget[];
   /** Localized labels for display. */
   labels: { en: string; zh: string }[];
   /** True if a matched behavior is critical enough that only a human may

@@ -22,6 +22,7 @@ export interface I18nLang {
   targets: string;
   requestedChange: string;
   contentWithheld: string;
+  targetChanged: string;
   fileCount: (count: number) => string;
   allowPrompt: string;
   analysisUnavailable: string;
@@ -97,6 +98,7 @@ const I18N: Record<Lang, I18nLang> = {
     tool: "工具",
     targets: "目标",
     requestedChange: "请求的修改",
+    targetChanged: "等待审批时文件目标发生变化，已阻止本次写入。请重新提交。",
     contentWithheld: "仅提供路径，未提供修改正文和会话内容。",
     fileCount: (count) => `${count} 个文件`,
     allowPrompt: "是否允许执行？",
@@ -168,6 +170,7 @@ const I18N: Record<Lang, I18nLang> = {
     tool: "Tool",
     targets: "Targets",
     requestedChange: "Requested change",
+    targetChanged: "The file target changed during review. The write was blocked. Submit it again for review.",
     contentWithheld: "Path-only review. The requested changes and conversation are withheld.",
     fileCount: (count) => `${count} files`,
     allowPrompt: "Allow execution?",

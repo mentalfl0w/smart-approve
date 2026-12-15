@@ -1,6 +1,7 @@
 import type { I18n } from "../i18n";
 import type { ToolCallEvent, ExtensionCtx } from "../types";
-import { resolveFilesystemPathCandidates, type ProtectedPathMatcher } from "../analysis/paths";
+import type { ProtectedPathMatcher } from "../analysis/paths";
+import { inspectWrite, describePath } from "../analysis/write-scope";
 import { sessionIdOf } from "../runtime/session";
 import { ApprovalFlow, type ApprovalDeps } from "../approval/flow";
 
@@ -37,13 +38,6 @@ function collectProtectedTargets(event: ToolCallEvent): string[] {
   }
 
   return [...targets];
-}
-
-function isSystemSensitiveFileTarget(target: string, cwd: string): boolean {
-  return resolveFilesystemPathCandidates(target, cwd).some((candidate) =>
-    /^(?:\/private)?\/etc\/(?:passwd|shadow|sudoers|hosts)(?:$|[./])/i.test(candidate) ||
-    /^\/dev\/(?:sd[a-z]\d*|nvme\d+(?:n\d+)?(?:p\d+)?|disk\d+(?:s\d+)?|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|mmcblk\d+(?:p\d+)?|mapper\/[^/]+|md\d+|sg\d+|st\d+|nst\d+)$/i.test(candidate)
-  );
 }
 
 const MAX_REVIEW_CHANGE_CHARS = 4000;
@@ -106,30 +100,24 @@ export class FileToolGate {
   ): Promise<void | { block: true; reason: string }> {
     const config = this.deps.config;
     const cwd = ctx.cwd || process.cwd();
-    const targets = collectProtectedTargets(event).filter(
-      (target) => !/^(?:proc|xd|agent|out):\/\//i.test(target),
-    );
-    const systemSensitivePaths = targets.filter(
-      (target) => isSystemSensitiveFileTarget(target, cwd),
-    );
-    const protectedPaths = targets.filter((target) => this.pathMatcher.isProtected(target, cwd));
-    const candidates = [...new Set([...systemSensitivePaths, ...protectedPaths])];
-    if (candidates.length === 0) return;
-
+    const writes = collectProtectedTargets(event)
+      .filter(target => !/^(?:proc|xd|agent|out):\/\//i.test(target))
+      .map(target => inspectWrite(target, cwd, this.pathMatcher));
     const id = sessionIdOf(ctx);
-    const needsReview = config.rememberDecisions
-      ? candidates.filter((target) => !this.deps.allowList.isAllowed(event.toolName, target, cwd, id))
-      : candidates;
+    const needsReview = writes.filter(write =>
+      (write.system || write.protected) &&
+      !(config.rememberDecisions && this.deps.allowList.isAllowed(event.toolName, write, cwd, id)),
+    );
     if (needsReview.length === 0) return;
 
     const t = this.deps.t;
-    const targetLabel = needsReview.join("\n");
-    const systemReview = needsReview.filter((target) => systemSensitivePaths.includes(target));
-    const requiresUserApproval = systemReview.length > 0;
+    const targets = needsReview.map(describePath);
+    const targetLabel = targets.join("\n");
+    const requiresUserApproval = needsReview.some(write => write.system);
     const title = requiresUserApproval
       ? t.systemSensitivePathLabel
       : t.confirmPathTitle(
-        needsReview.length === 1 ? needsReview[0] : t.fileCount(needsReview.length),
+        targets.length === 1 ? targets[0] : t.fileCount(targets.length),
       );
     const behaviorLabels = requiresUserApproval
       ? [t.systemSensitivePathBehavior, t.protectedPathBehavior]
@@ -139,7 +127,8 @@ export class FileToolGate {
         toolName: event.toolName,
         label: requiresUserApproval ? t.systemSensitivePathLabel : t.protectedPathLabel,
         subjectLabel: t.filePath,
-        promptSubject: formatProtectedReviewSubject(event, needsReview, config.shareProtectedContent, t),
+        promptSubject: formatProtectedReviewSubject(event, targets, config.shareProtectedContent, t),
+        writes,
         includeContext: config.shareProtectedContent === true,
         promptSubjectLabel: t.filePath,
         displaySubject: targetLabel,
