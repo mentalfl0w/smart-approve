@@ -429,3 +429,29 @@ for (const cancel of [true, false]) {
     assert.equal(signal.aborted, true);
   });
 }
+
+test("chat reviews separate multiline evidence from the bilingual output contract", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    const t = getI18n(lang);
+    let prompt = "";
+    const ctx = contextWithRegistry({
+      complete: async (_, transcript) => {
+        prompt = transcript.messages[0].content;
+        return reply();
+      },
+    });
+    ctx.model = currentChatModel();
+    const input = {
+      subject: `Tool: write\nTargets:\n- .env\n\n${t.contentWithheld}`,
+      subjectLabel: t.filePath, behaviorLabels: [t.protectedPathBehavior], contextSection: "",
+    };
+    const result = await new ModelInvoker(silent, 500).analyze(
+      input.subject, input.subjectLabel, input.behaviorLabels, input.contextSection, t, "@current", undefined, ctx,
+    );
+    assert.deepEqual(result, approved);
+    const [intro, evidence, ...format] = prompt.split("\n");
+    assert.match(intro, /tool operation|工具操作/);
+    assert.deepEqual(JSON.parse(evidence), input);
+    for (const choice of ["allow", "deny", "depends"]) assert.ok(format.join("\n").includes(JSON.stringify(choice)));
+  }
+});

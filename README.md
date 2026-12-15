@@ -115,7 +115,7 @@ For example, OMP 18.10+ can use `openrouter/openai/gpt-6-luna-decisions`. Pi req
 
 If a selected native model is unavailable, returns invalid answers, times out, or is cancelled, analysis returns no verdict; it is not silently sent through a different chat model. In interactive mode the dialog says the model has no usable verdict and the user still decides. In auto mode, a UI session asks the user; without a UI the operation is blocked. `autoFallback` no longer changes this.
 
-Set `analysisTimeoutMs` to `0` to disable the plugin deadline. Provider and host limits still apply.
+OMP defaults to a 25-second model review so a missing verdict can be handled before its default 30-second `tool_call` deadline. Pi defaults to 30 seconds. If you set `analysisTimeoutMs` explicitly, keep it below the handler timeout configured in OMP (`extensionHandlers.toolCallTimeoutMs`). A value of `0` disables the plugin deadline. Provider and host limits still apply.
 
 ## Features
 
@@ -295,7 +295,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Include requested edits and allow history excerpts in direct protected-file reviews |
 | `contextMaxChars` | `3000` | Total conversation excerpt budget across the original task and recent assistant messages. Zero skips history for all reviews |
-| `analysisTimeoutMs` | `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
+| `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 
 ## Allow-list (decision memory)

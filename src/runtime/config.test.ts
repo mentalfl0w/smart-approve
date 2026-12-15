@@ -88,3 +88,16 @@ test("a busy profile keeps the current reviewer and preserves another host's set
     ...initial, mode: "auto", llmAnalysis: "auto-only",
   });
 });
+
+test("OMP leaves room for a missing verdict within the host deadline unless configured explicitly", t => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const omp = { zod: undefined, pi: { getAgentDir: () => dir } };
+  const load = () => new ConfigStore(undefined, undefined, omp);
+  assert.equal(load().config.analysisTimeoutMs, 25_000);
+  assert.equal(new ConfigStore(undefined, dir, { zod: undefined }).config.analysisTimeoutMs, 30_000);
+  for (const analysisTimeoutMs of [0, 2_500, 50_000]) {
+    writeFileSync(join(dir, "smart-approve.json"), JSON.stringify({ analysisTimeoutMs }));
+    assert.equal(load().config.analysisTimeoutMs, analysisTimeoutMs);
+  }
+});

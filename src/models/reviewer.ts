@@ -4,7 +4,7 @@ import type { LoggerLike } from "../runtime/logger";
 import { currentModel } from "./current-model";
 import { withDeadline } from "./deadline";
 import { completeChat, type OmpChatLoader } from "./chat";
-import { NativeDecisionProtocol } from "./native-decision-protocol";
+import { NativeDecisionProtocol, type NativeDecisionInput } from "./native-decision-protocol";
 import { OmpNativeJudgeDecisionAdapter, type OmpNativeJudgmentSupportLoader } from "./omp-native-judge-adapter";
 import { PiClassifierDecisionAdapter } from "./pi-classifier-adapter";
 
@@ -62,7 +62,7 @@ export class ModelInvoker {
         const omp = await this.omp.tryAnalyze(registry, spec, input, t, requestSignal, live);
         if (omp.matched) return omp.analysis;
         if (requestSignal.aborted) return null;
-        const prompt = chatPrompt(subject, subjectLabel, behaviorLabels, contextSection, t);
+        const prompt = chatPrompt(input, t);
         return completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader);
       });
     } catch {
@@ -72,28 +72,16 @@ export class ModelInvoker {
   }
 }
 
-function chatPrompt(
-  subject: string, subjectLabel: string, behaviorLabels: string[], contextSection: string, t: I18n,
-): string {
-  const behaviorText = behaviorLabels.length > 0
-    ? behaviorLabels.join("; ")
-    : "none detected";
+/** Keep all user-controlled evidence inside one JSON value, separate from the verdict format. */
+function chatPrompt(input: NativeDecisionInput, t: I18n): string {
   return [
     t.promptIntro,
-    "",
-    contextSection,
-    `=== ${t.promptRule} ===`,
-    behaviorText,
-    "",
-    `=== ${subjectLabel} ===`,
-    subject,
-    "",
+    JSON.stringify(input),
     t.promptOutput,
     '- risk: "low" | "medium" | "high"',
+    `- recommend: ${t.promptRecommendDesc}`,
     `- summary: ${t.promptSummaryDesc}`,
     `- detail: ${t.promptDetailDesc}`,
-    `- recommend: ${t.promptRecommendDesc}`,
-    "",
     t.promptOnlyJson,
   ].join("\n");
 }

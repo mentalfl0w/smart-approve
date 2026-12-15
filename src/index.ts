@@ -62,7 +62,7 @@ class SmartApprove {
   constructor(private readonly pi: ExtensionAPI) {
     const dir = getConfigDir(pi);
     this.logger = new Logger(path.join(dir, "logs"));
-    this.configStore = new ConfigStore(this.logger, dir);
+    this.configStore = new ConfigStore(this.logger, dir, pi);
     this.allowList = new AllowList(this.configStore.allowListPath);
     const pathMatcher = new ProtectedPathMatcher(this.configStore.config.protectedPaths);
     this.coverage = { bash: false, eval: false, procInput: "false", protectedPaths: false };

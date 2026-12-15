@@ -148,8 +148,10 @@ function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartAppro
   return config;
 }
 
+type HostProfile = Pick<ExtensionAPI, "pi" | "zod">;
+
 /** Select the active host profile even when both hosts are installed. */
-export function getConfigDir(api?: Pick<ExtensionAPI, "pi" | "zod">): string {
+export function getConfigDir(api?: HostProfile): string {
   const home = process.env.HOME || os.homedir();
   const active = api?.pi?.getAgentDir?.();
   if (active) return active;
@@ -174,11 +176,16 @@ export class ConfigStore {
    *  values written by persist() do not count. */
   private readonly configuredKeys = new Set<string>();
 
-  constructor(private readonly logger?: LoggerLike, configDir?: string) {
-    const dir = configDir ?? getConfigDir();
+  constructor(private readonly logger?: LoggerLike, configDir?: string, host?: HostProfile) {
+    const dir = configDir ?? getConfigDir(host);
     this.configPath = path.join(dir, "smart-approve.json");
     this.allowListPath = path.join(dir, "smart-approve-allow.json");
     this.config = this.load();
+    // OMP bounds tool_call handlers at 30s by default. Leave time for the
+    // missing-verdict path to open a dialog or return a headless block.
+    if ((host?.pi || host?.zod) && !this.wasConfigured("analysisTimeoutMs")) {
+      this.config.analysisTimeoutMs = 25_000;
+    }
   }
 
   /** True when the user explicitly wrote this key in smart-approve.json. */
