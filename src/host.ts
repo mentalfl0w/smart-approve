@@ -17,6 +17,12 @@ import { OmpNativeJudgeDecisionAdapter } from "./omp-native-judge-adapter";
 import { PiClassifierDecisionAdapter } from "./pi-classifier-adapter";
 import type { OmpNativeJudgmentSupportLoader } from "./omp-native-judge-adapter";
 
+/**
+ * Plugin-local selector for the live host session model. It is not an OMP
+ * role alias; the invoker resolves it before handing a spec to either host.
+ */
+export const CURRENT_MODEL_SELECTOR = "@current";
+
 /** Extract JSON object from model output (handles ```json fences and bare JSON). */
 function extractJson(text: string): RiskAnalysis | null {
   if (!text) return null;
@@ -151,12 +157,33 @@ export class ModelInvoker {
     );
   }
 
-  /** Run the configured model on a prompt, parse JSON, return the analysis. */
+  /**
+   * Resolve a configured selector to the spec handed to the host.
+   *
+   * `@current` maps to the live session model exposed by OMP as `ctx.model`.
+   * When the host exposes no session model, return null so analysis fails
+   * closed instead of silently choosing another model.
+   */
+  private resolveModelSelector(model: string, ctx?: ExtensionCtx): string | null {
+    if (model !== CURRENT_MODEL_SELECTOR) return model;
+    if (!ctx?.model) {
+      this.logger.log("analysis model @current requested but the host exposed no session model");
+      return null;
+    }
+    const resolved = `${ctx.model.provider}/${ctx.model.id}`;
+    this.logger.log(`analysis model @current resolved to ${resolved}`);
+    return resolved;
+  }
+
+  /** Run the configured model on a prompt, parse JSON, return the analysis.
+   *  @param currentOnly Restrict the attempt chain to the supplied spec. Used
+   *  for @current, whose resolved live model must not fall back to aliases. */
   async invoke(
     prompt: string,
     model: string,
     signal?: AbortSignal,
     ompHost = false,
+    currentOnly = false,
   ): Promise<RiskAnalysis | null> {
     const bin = this.host.resolve();
     if (!bin) return null;
@@ -178,7 +205,15 @@ export class ModelInvoker {
       // @tiny -> @smol -> @default, deduped. A spec that cannot spawn (e.g.
       // a role alias absent from the host's modelRoles) fails fast and is
       // skipped; a rejected spawn must not abort the whole analysis.
-      const chain = [...new Set([model, "@tiny", "@smol", "@default"])];
+      // Current-only mode pins the resolved @current spec and skips aliases.
+      const chain = currentOnly
+        ? [model]
+        : [...new Set([model, "@tiny", "@smol", "@default"])];
+      this.logger.log(
+        currentOnly
+          ? `runOneShotModel: current-only chain model=${model}`
+          : `runOneShotModel: fallback chain models=${chain.join(",")}`,
+      );
 
       let text: string | null = null;
       for (const m of chain) {
@@ -238,15 +273,18 @@ export class ModelInvoker {
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
   ): Promise<RiskAnalysis | null> {
+    const modelSpec = this.resolveModelSelector(model, ctx);
+    if (!modelSpec) return null;
+
     if (ctx?.modelRegistry) {
       const input = { subject, subjectLabel, behaviorLabels, contextSection };
       const piAttempt = await this.piClassifierAdapter.tryAnalyze(
-        ctx.modelRegistry, model, input, t, signal,
+        ctx.modelRegistry, modelSpec, input, t, signal,
       );
       if (piAttempt.matched) return piAttempt.analysis;
 
       const ompAttempt = await this.ompNativeJudgeAdapter.tryAnalyze(
-        ctx.modelRegistry, model, input, t, signal,
+        ctx.modelRegistry, modelSpec, input, t, signal,
       );
       if (ompAttempt.matched) return ompAttempt.analysis;
     }
@@ -276,7 +314,8 @@ export class ModelInvoker {
     ].join("\n");
 
     const isOmpHost = typeof ctx?.modelRegistry?.find === "function";
-    return this.invoke(prompt, model, signal, isOmpHost);
+    const currentOnly = model === CURRENT_MODEL_SELECTOR;
+    return this.invoke(prompt, modelSpec, signal, isOmpHost, currentOnly);
   }
 }
 

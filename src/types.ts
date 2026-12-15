@@ -151,6 +151,8 @@ export interface ExtensionCtx {
   signal?: AbortSignal;
   lang?: string;
   modelRegistry?: HostModelRegistry;
+  /** Live session model exposed by OMP; `@current` resolves through it. */
+  model?: Model<Api>;
   sessionManager?: {
     getBranch?: () => unknown[];
     getEntries?: () => unknown[];

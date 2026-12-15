@@ -104,11 +104,13 @@ SmartApprove (orchestrator)
 Chat models keep using one persistent `omp --mode rpc` child per session:
 
 - **One process, many prompts** — extension loading and process startup are paid once per host session.
-- **Per-attempt timeout and fallback** — each chat attempt is bounded by `analysisTimeoutMs`; the configured model is tried before `@tiny` → `@smol` → `@default`.
+- **Per-attempt timeout and fallback** — each chat attempt is bounded by `analysisTimeoutMs`. The ordinary chain is the configured model, then `@tiny` → `@smol` → `@default`, deduplicated in that order. `@current` uses only the resolved current model's exact spec, with no alias fallback.
 - **Interruption and lifecycle** — the tool's `AbortSignal` cancels the active RPC prompt; the child is closed on `session_shutdown` and reaped after `rpcIdleTimeoutMs`.
 - **Quota waits (OMP only)** — the RPC child receives a private `--config` overlay with `retry.waitForUsageReset: false`, so it does not wait for the quota reset window. The user's global config remains unchanged; Pi receives no OMP-specific option.
 
 Registered native decision models bypass chat RPC. Pi uses `ctx.modelRegistry.classify()` for registered classifier models. OMP uses its model registry, credentials, resolved headers, and `@oh-my-pi/pi-ai` `createNativeJudge()` when those APIs are available (OMP 18.10+). Use an exact `provider/model-id` selector so the adapter can identify the model unambiguously.
+
+`@current` is a plugin-local selector, not an OMP role alias, with strict current-only behavior. It resolves to the live session model's exact `provider/model-id` (`ctx.model`; OMP today) before either host path runs. It uses native judgment only when the host registry recognizes that model; otherwise it uses the chat path with the same exact spec. The chat path keeps the fresh-child retry for that spec, and `@current` does not fall back to `@tiny`, `@smol`, or `@default`. If `ctx.model` is missing, or the current attempt produces no usable verdict, analysis returns no verdict.
 
 Both native APIs receive the session context, detected behavior labels, and the exact command or code as untrusted evidence. They return typed choices for risk (`low`/`medium`/`high`) and recommendation (`allow`/`deny`); auto mode passes valid results through `AutoDecisionPolicy`. Native results do not include chat summaries or details.
 
@@ -313,7 +315,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `contextMaxChars` | `3000` | Max chars of session context to feed the model |
 | `analysisTimeoutMs` | `30000` | Chat: timeout per RPC attempt. Native decision: deadline for the whole analysis, including model-header resolution. `0` disables the plugin timeout; provider limits still apply |
 | `rpcIdleTimeoutMs` | `600000` | Idle lifetime of the persistent RPC child in ms; `0` = keep alive until session end |
-| `model` | `@tiny` | Chat role alias/provider/id, or a fully qualified registered Pi classifier / OMP native-judgment model |
+| `model` | `@tiny` | Chat role alias/provider/id, or a fully qualified registered Pi classifier / OMP native-judgment model. `@current` is strict current-only: it uses the live session model (`ctx.model`; OMP today) at its exact provider/model-id, with no alias fallback, and returns no verdict when the host exposes no live model or the current attempt fails |
 
 ## Allow-list (decision memory)
 
