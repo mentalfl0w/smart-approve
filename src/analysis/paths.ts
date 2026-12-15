@@ -44,7 +44,7 @@ interface CompiledPattern {
 /** Convert a glob pattern to a RegExp. Supports **, *, negation prefix. */
 function globToRegExp(pattern: string): CompiledPattern {
   let negate = false;
-  let p = pattern;
+  let p = pattern.replace(/\\/g, "/");
   if (p.startsWith("!")) { negate = true; p = p.slice(1); }
 
   let re = "";

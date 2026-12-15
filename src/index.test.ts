@@ -1183,3 +1183,26 @@ test("startup hints respect the selected model, available host capabilities and 
     }
   });
 });
+
+test("an invalid profile warns at startup and status without exposing its values", async () => {
+  await withTemporaryHome(async home => {
+    const file = path.join(home, ".omp/agent/smart-approve.json");
+    fs.writeFileSync(file, '{"protectedPaths":[null],"llmAnalysis":"private fixture"}');
+    const host = makeHost([builtin("write", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, true);
+    await host.initialize(ctx);
+    await host.commands.get("smart-approve")!.handler("status", ctx);
+    assert.equal(host.notices.length, 2);
+    for (const text of host.notices) {
+      assert.ok(text.includes(file));
+      assert.ok(text.includes("protectedPaths"));
+      assert.ok(text.includes("llmAnalysis"));
+      assert.doesNotMatch(text, /private fixture/);
+    }
+    ctx.hasUI = false;
+    assert.ok(isBlocked(await host.handlers.get("tool_call")!.at(-1)!(
+      { toolName: "write", input: { path: ".env" } }, ctx,
+    )));
+  });
+});

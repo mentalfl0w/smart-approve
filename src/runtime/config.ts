@@ -77,40 +77,81 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   model: "@tiny",
 };
 
-/** Deep-merge user config over defaults (arrays replaced, not concatenated). */
-function mergeConfig(user: unknown): SmartApproveConfig {
-  if (!user || typeof user !== "object") return { ...DEFAULT_CONFIG };
-  const u = user as Record<string, unknown>;
-  const coverage = (
-    u.coverage && typeof u.coverage === "object"
-      ? u.coverage as Record<string, unknown>
-      : {}
-  );
-  return {
-    enabled: typeof u.enabled === "boolean" ? u.enabled : DEFAULT_CONFIG.enabled,
-    mode: u.mode === "auto" ? "auto" : DEFAULT_CONFIG.mode,
-    autoBlockRisk: u.autoBlockRisk === "medium" ? "medium" : DEFAULT_CONFIG.autoBlockRisk,
-    autoAskOnDeny: typeof u.autoAskOnDeny === "boolean"
-      ? u.autoAskOnDeny
-      : DEFAULT_CONFIG.autoAskOnDeny,
-    autoFallback: u.autoFallback === "block" ? "block" : DEFAULT_CONFIG.autoFallback,
-    autoInHeadless: typeof u.autoInHeadless === "boolean"
-      ? u.autoInHeadless
-      : DEFAULT_CONFIG.autoInHeadless,
-    coverage: {
-      eval: typeof coverage.eval === "boolean" ? coverage.eval : DEFAULT_CONFIG.coverage.eval,
-    },
-    protectedPaths: Array.isArray(u.protectedPaths) ? u.protectedPaths as string[] : DEFAULT_CONFIG.protectedPaths,
-    llmAnalysis: u.llmAnalysis === "auto-only" || typeof u.llmAnalysis === "boolean"
-      ? u.llmAnalysis : DEFAULT_CONFIG.llmAnalysis,
-    shareProtectedContent: u.shareProtectedContent === true,
-    rememberDecisions: typeof u.rememberDecisions === "boolean" ? u.rememberDecisions : DEFAULT_CONFIG.rememberDecisions,
-    contextMaxChars: typeof u.contextMaxChars === "number" ? u.contextMaxChars : DEFAULT_CONFIG.contextMaxChars,
-    analysisTimeoutMs: typeof u.analysisTimeoutMs === "number" && u.analysisTimeoutMs >= 0
-      ? u.analysisTimeoutMs
-      : DEFAULT_CONFIG.analysisTimeoutMs,
-    model: typeof u.model === "string" && u.model.trim() ? u.model.trim() : DEFAULT_CONFIG.model,
-  };
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readConfig(file: string): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!isObject(parsed)) throw new Error("Expected a configuration object");
+  return parsed;
+}
+
+export function validSelector(value: string): boolean {
+  return /^(?:@[\w.-]+|[^\s/]+\/[^\s/]+(?:\/[^\s/]+)*)$/.test(value) && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+/** Report field names only. Unknown fields belong to the user and survive saves. */
+function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartApproveConfig {
+  const config = { ...DEFAULT_CONFIG, coverage: { ...DEFAULT_CONFIG.coverage } };
+  for (const key of ["enabled", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
+    if (!(key in raw)) continue;
+    if (typeof raw[key] === "boolean") config[key] = raw[key];
+    else issues.push(key);
+  }
+  for (const key of ["analysisTimeoutMs", "contextMaxChars"] as const) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 &&
+        (key !== "analysisTimeoutMs" || value <= 2_147_483_647)) config[key] = value;
+    else issues.push(key);
+  }
+  if ("mode" in raw) {
+    if (raw.mode === "auto" || raw.mode === "interactive") config.mode = raw.mode;
+    else issues.push("mode");
+  }
+  if ("autoBlockRisk" in raw) {
+    if (raw.autoBlockRisk === "medium" || raw.autoBlockRisk === "high") config.autoBlockRisk = raw.autoBlockRisk;
+    else issues.push("autoBlockRisk");
+  }
+  if (raw.autoFallback === "block") config.autoFallback = "block";
+  if ("coverage" in raw) {
+    if (!isObject(raw.coverage)) issues.push("coverage");
+    else if (typeof raw.coverage.eval === "boolean") config.coverage.eval = raw.coverage.eval;
+    else if ("eval" in raw.coverage) issues.push("coverage.eval");
+  }
+  if ("protectedPaths" in raw) {
+    const paths = raw.protectedPaths;
+    const valid = Array.isArray(paths)
+      ? paths.filter((path): path is string => typeof path === "string" && !!path.replace(/^!/, "").trim())
+      : [];
+    if (Array.isArray(paths) && paths.length === valid.length) config.protectedPaths = valid;
+    else {
+      issues.push("protectedPaths");
+      // A partly broken list must not weaken the built-in protections.
+      config.protectedPaths = [...DEFAULT_PROTECTED_PATHS, ...valid.filter(path => !path.startsWith("!"))];
+    }
+  }
+  if ("llmAnalysis" in raw) {
+    if (typeof raw.llmAnalysis === "boolean" || raw.llmAnalysis === "auto-only") config.llmAnalysis = raw.llmAnalysis;
+    else issues.push("llmAnalysis");
+  }
+  if ("model" in raw) {
+    if (typeof raw.model === "string" && validSelector(raw.model.trim())) config.model = raw.model.trim();
+    else issues.push("model");
+  }
+  if (issues.length) {
+    config.llmAnalysis = false;
+    config.rememberDecisions = false;
+  }
+  return config;
 }
 
 /** Select the active host profile even when both hosts are installed. */
@@ -127,6 +168,7 @@ export function getConfigDir(api?: Pick<ExtensionAPI, "pi" | "zod">): string {
 /** Read defaults once and write only the keys explicitly requested by a command. */
 export class ConfigStore {
   readonly config: SmartApproveConfig;
+  readonly issues: string[] = [];
   readonly configPath: string;
   readonly allowListPath: string;
   /** Top-level keys present in the user's config file.  Runtime defaults and
@@ -146,44 +188,31 @@ export class ConfigStore {
   }
 
   private load(): SmartApproveConfig {
+    let raw: Record<string, unknown>;
     try {
-      if (fs.existsSync(this.configPath)) {
-        const raw = fs.readFileSync(this.configPath, "utf-8");
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          for (const key of Object.keys(parsed as Record<string, unknown>)) {
-            this.configuredKeys.add(key);
-          }
-        }
-        const merged = mergeConfig(parsed);
-        this.logger?.log(`config loaded: ${this.configPath}`);
-        return merged;
-      }
-    } catch (e) {
-      this.logger?.log(`config load failed, using defaults: ${e instanceof Error ? e.message : String(e)}`);
+      raw = readConfig(this.configPath);
+    } catch {
+      this.issues.push("smart-approve.json");
+      raw = {};
     }
-    return { ...DEFAULT_CONFIG };
+    for (const key of Object.keys(raw)) this.configuredKeys.add(key);
+    const config = mergeConfig(raw, this.issues);
+    if (this.issues.length) this.logger?.log(`invalid configuration: ${this.issues.join(", ")}`);
+    return config;
   }
 
   /** No pending writes: a failed save must never leak into a later, unrelated command. */
   persist(change: { mode: ApprovalMode } | { enabled: boolean }): boolean {
     try {
-      let raw: Record<string, unknown> = {};
-      if (fs.existsSync(this.configPath)) {
-        const parsed: unknown = JSON.parse(fs.readFileSync(this.configPath, "utf-8"));
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("Expected a configuration object");
-        }
-        raw = parsed as Record<string, unknown>;
-      }
+      const raw = readConfig(this.configPath);
       Object.assign(raw, change);
       const dir = path.dirname(this.configPath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(this.configPath, JSON.stringify(raw, null, 2), "utf-8");
       this.logger?.log(`config persisted: ${this.configPath}`);
       return true;
-    } catch (e) {
-      this.logger?.log(`config persist failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger?.log(`config persist failed: ${this.configPath}`);
       return false;
     }
   }

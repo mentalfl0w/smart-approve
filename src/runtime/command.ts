@@ -17,6 +17,11 @@ export class ApprovalCommand {
     private readonly t: I18n,
   ) {}
 
+  private configWarning(): string | undefined {
+    const { issues, configPath } = this.configStore;
+    if (issues.length) return this.t.invalidConfig(issues.join(", "), configPath);
+  }
+
   // Inspect capabilities only. Checking status must not call a provider or resolve a model.
   private modelHint(ctx: ExtensionCtx): string | undefined {
     const config = this.configStore.config;
@@ -28,6 +33,8 @@ export class ApprovalCommand {
 
   start(ctx: ExtensionCtx): void {
     this.updateStatus(ctx);
+    const warning = this.configWarning();
+    if (warning) ctx.ui.notify?.(warning, "warning");
     if (this.configStore.wasConfigured("autoFallback")) {
       ctx.ui.notify?.(this.t.autoFallbackDeprecated, "warning");
     }
@@ -71,7 +78,7 @@ export class ApprovalCommand {
       if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
     } else if (arg === "status") {
       const status = this.modeManager.status(sessionId);
-      const hint = this.modelHint(ctx);
+      const hint = this.configWarning() ?? this.modelHint(ctx);
       ctx.ui.notify?.(hint ? `${status}\n${hint}` : status, "info");
     } else {
       ctx.ui.notify?.(this.t.cmdHelp, "info");

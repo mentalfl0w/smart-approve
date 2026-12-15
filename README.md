@@ -151,7 +151,7 @@ Force-push to a protected branch is reviewed by the model, distinct from these c
 `write`, `edit`, `apply_patch`, and `ast_edit` tool calls are checked against configured glob patterns:
 
 - `.env`, `.env.*` (`.env.example` explicitly allowed)
-- `**/.ssh/**`, `**/.kube/config`, `**/.aws/credentials`
+- `**/.ssh/**`, `**/.ssh/*`, `**/.kube/config`, `**/.aws/credentials`, `**/.aws/config`
 - `**/.git-credentials`, `**/.netrc`, `**/.npmrc`, `**/.pypirc`
 - `**/id_rsa`, `**/id_ed25519`, `**/*.pem`, `**/*.key`, `**/*.p12`, `**/*.kdbx`
 - `**/auth.json`, `**/.config/gh/hosts.yml`, `**/.config/gcloud/**`
@@ -260,30 +260,20 @@ OMP wraps Bash/Eval by name and delegates to their native implementations; Pi ke
 
 ## Configuration
 
-Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve.json` on pi-agent). OMP profiles use the injected agent directory. Pi respects `PI_CODING_AGENT_DIR`, including `--agent-dir`. When both are installed, check the active profile before upgrading. No grants or configuration are copied across hosts. All fields are optional — defaults apply when missing:
+Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve.json` on pi-agent). OMP profiles use the injected agent directory. Pi respects `PI_CODING_AGENT_DIR`, including `--agent-dir`. When both are installed, check the active profile before upgrading. No grants or configuration are copied across hosts. All fields are optional. For example, this profile uses the current model only for automatic decisions and sends no conversation history.
 
 ```json
 {
-  "enabled": true,
-  "mode": "interactive",
-  "autoBlockRisk": "high",
-  "autoAskOnDeny": false,
-  "autoInHeadless": false,
-  "coverage": { "eval": true },
-  "protectedPaths": [
-    ".env", ".env.*", "!.env.example",
-    "**/.ssh/**", "**/.kube/config", "**/.aws/credentials",
-    "**/*.pem", "**/*.key", "**/*.p12", "**/*.kdbx",
-    "**/id_rsa", "**/id_ed25519", "**/auth.json"
-  ],
-  "llmAnalysis": true,
-  "shareProtectedContent": false,
-  "rememberDecisions": true,
-  "contextMaxChars": 3000,
-  "analysisTimeoutMs": 30000,
-  "model": "@tiny"
+  "mode": "auto",
+  "model": "@current",
+  "llmAnalysis": "auto-only",
+  "contextMaxChars": 0
 }
 ```
+
+Omit `protectedPaths` to keep the [built-in protections](#4-protected-paths-and-eval-file-writes). A valid array replaces the entire list. An empty list turns off configurable matches, while system-sensitive writes still require confirmation.
+
+If the profile cannot be read or a setting fails validation, the extension disables model review and decision memory until you fix the file and reload. Check `/smart-approve status` for the file and invalid field names. A malformed path list retains the built-in patterns plus valid positive additions. Unknown keys are preserved.
 
 The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is accepted and preserved for compatibility, but it no longer affects decisions. Without a usable model verdict, a UI session asks the user and a headless session blocks. Check the model selector and protected-file review settings when upgrading from 2.x.
 
@@ -295,7 +285,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
 | `autoInHeadless` | `false` | Auto mode in headless/subagent sessions: a valid model verdict may decide ordinary operations. With no valid verdict, or for a critical operation, the operation is blocked |
 | `coverage.eval` | `true` | Enable Eval analysis when the host exposes an Eval tool |
-| `protectedPaths` | 20+ built-in patterns | Glob patterns checked for write/edit/apply_patch/ast_edit and literal Eval helper writes. A match enters the normal review flow; system-sensitive files/devices always require your confirmation even when empty |
+| `protectedPaths` | Built-in list | Glob patterns checked for write/edit/apply_patch/ast_edit and literal Eval helper writes. A match enters the normal review flow; system-sensitive files/devices always require your confirmation even when empty |
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Include requested edits and allow history excerpts in direct protected-file reviews |

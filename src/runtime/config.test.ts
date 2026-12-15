@@ -1,0 +1,71 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ProtectedPathMatcher } from "../analysis/paths";
+import { ConfigStore } from "./config";
+
+function profile(t: { after: (fn: () => void) => void }) {
+  const dir = mkdtempSync(join(tmpdir(), "sa-config-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return (raw?: string) => {
+    if (raw !== undefined) writeFileSync(join(dir, "smart-approve.json"), raw);
+    return new ConfigStore(undefined, dir);
+  };
+}
+
+test("missing config uses defaults while unreadable JSON cannot start a model or reuse grants", t => {
+  const load = profile(t);
+  assert.equal(load().config.llmAnalysis, true);
+  for (const raw of ["{", "null", "[]", "false"]) {
+    const store = load(raw);
+    assert.deepEqual(store.issues, ["smart-approve.json"]);
+    assert.equal(store.config.llmAnalysis, false);
+    assert.equal(store.config.rememberDecisions, false);
+    assert.equal(store.config.enabled, true);
+    assert.equal(store.persist({ mode: "auto" }), false);
+    assert.equal(readFileSync(store.configPath, "utf8"), raw);
+  }
+});
+
+test("invalid path lists keep built-ins and usable additions, valid lists still replace defaults", t => {
+  const load = profile(t);
+  const store = load(JSON.stringify({ protectedPaths: ["!.env", "custom.file", null, "!"] }));
+  const matcher = new ProtectedPathMatcher(store.config.protectedPaths);
+  assert.deepEqual(store.issues, ["protectedPaths"]);
+  for (const name of [".env", "custom.file", ".npmrc"]) assert.ok(matcher.isProtected(name), name);
+  const empty = load('{"protectedPaths":[]}');
+  assert.deepEqual(empty.config.protectedPaths, []);
+  assert.deepEqual(empty.issues, []);
+  const windows = load(JSON.stringify({ protectedPaths: ["**\\secrets\\*.txt"] }));
+  assert.equal(new ProtectedPathMatcher(windows.config.protectedPaths).isProtected("secrets/key.txt"), true);
+});
+
+test("bad model, context and coverage fields report names and keep review local", t => {
+  const load = profile(t);
+  for (const [key, value] of Object.entries({
+    contextMaxChars: -1, analysisTimeoutMs: 2 ** 31, shareProtectedContent: "yes",
+    model: "bad value", llmAnalysis: "false", mode: "automatic", autoBlockRisk: 0, coverage: [],
+  })) {
+    const store = load(JSON.stringify({ [key]: value }));
+    assert.deepEqual(store.issues, [key]);
+    assert.equal(store.config.llmAnalysis, false);
+    assert.equal(store.config.rememberDecisions, false);
+    assert.equal(store.config.shareProtectedContent, false);
+  }
+});
+
+test("a valid profile keeps custom settings and accepts nested model IDs", t => {
+  const store = profile(t)(JSON.stringify({
+    llmAnalysis: "auto-only", contextMaxChars: 0, analysisTimeoutMs: 0,
+    model: "provider/Org/Model-1:beta", extra: "untouched",
+  }));
+  assert.deepEqual(store.issues, []);
+  assert.equal(store.config.llmAnalysis, "auto-only");
+  assert.equal(store.config.model, "provider/Org/Model-1:beta");
+  assert.equal(store.config.analysisTimeoutMs, 0);
+  assert.equal(store.config.contextMaxChars, 0);
+  assert.ok(store.persist({ mode: "interactive" }));
+  assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).extra, "untouched");
+});
