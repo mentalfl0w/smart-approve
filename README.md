@@ -58,18 +58,22 @@ Configured protected-path writes go through the same flow: model analysis first,
 
 Headless/subagent sessions have no human to ask. Interactive mode blocks reviewable operations. Auto mode uses valid model verdicts for ordinary flagged operations only when `autoInHeadless` is enabled; with no valid verdict — or when `autoInHeadless` is disabled — the operation is blocked. Critical operations always block in a headless session, because no one can confirm them.
 
-Switch at runtime from the TUI (or RPC client) — no restart needed, and the choice persists:
+Use the TUI or RPC client to change review settings without restarting. Mode changes persist. Pauses apply to the current session by default.
 
 ```
 /smart-approve              # toggle interactive <-> auto
 /smart-approve auto         # switch to auto
 /smart-approve interactive  # switch to interactive
-/smart-approve off          # bypass every review gate (mode preserved)
-/smart-approve on           # re-enable review gates
-/smart-approve status       # show enabled state, mode, thresholds, coverage
+/smart-approve off           # pause review in this session
+/smart-approve on            # resume review in this session
+/smart-approve off --persist # also disable review by default (interactive confirmation required)
+/smart-approve on --persist  # also enable review by default
+/smart-approve status        # show current state, startup default, mode, thresholds and coverage
 ```
 
-`/smart-approve off` flips the `enabled` master switch at runtime: all gates, dialogs, protected-path checks, and proc-input checks pass through, while the configured mode stays untouched. `/smart-approve on` restores them. Both settings are written to `smart-approve.json` on a best-effort basis; write failures are logged rather than retried. The command remains registered when the file starts with `enabled: false`, so `/smart-approve on` can restore it later.
+**While review is off, all Smart Approve gates are bypassed, including critical operations.** The plugin keeps tracking running services so it can review their input again when you resume. Changing between `auto` and `interactive` preserves the pause.
+
+Plain `on` and `off` leave `smart-approve.json` untouched. On hosts without a public session ID, a pause lasts for the current extension session. Use `--persist` to apply the change to this session and set the default for future sessions. Other active sessions retain their state. A headless request to disable review persistently is refused. If a save fails, the UI warns you and the change stays local. The command remains available even when the saved default is `enabled: false`.
 
 `/smart-approve status` reports `proc-input=tracked` for shell/Python/JavaScript, `shell-only` when Eval coverage is disabled, and `false` when the host exposes no tracked `write proc://` path.
 
@@ -307,7 +311,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 
 | Field | Default | Description |
 |---|---|---|
-| `enabled` | `true` | Master switch. `false` bypasses all gates. Switchable at runtime via `/smart-approve off` / `on` (persisted) |
+| `enabled` | `true` | Master switch. `false` bypasses all gates. Use `/smart-approve off` or `on` for this session. Add `--persist` to change the default |
 | `mode` | `"interactive"` | `"interactive"` (model recommendation + dialog) or `"auto"` (valid model verdict decides ordinary operations; critical operations always ask). Switchable at runtime via `/smart-approve` |
 | `autoBlockRisk` | `"high"` | Auto mode: a valid model verdict with risk at or above this level blocks (`"high"` or `"medium"`) |
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
@@ -384,7 +388,7 @@ smart-approve/
 │   ├── omp-native-judge-adapter.ts ← OMP registry/auth + native Judgment API
 │   ├── pi-classifier-adapter.ts    ← Pi classifier registry adapter
 │   ├── paths.ts          ← ProtectedPathMatcher (symlink-aware)
-│   ├── config.ts         ← ConfigStore (load / update / persist)
+│   ├── config.ts         ← ConfigStore (load and selectively persist settings)
 │   ├── allowlist.ts      ← AllowList (session + permanent)
 │   ├── context.ts        ← SessionContextGatherer
 │   ├── dialog.ts         ← confirmWithRemember + formatAnalysis
@@ -400,7 +404,7 @@ smart-approve/
 ### Runtime artifacts
 
 ```
-~/.omp/agent/smart-approve.json          — config (user-editable; mode toggles persist here)
+~/.omp/agent/smart-approve.json          — config (mode changes and explicit --persist requests)
 ~/.omp/agent/smart-approve-allow.json    — permanent allow-list (auto-maintained)
 ~/.omp/logs/smart-approve.log            — diagnostic log
 ```

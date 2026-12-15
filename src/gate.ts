@@ -33,6 +33,7 @@ export type {
 
 /** Shared collaborators injected into every gate instance. */
 export interface GateDeps extends ApprovalDeps {
+  isEnabled?: (ctx: ExtensionCtx) => boolean;
   protectedPathMatcher?: { isProtected(filePath: string, baseCwd?: string): boolean };
   /** Live host tool inventory.  Eval uses it to recognize nested MCP calls
    *  and MCP namespace globals; read lazily because MCP tools connect after
@@ -126,7 +127,7 @@ export abstract class ToolGate {
     signal: AbortSignal | undefined,
     ctx: ExtensionCtx,
   ): Promise<GateAuthorization> {
-    if (!this.deps.config.enabled) return { allowed: true };
+    if (!(this.deps.isEnabled?.(ctx) ?? this.deps.config.enabled)) return { allowed: true };
 
     const { logger, lang } = this.deps;
     const subject = this.extractSubject(params);

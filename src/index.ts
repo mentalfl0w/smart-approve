@@ -226,6 +226,7 @@ class SmartApprove {
   /** Register host-specific gates, hooks and the slash command. */
   register(): void {
     const shared = {
+      isEnabled: (ctx: ExtensionCtx) => this.modeManager.enabled(sessionIdOf(ctx)),
       config: this.configStore.config,
       allowList: this.allowList,
       contextGatherer: this.contextGatherer,
@@ -331,8 +332,9 @@ class SmartApprove {
     });
 
     this.pi.on("session_start", async (_event, ctx: ExtensionCtx) => {
+      this.modeManager.start(sessionIdOf(ctx));
       this.initializeHostTools(ctx);
-      ctx.ui.setStatus("smart-approve-mode", this.configStore.config.enabled ? this.configStore.config.mode : "off");
+      this.updateStatus(ctx);
       // The unified flow no longer auto-allows operations without a model
       // verdict.  Tell users who explicitly configured the deprecated key
       // instead of silently changing its effect.
@@ -342,9 +344,9 @@ class SmartApprove {
     });
 
     this.pi.registerCommand("smart-approve", {
-      description: "Toggle/inspect smart-approve mode or turn it off/on (auto|interactive|off|on|status)",
+      description: "Manage approval mode and session review (auto|interactive|off|on|status, --persist for off/on)",
       handler: async (args: unknown, ctx: ExtensionCtx) => {
-        this.handleCommand(args, ctx);
+        await this.handleCommand(args, ctx);
       },
     });
 
@@ -352,6 +354,7 @@ class SmartApprove {
       // Named proc services are project-unique; session-lifetime registrations
       // are removed, while detached/persist services stay tracked for the
       // host lifetime because they remain publicly routable.
+      this.modeManager.end(sessionIdOf(ctx) ?? this.hostSessionId);
       forgetSessionServices(sessionIdOf(ctx) ?? this.hostSessionId);
       this.hostSessionId = undefined;
       this.modelInvoker.dispose();
@@ -412,23 +415,39 @@ class SmartApprove {
 
   // ── slash command: /smart-approve [auto|interactive|off|on|status] ─
 
-  private handleCommand(args: unknown, ctx: ExtensionCtx): void {
-    const arg = String(args ?? "").trim().toLowerCase();
-    if (arg === "") {
-      const next = this.modeManager.toggle();
-      ctx.ui.notify?.(this.t.modeSwitched(next), "info");
-    } else if (arg === "auto" || arg === "interactive") {
-      const next = this.modeManager.set(arg);
-      ctx.ui.notify?.(this.t.modeSwitched(next), "info");
-    } else if (arg === "off" || arg === "on") {
-      const enabled = this.modeManager.setEnabled(arg === "on");
-      ctx.ui.notify?.(this.t.enabledSwitched(enabled), "info");
+  private updateStatus(ctx: ExtensionCtx): void {
+    const enabled = this.modeManager.enabled(sessionIdOf(ctx));
+    ctx.ui.setStatus("smart-approve-mode", enabled ? this.configStore.config.mode : "off");
+  }
+
+  private async handleCommand(args: unknown, ctx: ExtensionCtx): Promise<void> {
+    const arg = String(args ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    const sessionId = sessionIdOf(ctx);
+    const toggle = /^(on|off)( --persist)?$/.exec(arg);
+    if (arg === "" || arg === "auto" || arg === "interactive") {
+      const { mode, saved } = this.modeManager.setMode(arg || undefined);
+      const active = this.modeManager.enabled(sessionId);
+      ctx.ui.notify?.(active ? this.t.modeSwitched(mode) : this.t.modeWhileOff(mode), active ? "info" : "warning");
+      if (!saved) ctx.ui.notify?.(this.t.saveFailed, "warning");
+    } else if (toggle) {
+      const enabled = toggle[1] === "on";
+      const persist = !!toggle[2];
+      if (persist && !enabled) {
+        if (!ctx.hasUI || !(await ctx.ui.confirm(this.t.disableTitle, this.t.disableBody)) ||
+            ctx.signal?.aborted || sessionIdOf(ctx) !== sessionId) {
+          ctx.ui.notify?.(this.t.disableCancelled, "warning");
+          return;
+        }
+      }
+      const ok = this.modeManager.setEnabled(sessionId, enabled, persist);
+      ctx.ui.notify?.(this.t.enabledSwitched(enabled, persist && ok), enabled ? "info" : "warning");
+      if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
     } else if (arg === "status") {
-      ctx.ui.notify?.(this.modeManager.status(), "info");
+      ctx.ui.notify?.(this.modeManager.status(sessionId), "info");
     } else {
       ctx.ui.notify?.(this.t.cmdHelp, "info");
     }
-    ctx.ui.setStatus("smart-approve-mode", this.configStore.config.enabled ? this.configStore.config.mode : "off");
+    this.updateStatus(ctx);
   }
 
 
@@ -439,7 +458,7 @@ class SmartApprove {
     ctx: ExtensionCtx,
   ): Promise<void | { block: true; reason: string }> {
     const config = this.configStore.config;
-    if (!config.enabled) return;
+    if (!this.modeManager.enabled(sessionIdOf(ctx))) return;
     const cwd = ctx.cwd || process.cwd();
     const targets = collectProtectedTargets(event).filter(
       (target) => !/^(?:proc|xd|agent|out):\/\//i.test(target),

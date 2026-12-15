@@ -31,7 +31,7 @@ test("default mode is interactive; toggle switches to auto and persists", () => 
   const { store, manager } = makeManager(dir);
   assert.equal(store.config.mode, "interactive");
 
-  const next = manager.toggle();
+  const next = manager.setMode().mode;
   assert.equal(next, "auto");
   assert.equal(store.config.mode, "auto");
 
@@ -50,7 +50,7 @@ test("persist preserves other user-authored keys", () => {
   const { store, manager } = makeManager(dir);
 
   assert.equal(store.config.llmAnalysis, false);
-  manager.set("auto");
+  manager.setMode("auto");
 
   const onDisk = JSON.parse(fs.readFileSync(path.join(dir, "smart-approve.json"), "utf-8"));
   assert.equal(onDisk.mode, "auto");
@@ -63,9 +63,9 @@ test("persist preserves other user-authored keys", () => {
 test("set to the current mode is a no-op that still persists cleanly", () => {
   const dir = tempDir();
   const { manager } = makeManager(dir);
-  assert.equal(manager.set("interactive"), "interactive");
-  assert.equal(manager.toggle(), "auto");
-  assert.equal(manager.toggle(), "interactive");
+  assert.equal(manager.setMode("interactive").mode, "interactive");
+  assert.equal(manager.setMode().mode, "auto");
+  assert.equal(manager.setMode().mode, "interactive");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -118,4 +118,27 @@ test("legacy coverage.hub config is ignored without breaking configuration", () 
   const store = new ConfigStore(silentLogger, dir);
   assert.deepEqual(store.config.coverage, { eval: false });
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("changing the startup default preserves other live sessions", () => {
+  const dir = tempDir();
+  try {
+    const { manager } = makeManager(dir);
+    manager.start("first");
+    manager.start("second");
+    assert.equal(manager.setEnabled("first", false, true), true);
+    assert.equal(manager.enabled("second"), true);
+    manager.start("third");
+    assert.equal(manager.enabled("third"), false);
+    assert.equal(manager.setEnabled("first", true, true), true);
+    assert.equal(manager.enabled("third"), false);
+    manager.start(undefined);
+    manager.setEnabled(undefined, false, false);
+    assert.equal(manager.enabled(), false);
+    manager.end(undefined);
+    manager.start(undefined);
+    assert.equal(manager.enabled(), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

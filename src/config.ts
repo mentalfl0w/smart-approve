@@ -126,22 +126,11 @@ export function getConfigDir(): string {
   return ompDir;
 }
 
-/** Keys that may be changed at runtime (written back to disk on persist). */
-const PERSISTABLE_KEYS: readonly (keyof SmartApproveConfig)[] = [
-  "enabled", "mode", "autoBlockRisk", "autoFallback", "autoInHeadless", "coverage",
-];
-
-/**
- * Configuration store.  Loads once at construction; exposes typed accessors,
- * runtime mutation (update) and selective write-back (persist) so slash
- * commands can change the approval mode without clobbering user-edited
- * fields in the config file.
- */
+/** Read defaults once and write only the keys explicitly requested by a command. */
 export class ConfigStore {
   readonly config: SmartApproveConfig;
   readonly configPath: string;
   readonly allowListPath: string;
-  private readonly dirty = new Set<keyof SmartApproveConfig>();
   /** Top-level keys present in the user's config file.  Runtime defaults and
    *  values written by persist() do not count. */
   private readonly configuredKeys = new Set<string>();
@@ -178,36 +167,26 @@ export class ConfigStore {
     return { ...DEFAULT_CONFIG };
   }
 
-  /** Apply a partial change to the in-memory config (immediate effect).
-   *  Keys marked persistable are remembered and written back by persist(). */
-  update(partial: Partial<SmartApproveConfig>): void {
-    for (const key of PERSISTABLE_KEYS) {
-      const value = partial[key];
-      if (value === undefined) continue;
-      Object.assign(this.config, { [key]: value });
-      this.dirty.add(key);
-    }
-    this.logger?.log(`config updated: ${[...this.dirty].join(",")}`);
-  }
-
-  /** Write dirty runtime changes back to the config file, preserving every
-   *  other user-authored key.  Never throws — persistence is best-effort. */
-  persist(): void {
-    if (this.dirty.size === 0) return;
+  /** No pending writes: a failed save must never leak into a later, unrelated command. */
+  persist(change: { mode: ApprovalMode } | { enabled: boolean }): boolean {
     try {
       let raw: Record<string, unknown> = {};
       if (fs.existsSync(this.configPath)) {
         const parsed: unknown = JSON.parse(fs.readFileSync(this.configPath, "utf-8"));
-        if (parsed && typeof parsed === "object") raw = parsed as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Expected a configuration object");
+        }
+        raw = parsed as Record<string, unknown>;
       }
-      for (const key of this.dirty) raw[key] = this.config[key];
+      Object.assign(raw, change);
       const dir = path.dirname(this.configPath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(this.configPath, JSON.stringify(raw, null, 2), "utf-8");
-      this.dirty.clear();
       this.logger?.log(`config persisted: ${this.configPath}`);
+      return true;
     } catch (e) {
       this.logger?.log(`config persist failed: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
     }
   }
 }

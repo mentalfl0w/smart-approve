@@ -1,10 +1,8 @@
 /**
  * Smart Approve — runtime mode manager.
  *
- * Owns dynamic switching between interactive / auto approval mode and the
- * enabled master switch from the TUI slash command.  Changes apply immediately
- * in memory and are selectively persisted by ConfigStore so they survive
- * restarts without clobbering other user-edited config fields.
+ * Approval mode persists across sessions. A pause is session-local unless
+ * the operator explicitly requests a new default.
  */
 
 import type { ConfigStore } from "./config";
@@ -22,39 +20,52 @@ export interface CoverageSummary {
 }
 
 export class ModeManager {
+  // Hosts without public IDs use the current extension lifecycle as their scope.
+  private readonly sessions = new Map<string | undefined, boolean>();
+
   constructor(
     private readonly configStore: ConfigStore,
     private readonly logger: LoggerLike,
     private readonly coverage: CoverageSummary,
   ) {}
 
-  /** Flip interactive <-> auto.  Returns the new mode. */
-  toggle(): ApprovalMode {
-    const next: ApprovalMode = this.configStore.config.mode === "auto" ? "interactive" : "auto";
-    return this.set(next);
+  /** Take a snapshot so a persisted change does not alter other running sessions. */
+  start(sessionId: string | undefined): void {
+    this.sessions.set(sessionId, this.configStore.config.enabled);
   }
 
-  /** Switch to a specific mode (no-op when already there). */
-  set(mode: ApprovalMode): ApprovalMode {
-    this.configStore.update({ mode });
-    this.configStore.persist();
-    this.logger.log(`mode-manager: switched to ${mode}`);
-    return mode;
+  end(sessionId: string | undefined): void {
+    this.sessions.delete(sessionId);
   }
 
-  /** Enable or disable every review gate at runtime. */
-  setEnabled(enabled: boolean): boolean {
-    this.configStore.update({ enabled });
-    this.configStore.persist();
-    this.logger.log(`mode-manager: ${enabled ? "enabled" : "disabled"}`);
-    return enabled;
+  enabled(sessionId?: string): boolean {
+    return this.sessions.get(sessionId) ?? this.configStore.config.enabled;
+  }
+
+  /** Update this session even if saving the new default fails. */
+  setEnabled(sessionId: string | undefined, enabled: boolean, persist: boolean): boolean {
+    this.sessions.set(sessionId, enabled);
+    this.logger.log(`mode-manager: ${enabled ? "enabled" : "disabled"} for session`);
+    if (!persist) return true;
+    if (!this.configStore.persist({ enabled })) return false;
+    this.configStore.config.enabled = enabled;
+    return true;
+  }
+
+  /** An omitted mode toggles the existing preference. */
+  setMode(mode?: ApprovalMode): { mode: ApprovalMode; saved: boolean } {
+    const next = mode ?? (this.configStore.config.mode === "auto" ? "interactive" : "auto");
+    this.configStore.config.mode = next;
+    this.logger.log(`mode-manager: switched to ${next}`);
+    return { mode: next, saved: this.configStore.persist({ mode: next }) };
   }
 
   /** Human-readable status block for `/smart-approve status`. */
-  status(): string {
+  status(sessionId?: string): string {
     const c = this.configStore.config;
     return [
-      `enabled: ${c.enabled}`,
+      `enabled: ${this.enabled(sessionId)}`,
+      `enabled at startup: ${c.enabled}`,
       `mode: ${c.mode}`,
       `autoBlockRisk: ${c.autoBlockRisk}`,
       `autoAskOnDeny: ${c.autoAskOnDeny} (ask when auto mode would block and a UI is available)`,

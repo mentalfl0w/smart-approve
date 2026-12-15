@@ -43,7 +43,12 @@ export interface I18nLang {
   systemSensitivePathLabel: string;
   systemSensitivePathBehavior: string;
   modeSwitched: (mode: string) => string;
-  enabledSwitched: (enabled: boolean) => string;
+  enabledSwitched: (enabled: boolean, saved?: boolean) => string;
+  modeWhileOff: (mode: string) => string;
+  disableTitle: string;
+  disableBody: string;
+  disableCancelled: string;
+  saveFailed: string;
   cmdHelp: string;
   autoFallbackDeprecated: string;
   promptIntro: string;
@@ -112,8 +117,13 @@ const I18N: Record<Lang, I18nLang> = {
     systemSensitivePathLabel: "系统敏感文件或设备写入",
     systemSensitivePathBehavior: "请求写入系统敏感文件或设备",
     modeSwitched: (mode) => `[smart-approve] 已切换到 ${mode === "auto" ? "auto 模式（模型有效判断按风险阈值自动裁决；无有效判断或高风险操作时人工确认）" : "interactive 模式（危险操作弹窗确认）"}`,
-    enabledSwitched: (enabled) => `[smart-approve] 已${enabled ? "启用（审查与拦截恢复生效）" : "关闭（跳过所有审查与拦截；模式保持不变）"}`,
-    cmdHelp: "用法: /smart-approve auto | interactive | off | on | status（无参数时切换模式）",
+    enabledSwitched: (enabled, saved) => `[smart-approve] ${saved ? "当前会话及以后新建的会话" : "仅当前会话"}${enabled ? "已启用审批" : "已关闭审批，所有操作均跳过审查"}`,
+    modeWhileOff: (mode) => `[smart-approve] 已切换至 ${mode} 模式，审批仍处于关闭状态。使用 /smart-approve on 恢复审批。`,
+    disableTitle: "将关闭审批设为默认？",
+    disableBody: "当前会话和以后使用此配置的新会话都将跳过所有审查，包括高风险操作。使用 /smart-approve on --persist 恢复默认审批。",
+    disableCancelled: "[smart-approve] 未获得交互确认，审批设置未更改。",
+    saveFailed: "[smart-approve] 无法保存 smart-approve.json。更改仅在当前会话生效，请检查配置后重试。",
+    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status（无参数时切换模式）",
     autoFallbackDeprecated: "[smart-approve] 配置项 autoFallback 已弃用：模型没有有效判断时，有界面会要求人工确认，无界面则阻断。该键仍会保留但不再影响裁决，可从 smart-approve.json 移除。",
     promptIntro: "你是 shell 命令风险分析器。分析下面这条命令，给出风险评估。",
     promptContext: "会话上下文",
@@ -176,8 +186,13 @@ const I18N: Record<Lang, I18nLang> = {
     systemSensitivePathLabel: "System-sensitive file or device write",
     systemSensitivePathBehavior: "Requests a write to a system-sensitive file or device",
     modeSwitched: (mode) => `[smart-approve] Switched to ${mode === "auto" ? "auto mode (valid model verdicts decide by threshold; manual confirmation when no verdict is available or the operation is critical)" : "interactive mode (dialogs for dangerous ops)"}`,
-    enabledSwitched: (enabled) => `[smart-approve] ${enabled ? "Enabled (review gates active)" : "Disabled (all review and blocking bypassed; mode unchanged)"}`,
-    cmdHelp: "Usage: /smart-approve auto | interactive | off | on | status (no args toggles the mode)",
+    enabledSwitched: (enabled, saved) => `[smart-approve] ${enabled ? "Review enabled" : "All review disabled"} for ${saved ? "this session and future sessions" : "this session only"}.`,
+    modeWhileOff: (mode) => `[smart-approve] Switched to ${mode}. Review is still off. Use /smart-approve on to resume.`,
+    disableTitle: "Disable review by default?",
+    disableBody: "This session and future sessions using this config will skip every review, including critical operations. Use /smart-approve on --persist to restore the default.",
+    disableCancelled: "[smart-approve] Interactive confirmation required. Review settings unchanged.",
+    saveFailed: "[smart-approve] Could not save smart-approve.json. The change applies only to this session. Check the file and try again.",
+    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status (no args toggles mode)",
     autoFallbackDeprecated: "[smart-approve] autoFallback is deprecated: when the model has no usable verdict, a UI session asks you and a headless session blocks. The key is preserved in config but no longer affects decisions.",
     promptIntro: "You are a shell command risk analyzer. Analyze the following command and provide a risk assessment.",
     promptContext: "Session context",
