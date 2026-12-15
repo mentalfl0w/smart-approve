@@ -1,3 +1,4 @@
+import { executableSource } from "./syntax";
 import { makeLabel } from "../../i18n";
 import type { DangerAnalysis } from "../../types";
 import { compileAutoApproveRules, evaluateAutoApprove, VSCODE_DEFAULT_AUTO_APPROVE_RULES } from "./auto-approve-rules";
@@ -10,7 +11,7 @@ import {
   commandAndArgs,
   findExecCommands,
   quoteShellArgument,
-  segmentCreatesFilesystemAlias,
+  createsFilesystemAlias,
   redirectionTargets,
 } from "./shell-words";
 import { sensitiveAccountFileReference } from "./account-files";
@@ -227,11 +228,8 @@ const DENY_TIER_BEHAVIORS: Record<string, true> = {
 };
 
 /** Normalize shell input without treating `#` inside quotes as a comment. */
-export function normalize(cmd: string): string {
-  return stripShellComments(String(cmd ?? ""))
-    .replace(/[ \t\r]+/g, " ")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
+function normalize(cmd: string): string {
+  return stripShellComments(cmd).trim();
 }
 
 /**
@@ -260,7 +258,7 @@ export function analyzeCommand(
     pendingBudget--;
     const pendingCommand = pending.pop();
     if (!pendingCommand) break;
-    const command = normalize(pendingCommand.command);
+    const command = normalize(executableSource(pendingCommand.command));
     const substitutions = findShellSubstitutions(command);
 
     const executableCommand = stripShellSubstitutions(command, substitutions);
@@ -272,7 +270,6 @@ export function analyzeCommand(
     let segmentCwd: string | undefined = pendingCommand.cwd;
 
     for (const { segment, cwdUnsafe, startOffset, endOffset } of segments) {
-      if (segmentCreatesFilesystemAlias(segment)) aliasSeen = true;
       // A cwd established by an earlier `cd` survives `&&`, `;`, and newline
       // only. Pipes, background jobs, `||`, and subshells make it unverifiable.
       if (cwdUnsafe) {
@@ -286,6 +283,7 @@ export function analyzeCommand(
       const invocation = commandAndArgs(segment);
       if (!invocation) continue;
       const { name, args } = invocation;
+      if (createsFilesystemAlias(name, args)) aliasSeen = true;
       if (name === "git") {
         for (const behavior of analyzeGit(args)) behaviorSet.add(behavior);
       }

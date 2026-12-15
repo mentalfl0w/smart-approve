@@ -4,12 +4,12 @@ import { makeLabel } from "../../i18n";
 import type { DangerAnalysis } from "../../types";
 import { analyzeCommand, behaviorsRequireUserApproval } from "../shell/analyze";
 import { isSensitiveWorkingDirectory } from "../shell/shell-paths";
-import { scrub } from "./mask";
-import { isPythonLanguage, scanPythonMagics } from "./magics";
+import { prepareCell, type PreparedCell } from "./source";
+import { quoteShellArgument } from "../shell/shell-words";
+import { processEvidence } from "./syntax";
 import { parseLeadingShellCwd, existingDirectory } from "./shell-cwd";
-import { StaticStringView } from "./static-values";
 import { EvalHostToolContext, scanToolBridgeCalls, scanMcpNamespaceCalls } from "./bridge";
-import { extractEvalWriteTargets } from "./write-targets";
+import { writeTargetsFor, type EvalWriteTargets } from "./write-targets";
 import {
   CHILD_PROCESS_IMPORT,
   MULTIPROCESSING_IMPORT,
@@ -63,7 +63,7 @@ const BEHAVIORS: Record<string, { en: string; zh: string }> = {
 /**
  * Analyzes eval-tool code snippets (JS/TS, Python, embedded shell) for
  * subprocess / system-command intent and static working-directory escapes,
- * purely by text patterns.  Legacy launch shapes require a user decision only
+ * using syntax trees and conservative text checks.  Legacy launch shapes require a user decision only
  * when the code shows spawn intent and only on the parsed command head; legacy
  * dangerous arguments are matched across the joined argument stream.  A
  * plain spawn stays reviewable.  Python shell magics add spawn intent and
@@ -80,13 +80,15 @@ export class EvalCodeBehaviorAnalyzer {
     sessionCwd?: string,
     hostContext?: EvalHostToolContext,
   ): DangerAnalysis {
-    const source = String(code ?? "");
-    const withStrings = scrub(source, true);
-    const scrubbed = scrub(source, false);
-    const view: StaticStringView = { text: withStrings, code: scrubbed };
-    const pythonScan = isPythonLanguage(language)
-      ? scanPythonMagics(source, scrubbed, withStrings)
-      : undefined;
+    const cell = prepareCell(code, language);
+    return this.analyzeCell(cell, writeTargetsFor(cell), baseCwd, sessionCwd, hostContext);
+  }
+
+  analyzeCell(
+    cell: PreparedCell, targets: EvalWriteTargets, baseCwd?: string, sessionCwd?: string,
+    hostContext?: EvalHostToolContext,
+  ): DangerAnalysis {
+    const { source, language, executable: scrubbed, withStrings, pythonScan, hostView } = cell;
     const base = baseCwd && baseCwd.trim() ? baseCwd : process.cwd();
     const session = sessionCwd && sessionCwd.trim()
       ? sessionCwd
@@ -95,9 +97,6 @@ export class EvalCodeBehaviorAnalyzer {
     const found = new Set<string>();
     // Python magics execute through the shell, not the JS/Python object graph;
     // scan the masked view so `!echo tool.mcp__x` is not read as a bridge call.
-    const hostView: StaticStringView = pythonScan
-      ? { text: withStrings, code: pythonScan.maskedCode }
-      : view;
     const shell = shellHelpers(hostView);
     const external = pythonScan?.externalSource || /^\s*%load(?:[ \t]|$)/.test(source);
     if (shell.commands.length || shell.dynamic) found.add("eval-process-spawn");
@@ -109,11 +108,15 @@ export class EvalCodeBehaviorAnalyzer {
     if (bridgeScan.dynamic || namespaceScan.dynamic) {
       found.add("eval-dynamic-host-tool-invocation");
     }
+    const { text: codeText, launches } = processEvidence(
+      pythonScan?.codeText ?? withStrings.replace(MAGIC_DIRECTIVE, " "), language,
+    );
+    if (launches.length) found.add("eval-process-spawn");
     const childProcessImport =
-      CHILD_PROCESS_IMPORT.test(withStrings) ||
-      /(?:__import__|importlib\.import_module)\s*\(\s*["']subprocess["']/.test(withStrings);
+      CHILD_PROCESS_IMPORT.test(codeText) ||
+      /(?:__import__|importlib\.import_module)\s*\(\s*["']subprocess["']/.test(codeText);
     if (childProcessImport) found.add("eval-process-spawn");
-    if (BUN_DOLLAR.test(withStrings)) found.add("eval-process-spawn");
+    if (BUN_DOLLAR.test(codeText)) found.add("eval-process-spawn");
 
     for (const pattern of SPAWN_PATTERNS) {
       if (pattern.test(pattern === PACKAGE_MANAGER_MAGIC ? scrubbed : hostView.code)) found.add("eval-process-spawn");
@@ -122,7 +125,7 @@ export class EvalCodeBehaviorAnalyzer {
       found.add("eval-process-spawn");
     }
     if (
-      MULTIPROCESSING_IMPORT.test(withStrings) &&
+      MULTIPROCESSING_IMPORT.test(codeText) &&
       /(?:^|[^\w$])Process\s*\(/.test(scrubbed)
     ) {
       found.add("eval-process-spawn");
@@ -133,7 +136,6 @@ export class EvalCodeBehaviorAnalyzer {
     // Magic directives execute through the host.  Their arguments are not
     // shell text; `%%writefile` bodies are file content and `%cd`/`%run`
     // lines are handled by target extraction, so drop them from shell checks.
-    const codeText = pythonScan ? pythonScan.codeText : withStrings.replace(MAGIC_DIRECTIVE, " ");
     const shellText = pythonScan && pythonScan.commands.length > 0
       ? `${codeText}\n${pythonScan.commands.join("\n")}`
       : codeText;
@@ -149,8 +151,14 @@ export class EvalCodeBehaviorAnalyzer {
       ...shell.commands,
       ...(pythonScan?.commands ?? []),
     ].flatMap(splitShellSegments);
+    // Standalone launch checks use the caller's cwd as the workspace.
+    // The synthetic root above is only for conservative chdir checks.
+    const launchRoot = sessionCwd?.trim() ? sessionCwd : base;
     const launchAnalyses = hasProcessSpawn
-      ? launchCommands.map((command) => analyzeCommand(command, base, base))
+      ? [
+          ...launchCommands.map((command) => analyzeCommand(command, base, launchRoot)),
+          ...launches.map((argv) => analyzeCommand(argv.map(quoteShellArgument).join(" "), base, launchRoot)),
+        ]
       : [];
     const riskyLaunch =
       hasProcessSpawn &&
@@ -180,7 +188,7 @@ export class EvalCodeBehaviorAnalyzer {
     // exception and compares lexical + canonical candidates.
     let currentCwd = base;
     let sensitiveCwd = false;
-    for (const target of extractEvalWriteTargets(source, language).cwdPaths) {
+    for (const target of targets.cwdPaths) {
       if (isSensitiveWorkingDirectory(target, session, currentCwd)) {
         sensitiveCwd = true;
         break;

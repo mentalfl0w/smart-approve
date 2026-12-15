@@ -1,3 +1,4 @@
+import { executableSource } from "../analysis/shell/syntax";
 import * as path from "node:path";
 import { resolveFilesystemPathCandidates } from "../analysis/paths";
 import type { ExtensionCtx, AgentToolResult, DangerAnalysis, ZodLike } from "../types";
@@ -88,7 +89,7 @@ export class BashToolGate extends ToolGate {
       if (extra.memoryEligible === false) memoryEligible = false;
     };
 
-    const scanned = collectCdTargets(subject);
+    const scanned = collectCdTargets(executableSource(subject));
     const initialCwd = resolveRequestedCwd(requestedCwd, sessionBase);
     const initialSentinel = isUnresolvedCwd(initialCwd);
     const initialVirtual = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(initialCwd);

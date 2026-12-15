@@ -1,5 +1,4 @@
-import { scrub } from "./mask";
-import { isPythonLanguage, scanPythonMagics } from "./magics";
+import { prepareCell, type PreparedCell } from "./source";
 import { readQuotedArgument, findArgumentComma, StaticStringView, skipStaticWhitespace } from "./static-values";
 import {
   hasUntrustedToolBinding,
@@ -34,13 +33,11 @@ const HOST_TOOL_WRITE_SCHEMES: Record<string, true> = {
 };
 /** Static file-write and host-tool targets from Eval helpers, Python magics, and common file APIs. */
 export function extractEvalWriteTargets(code: string, language?: string): EvalWriteTargets {
-  const source = String(code ?? "");
-  const executable = scrub(source, false);
-  const withStrings = scrub(source, true);
-  const pythonScan = isPythonLanguage(language)
-    ? scanPythonMagics(source, executable, withStrings)
-    : undefined;
-  const view: StaticStringView = { text: withStrings, code: executable };
+  return writeTargetsFor(prepareCell(code, language));
+}
+
+export function writeTargetsFor(cell: PreparedCell): EvalWriteTargets {
+  const { source, executable, pythonScan, view } = cell;
   const paths = new Set<string>();
   const hostToolTargets = new Set<string>();
   const cwdOperations: Array<{ offset: number; target: string }> = [];

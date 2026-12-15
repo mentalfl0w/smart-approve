@@ -133,6 +133,8 @@ Set `analysisTimeoutMs` to `0` to disable the plugin deadline. Provider and host
 
 ### 1. Behavior-based detection (bash)
 
+For simple commands, unbash provides the original word boundaries. A complete quoted here-document on a standalone `cat` is data. Pipelines, expandable here-documents and incomplete syntax retain the conservative checks.
+
 Matches executable names, parsed arguments, and filesystem targets instead of searching arbitrary command text. Git messages, grep patterns, quoted output, and comments do not become dangerous commands merely because they contain a risk keyword.
 
 | Command | Behavior detected | How |
@@ -150,7 +152,7 @@ Command-specific checks preserve destructive Git, container, and filesystem rule
 
 ### 2. eval code analysis
 
-`EvalCodeBehaviorAnalyzer` scrubs comments before matching and removes string literals only for spawn-API detection; embedded command text is then inspected for launch and destructive-payload patterns:
+The Eval gate prepares the cell once for process, host-tool and file analysis. Babel parses JavaScript/TypeScript and Lezer parses Python. For supported calls such as `Bun.spawn(["pwd"])` and `subprocess.run(["pwd"])`, the analyzer passes literal argument vectors to the shell rules. It can exclude an unrelated, unused string assignment from process checks. Unknown calls keep the text. Parse errors and inputs over 128,000 characters fall back to text scanning.
 
 Static analysis decides what evidence to hand the model. When a target cannot be determined statically — a computed path, an unresolved working directory, `%run`/`%load`, or dynamic MCP dispatch — the cell is still reviewed; it is not auto-approved or skipped. Without a valid model verdict, a UI session asks the user and a headless session blocks.
 

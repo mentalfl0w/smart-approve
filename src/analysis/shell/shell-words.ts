@@ -1,3 +1,4 @@
+import { shellWords } from "./syntax";
 import * as path from "node:path";
 
 function unquoteToken(token: string): string {
@@ -296,7 +297,7 @@ export function stripShellSubstitutions(
 
 
 export function commandAndArgs(segment: string): { name: string; args: string[] } | undefined {
-  const tokens = roughTokenize(segment);
+  const tokens = shellWords(segment) ?? roughTokenize(segment);
   let index = 0;
 
   while (index < tokens.length) {
@@ -408,7 +409,7 @@ export function quoteShellArgument(value: string): string {
   return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
 /** Commands that can redirect later filesystem operations through aliases. */
-function createsFilesystemAlias(name: string, args: string[]): boolean {
+export function createsFilesystemAlias(name: string, args: string[]): boolean {
   if (["sudo", "doas", "pkexec"].includes(name)) {
     const valueOptions = [
       "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
@@ -449,10 +450,6 @@ function createsFilesystemAlias(name: string, args: string[]): boolean {
   return false;
 }
 
-export function segmentCreatesFilesystemAlias(segment: string): boolean {
-  const invocation = commandAndArgs(segment);
-  return invocation ? createsFilesystemAlias(invocation.name, invocation.args) : false;
-}
 export function redirectionTargets(segment: string): string[] {
   const targets: string[] = [];
   let quote: string | undefined;

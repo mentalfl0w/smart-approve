@@ -15,7 +15,8 @@ import type { ExtensionCtx, AgentToolResult, HostToolInfo, ZodLike } from "../ty
 import { ToolGate, type ToolUpdateCallback } from "./gate";
 import { EvalCodeBehaviorAnalyzer } from "../analysis/eval/analyze";
 import { TASK_GROUP_PROC_CANCEL_MARKER } from "../analysis/eval/tool-writes";
-import { extractEvalWriteTargets } from "../analysis/eval/write-targets";
+import { writeTargetsFor } from "../analysis/eval/write-targets";
+import { prepareCell } from "../analysis/eval/source";
 import type { EvalHostToolContext } from "../analysis/eval/bridge";
 import { makeLabel } from "../i18n";
 import { isSensitiveWorkingDirectory } from "../analysis/shell/shell-paths";
@@ -99,14 +100,9 @@ export class EvalToolGate extends ToolGate {
     const cwd = this.resolveCwd(params, ctx);
     const sessionCwd = ctx.cwd || process.cwd();
     const unresolvedCwd = isUnresolvedCwd(cwd);
-    const analysis = this.analyzer.analyze(
-      subject,
-      language,
-      cwd,
-      sessionCwd,
-      this.hostToolContext(),
-    );
-    const writeTargets = extractEvalWriteTargets(subject, language);
+    const cell = prepareCell(subject, language);
+    const writeTargets = writeTargetsFor(cell);
+    const analysis = this.analyzer.analyzeCell(cell, writeTargets, cwd, sessionCwd, this.hostToolContext());
     const hostToolTargets = writeTargets.hostToolTargets ?? [];
     const writeCwds = unresolvedCwd ? [sessionCwd] : [cwd];
     let currentCwd: string | undefined = unresolvedCwd ? undefined : cwd;
