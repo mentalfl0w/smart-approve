@@ -586,7 +586,7 @@ test("xargs and find execution clauses retain nested command checks", () => {
     ["find . -name '*.log' -exec rm -rf {} +", "recursive-force-delete", true],
   ];
   for (const [command, behavior, mandatory] of cases) {
-    const result = analyzeCommand(command);
+    const result = analyzeCommand(command, "/work/project");
     assert.ok(result.behaviors.includes(behavior), command);
     assert.equal(result.requiresUserApproval, mandatory, command);
   }
@@ -630,7 +630,7 @@ test("commands chained with && and || are analyzed after the operator", () => {
     assert.equal(result.requiresUserApproval, true, command);
   }
 
-  const scoped = analyzeCommand("ls && rm -rf build");
+  const scoped = analyzeCommand("ls && rm -rf build", "/work/project");
   assert.ok(scoped.behaviors.includes("recursive-force-delete-workspace"));
   assert.equal(scoped.requiresUserApproval, false);
 
@@ -660,7 +660,7 @@ test("restored categories report their specific approval behavior", () => {
   ];
 
   for (const [command, behavior, mandatory] of cases) {
-    const result = analyzeCommand(command);
+    const result = analyzeCommand(command, "/work/project");
     assert.ok(result.behaviors.includes(behavior), command);
     assert.equal(result.requiresUserApproval, mandatory, command);
     assert.equal(result.denyTier, false, command);

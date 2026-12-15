@@ -21,6 +21,7 @@ export interface I18nLang {
   tool: string;
   targets: string;
   requestedChange: string;
+  contentWithheld: string;
   fileCount: (count: number) => string;
   allowPrompt: string;
   analysisUnavailable: string;
@@ -72,6 +73,7 @@ export interface I18nLang {
     allow: string;
     deny: string;
   };
+  onceAllow: string;
   sessionAllow: string;
   permanentAllow: string;
   deny: string;
@@ -95,6 +97,7 @@ const I18N: Record<Lang, I18nLang> = {
     tool: "工具",
     targets: "目标",
     requestedChange: "请求的修改",
+    contentWithheld: "仅提供路径，未提供修改正文和会话内容。",
     fileCount: (count) => `${count} 个文件`,
     allowPrompt: "是否允许执行？",
     analysisUnavailable: "（模型分析不可用）",
@@ -146,6 +149,7 @@ const I18N: Record<Lang, I18nLang> = {
       allow: "原始任务明确授权了范围恰当的操作，且没有明显严重危害。",
       deny: "操作超出或违背原始任务、影响未经授权，或存在明显严重危害。",
     },
+    onceAllow: "仅允许本次",
     sessionAllow: "本次会话允许",
     permanentAllow: "永久允许",
     deny: "拒绝",
@@ -164,6 +168,7 @@ const I18N: Record<Lang, I18nLang> = {
     tool: "Tool",
     targets: "Targets",
     requestedChange: "Requested change",
+    contentWithheld: "Path-only review. The requested changes and conversation are withheld.",
     fileCount: (count) => `${count} files`,
     allowPrompt: "Allow execution?",
     analysisUnavailable: "(model analysis unavailable)",
@@ -215,6 +220,7 @@ const I18N: Record<Lang, I18nLang> = {
       allow: "The original task clearly authorizes this appropriately scoped operation and there is no clear serious harm.",
       deny: "The operation is outside or contrary to the original task, its effects are unauthorized, or it presents clear serious harm.",
     },
+    onceAllow: "Allow once",
     sessionAllow: "Allow for this session",
     permanentAllow: "Always allow",
     deny: "Deny",

@@ -85,7 +85,7 @@ function makeContext(
       : { getSessionId: () => resolvedSessionId },
     ui: {
       confirm: async () => false,
-      select: async (_title: string, choices: string[]) => choices[0],
+      select: async (_title: string, choices: string[]) => choices.find(label => label === getI18n(detectLang()).sessionAllow)!,
       setStatus: () => undefined,
       notify: (message: string) => notices.push(message),
     },
@@ -579,7 +579,7 @@ test("auto mode protected-path review asks with UI and blocks without UI", async
     await host.initialize(uiCtx);
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
-    // No model verdict + UI: the user decides (select returns the first choice).
+    // No model verdict + UI: the user decides (select grants session access).
     const reviewed = await callHandler(
       { toolName: "write", input: { path: ".env", content: "secret" } },
       uiCtx,
@@ -1086,7 +1086,10 @@ test("session switch resets volatile grants, status and unfinished confirmations
     assert.equal(await write(".env"), undefined);
     const dialog = Promise.withResolvers<string>();
     const opened = Promise.withResolvers<string>();
-    ctx.ui.select = async (_, choices) => { opened.resolve(choices[0]); return dialog.promise; };
+    ctx.ui.select = async (_, choices) => {
+      opened.resolve(choices.find(label => label === getI18n(detectLang()).sessionAllow)!);
+      return dialog.promise;
+    };
     const late = write(".env.local");
     const choice = await opened.promise;
     await host.commands.get("smart-approve")!.handler("off", ctx);

@@ -21,11 +21,6 @@ function stripAnsi(input: string): string {
     .replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/g, "");
 }
 
-function truncate(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return s.slice(0, max) + "\n[...truncated...]";
-}
-
 /** Extract text content from a session message (unknown shape from session manager). */
 function extractMessageText(msg: unknown): string | null {
   if (!msg || typeof msg !== "object") return null;
@@ -58,6 +53,8 @@ export class SessionContextGatherer {
    * Safely handles missing sessionManager or non-standard message shapes.
    */
   gather(ctx: ExtensionCtx, maxChars: number): SessionContext | null {
+    let remaining = Math.floor(maxChars);
+    if (!Number.isFinite(remaining) || remaining <= 0) return null;
     const sm = ctx.sessionManager;
     if (!sm) return null;
 
@@ -84,17 +81,27 @@ export class SessionContextGatherer {
         if (role === "user" && !firstUser) {
           const text = extractMessageText(msg);
           if (text && text.trim()) {
-            firstUser = truncate(stripAnsi(text), 1000);
+            firstUser = stripAnsi(text).slice(0, Math.min(remaining, 1000));
+            remaining -= firstUser.length;
+            if (!remaining) break;
           }
         } else if (role === "assistant") {
           const text = extractMessageText(msg);
           if (text && text.trim()) {
-            assistantTexts.push(stripAnsi(text));
+            assistantTexts.push(stripAnsi(text).slice(0, 800));
+            if (assistantTexts.length > 2) assistantTexts.shift();
           }
         }
       }
 
-      const recentAssistant = assistantTexts.slice(-2).map((t) => truncate(t, 800));
+      // Preserve the original task first, then allocate the rest newest first.
+      const recentAssistant: string[] = [];
+      for (const text of assistantTexts.reverse()) {
+        if (!remaining) break;
+        const excerpt = text.slice(0, remaining);
+        recentAssistant.unshift(excerpt);
+        remaining -= excerpt.length;
+      }
       if (!firstUser && recentAssistant.length === 0) return null;
       return { firstUser, recentAssistant };
     } catch (e) {

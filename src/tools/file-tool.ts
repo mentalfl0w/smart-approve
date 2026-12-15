@@ -1,3 +1,4 @@
+import type { I18n } from "../i18n";
 import type { ToolCallEvent, ExtensionCtx } from "../types";
 import { resolveFilesystemPathCandidates, type ProtectedPathMatcher } from "../analysis/paths";
 import { sessionIdOf } from "../runtime/session";
@@ -73,13 +74,15 @@ function readRequestedChange(event: ToolCallEvent): string | undefined {
 function formatProtectedReviewSubject(
   event: ToolCallEvent,
   targets: string[],
-  t: { tool: string; targets: string; requestedChange: string },
+  shareContent: boolean,
+  t: I18n,
 ): string {
   const lines = [
     `${t.tool}: ${event.toolName}`,
     `${t.targets}:`,
     ...targets.map((target) => `- ${target}`),
   ];
+  if (!shareContent) return [...lines, "", t.contentWithheld].join("\n");
   const change = readRequestedChange(event);
   if (change) {
     const clipped = change.length > MAX_REVIEW_CHANGE_CHARS
@@ -136,7 +139,8 @@ export class FileToolGate {
         toolName: event.toolName,
         label: requiresUserApproval ? t.systemSensitivePathLabel : t.protectedPathLabel,
         subjectLabel: t.filePath,
-        promptSubject: formatProtectedReviewSubject(event, needsReview, t),
+        promptSubject: formatProtectedReviewSubject(event, needsReview, config.shareProtectedContent, t),
+        includeContext: config.shareProtectedContent === true,
         promptSubjectLabel: t.filePath,
         displaySubject: targetLabel,
         behaviorLabels,

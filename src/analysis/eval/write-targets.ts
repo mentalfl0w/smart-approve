@@ -1,5 +1,5 @@
 import { prepareCell, type PreparedCell } from "./source";
-import { readQuotedArgument, findArgumentComma, StaticStringView, skipStaticWhitespace } from "./static-values";
+import { readQuotedArgument, findArgumentComma, skipStaticWhitespace } from "./static-values";
 import {
   hasUntrustedToolBinding,
   findTaskGroupProcCancelCalls,

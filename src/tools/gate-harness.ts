@@ -1,0 +1,156 @@
+import type { ExtensionCtx, AgentToolResult, HostToolInfo, RiskAnalysis } from "../types";
+import { getI18n } from "../i18n";
+import type { Lang } from "../i18n";
+import { AutoDecisionPolicy } from "../approval/policy";
+import type { SmartApproveConfig } from "../runtime/config";
+import type { GateDeps, ToolGate } from "./gate";
+
+function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveConfig {
+  return {
+    enabled: true,
+    mode: "interactive",
+    autoBlockRisk: "high",
+    autoAskOnDeny: false,
+    autoFallback: "regex",
+    autoInHeadless: false,
+    coverage: { eval: true },
+    protectedPaths: [],
+    llmAnalysis: true,
+    shareProtectedContent: false,
+    rememberDecisions: true,
+    contextMaxChars: 3000,
+    analysisTimeoutMs: 30_000,
+    model: "@tiny",
+    ...overrides,
+  };
+}
+
+interface Calls {
+  delegate: number;
+  analyze: number;
+  notify: string[];
+  session: string[];
+  permanent: string[];
+  confirmBodies: string[];
+  selectBodies: string[];
+}
+
+interface Harness {
+  deps: GateDeps;
+  ctx: ExtensionCtx;
+  calls: Calls;
+  confirmResult: boolean;
+  selectResult: string | number | undefined;
+  selectChoices: string[][] | null;
+  selectTitle: string | null;
+}
+
+interface HarnessOptions {
+  hasUI?: boolean;
+  isAllowed?: boolean;
+  analyzeResult?: RiskAnalysis | null;
+  analyzeThrows?: boolean;
+  hostTools?: readonly HostToolInfo[];
+}
+
+export function makeHarness(
+  configOverrides: Partial<SmartApproveConfig> = {},
+  opts: HarnessOptions = {},
+): Harness {
+  const config = makeConfig(configOverrides);
+  const calls: Calls = {
+    delegate: 0,
+    analyze: 0,
+    notify: [],
+    session: [],
+    permanent: [],
+    confirmBodies: [],
+    selectBodies: [],
+  };
+  const remembered = new Set<string>();
+  const keyOf = (tool: string, key: string, cwd: string): string => `${tool}:${key}:${cwd}`;
+  const harness: Harness = {
+    deps: {
+      config,
+      allowList: {
+        isAllowed: (tool: string, key: string, cwd: string) =>
+          opts.isAllowed === true || remembered.has(keyOf(tool, key, cwd)),
+        rememberSession: (tool: string, key: string, cwd: string) => {
+          remembered.add(keyOf(tool, key, cwd));
+          calls.session.push(`${tool}:${key}:${cwd}`);
+        },
+        rememberPermanent: (tool: string, key: string, cwd: string) => {
+          remembered.add(keyOf(tool, key, cwd));
+          calls.permanent.push(`${tool}:${key}:${cwd}`);
+        },
+      },
+      contextGatherer: {
+        gather: () => ({ firstUser: null, recentAssistant: [] }),
+        format: () => "",
+      },
+      modelInvoker: {
+        analyze: async (): Promise<RiskAnalysis | null> => {
+          calls.analyze += 1;
+          if (opts.analyzeThrows) throw new Error("model unavailable");
+          return opts.analyzeResult === undefined
+            ? { risk: "low", recommend: "allow" }
+            : opts.analyzeResult;
+        },
+      },
+      policy: new AutoDecisionPolicy(config),
+      logger: { log: () => undefined },
+      lang: "en" as Lang,
+      t: getI18n("en"),
+      protectedPathMatcher: {
+        isProtected: (filePath: string) => filePath === ".env" || filePath.endsWith("/.env"),
+      },
+      hostTools: opts.hostTools ? () => opts.hostTools! : undefined,
+    },
+    ctx: {
+      hasUI: opts.hasUI ?? true,
+      cwd: "/work/project",
+      ui: {
+        confirm: async (title: string, body: string) => {
+          calls.confirmBodies.push(title + "\n\n" + body);
+          return harness.confirmResult;
+        },
+        select: async (title: string, choices: string[]) => {
+          harness.selectChoices = [choices];
+          harness.selectTitle = title;
+          calls.selectBodies.push(title);
+          return harness.selectResult;
+        },
+        setStatus: () => undefined,
+        notify: (msg: string) => {
+          calls.notify.push(msg);
+        },
+      },
+      invokeTool: async () => {
+        calls.delegate += 1;
+        return { content: [{ type: "text", text: "native-run" }] };
+      },
+    },
+    calls,
+    confirmResult: true,
+    selectResult: undefined,
+    selectChoices: null,
+    selectTitle: null,
+  };
+  return harness;
+}
+
+export function run(
+  gate: new (deps: GateDeps) => ToolGate,
+  h: Harness,
+  params: unknown,
+  signal?: AbortSignal,
+): Promise<AgentToolResult> {
+  return new gate(h.deps).execute(params, signal, undefined, h.ctx);
+}
+
+export function reasonOf(r: AgentToolResult): unknown {
+  if (r.details && typeof r.details === "object" && "reason" in r.details) {
+    return r.details.reason;
+  }
+  return undefined;
+}

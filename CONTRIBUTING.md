@@ -1,0 +1,37 @@
+# Working on Smart Approve
+
+Use Bun for builds and tests. From a fresh checkout, run these commands at the repository root.
+
+```sh
+bun install
+bun run typecheck
+bun run build
+bun test src
+```
+
+Both host manifests point at `dist/index.js`. The build bundles the syntax parsers. OMP's model SDK stays external and loads on demand. Run the build after editing source when testing the plugin in a host.
+
+## Where to make a change
+
+| Change | Start here | Check alongside it |
+|---|---|---|
+| Host registration or session switching | `src/index.ts` and `src/runtime/session.ts` | `src/index.test.ts` |
+| Bash words, redirects, Git or cwd | `src/analysis/shell/analyze.ts` | Adjacent syntax and behavior tests |
+| Eval calls, magic directives or write targets | `src/analysis/eval/source.ts` and `analyze.ts` | Adjacent analyzer tests and `src/tools/eval-tool.test.ts` |
+| Tool-specific parameters or delegation | `src/tools` | Corresponding tool tests and `gate-harness.ts` |
+| Interactive or headless decisions | `src/approval/flow.ts` and `policy.ts` | Policy tests and the affected gate tests |
+| Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
+| Configuration and persistence | `src/runtime/config.ts` and `src/approval/allowlist.ts` | Both host profiles, session switches and legacy files |
+
+## Adding a behavior
+
+Start with a pair of examples. Include the operation you want to flag and a similar piece of data that should pass. A quoted shell example in a document and an executable command make a useful pair. Keep fixtures as source strings. Give tests an explicit workspace when the distinction between a project path and a temporary directory matters.
+
+Keep syntax and path checks independent of model verdicts and UI. Add the behavior identifier and localized label alongside the analyzer. Then test what the gate does with a missing model verdict, a headless caller and a cancelled request. When a target can change between calls, check whether a previous grant is still meaningful.
+
+## Reviewing changes to the approval flow
+
+- A remembered grant represents an explicit human choice. An automatic approval and an allow-once choice never create grants.
+- Keep context, prompt evidence and the display text separate. Direct protected-file requests omit edits and conversation excerpts by default. Test the fields received by the review adapter.
+- A missing model, partial positive reply, timeout or mismatched identity cannot create a new automatic approval. Use an in-memory provider to exercise this path without credentials.
+- Only the host executes native tools. Test that an approved call delegates exactly once, that a cancelled call never delegates, and that the original native result is preserved.

@@ -42,6 +42,8 @@ export interface SmartApproveConfig {
   protectedPaths: string[];
   /** Whether to run LLM risk analysis. */
   llmAnalysis: boolean;
+  /** Include the requested edit and conversation excerpts for direct file reviews. */
+  shareProtectedContent: boolean;
   /** Whether to remember decisions. */
   rememberDecisions: boolean;
   /** Max characters of session context to feed the LLM. */
@@ -67,6 +69,7 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   coverage: { eval: true },
   protectedPaths: DEFAULT_PROTECTED_PATHS,
   llmAnalysis: true,
+  shareProtectedContent: false,
   rememberDecisions: true,
   contextMaxChars: 3000,
   analysisTimeoutMs: 30_000,
@@ -98,6 +101,7 @@ function mergeConfig(user: unknown): SmartApproveConfig {
     },
     protectedPaths: Array.isArray(u.protectedPaths) ? u.protectedPaths as string[] : DEFAULT_CONFIG.protectedPaths,
     llmAnalysis: typeof u.llmAnalysis === "boolean" ? u.llmAnalysis : DEFAULT_CONFIG.llmAnalysis,
+    shareProtectedContent: u.shareProtectedContent === true,
     rememberDecisions: typeof u.rememberDecisions === "boolean" ? u.rememberDecisions : DEFAULT_CONFIG.rememberDecisions,
     contextMaxChars: typeof u.contextMaxChars === "number" ? u.contextMaxChars : DEFAULT_CONFIG.contextMaxChars,
     analysisTimeoutMs: typeof u.analysisTimeoutMs === "number" && u.analysisTimeoutMs >= 0

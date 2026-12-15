@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ProtectedPathMatcher } from "../analysis/paths";
+import { FileToolGate } from "./file-tool";
+import { makeHarness } from "./gate-harness";
+
+test("direct protected writes omit change bodies and skip history by default", async () => {
+  const h = makeHarness();
+  let reads = 0;
+  const prompts: string[] = [];
+  h.deps.contextGatherer.gather = () => ++reads;
+  h.deps.contextGatherer.format = () => "conversation fixture";
+  h.deps.modelInvoker.analyze = async (subject, _, __, context) => {
+    prompts.push(subject + context);
+    return null;
+  };
+  const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+  h.selectResult = "Allow once";
+  for (const event of [
+    { toolName: "write", input: { path: ".env", content: "private fixture" } },
+    { toolName: "edit", input: { path: ".env", edits: [{ text: "private fixture" }] } },
+    { toolName: "apply_patch", input: { input: "*** Update File: .env\n+private fixture" } },
+  ]) {
+    assert.equal(await gate.authorize(event, h.ctx), undefined);
+  }
+  assert.equal(reads, 0);
+  assert.equal(prompts.length, 3);
+  for (const prompt of prompts) {
+    assert.match(prompt, /\.env/);
+    assert.doesNotMatch(prompt, /fixture/);
+  }
+  assert.deepEqual(h.calls.session, []);
+  assert.deepEqual(h.calls.permanent, []);
+});
+
+test("sharing a requested change respects the independent history budget", async () => {
+  for (const budget of [0, 3000]) {
+    const h = makeHarness({ shareProtectedContent: true, contextMaxChars: budget });
+    const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+    h.deps.contextGatherer.format = () => "history";
+    let evidence: string[] = [];
+    h.deps.modelInvoker.analyze = async (subject, _, __, context) => {
+      evidence = [subject, context];
+      return null;
+    };
+    await gate.authorize({ toolName: "write", input: { path: ".env", content: "example" } }, h.ctx);
+    assert.match(evidence[0], /example/);
+    assert.equal(evidence[1], budget ? "history" : "");
+  }
+});

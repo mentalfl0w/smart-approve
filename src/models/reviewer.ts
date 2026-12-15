@@ -71,7 +71,6 @@ function chatPrompt(
   return [
     t.promptIntro,
     "",
-    `=== ${t.promptContext} ===`,
     contextSection,
     `=== ${t.promptRule} ===`,
     behaviorText,

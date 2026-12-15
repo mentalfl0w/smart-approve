@@ -19,31 +19,10 @@ In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart 
 
 ## How it works
 
-```
-LLM calls bash / eval / write / edit / …
-       │
-   ToolGate / protected-path review — shared approval flow
-       ├─ nothing flagged for review → execute (zero interruption)
-       ├─ critical behavior (recursive delete outside project/temp, privilege
-       │  escalation, sensitive working dirs, fork bomb, curl|sh, system
-       │  file/device writes, eval subprocess + destructive payload…)
-       │  → you decide; the model analysis is advisory, and no UI means a block
-       └─ other flagged operation
-              ├─ remembered session/permanent decision → execute
-              ├─ no UI? interactive → block; auto without autoInHeadless → block
-              ├─ model analysis (native classifier/judge or direct chat)
-              ├─ auto mode
-              │    ├─ valid verdict → allow or block by policy
-              │    │    └─ would block + autoAskOnDeny + UI → ask the user
-              │    └─ no valid verdict → UI asks the user; no UI blocks
-              └─ interactive mode
-                   └─ dialog shows the model analysis; user decides
-                      (a missing verdict is shown as such)
-```
-
-On Pi, the hook authorizes the current mutable input and then returns control to the native tool; it does not recursively call `executeTool()`.
-Interactive review lets the operator decide whether to proceed. Auto mode can instead block an operation without asking, and a required review blocks when no UI is available.
-
+1. The tool gate checks the effective input. Unflagged calls pass through. Eligible operations can reuse an explicit human grant, including for critical operations.
+2. For a new critical operation, only a person can approve it. A headless session blocks it before calling the model.
+3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
+4. OMP wrappers delegate approved calls to the native implementation. Pi resumes execution after the hook returns.
 
 ## Modes and runtime switching
 
@@ -51,7 +30,7 @@ Two approval modes:
 
 | Mode | Dangerous operations |
 |---|---|
-| `interactive` (default) | Model analysis is shown in a dialog; you choose session-allow / permanent-allow / deny. A missing verdict is shown in the dialog; the decision still belongs to you |
+| `interactive` (default) | Model analysis is shown in a dialog; you choose allow once / allow for this session / always allow (when available) / deny. A missing verdict is shown in the dialog; the decision still belongs to you |
 | `auto` | A valid model verdict decides ordinary flagged operations by default. Set `autoAskOnDeny: true` to ask you when it would block. Critical operations and missing verdicts still ask when a UI is available |
 
 Configured protected-path writes go through the same flow: model analysis first, then the interactive dialog or a valid auto verdict. Matching a protected path is not by itself a mandatory human prompt. Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments always require your confirmation in every mode. Recursive deletes inside the project, `/etc/passwd` reads, high-risk executables (`curl`, `ssh`, …), interpreter inline code, and ordinary `chmod`/`chown` are reviewable: the model verdict applies in auto mode, and interactive mode still asks.
@@ -87,25 +66,7 @@ Auto-mode decision rules:
 - Automatic model approvals are **not** written to the allow-list. Only decisions the operator chooses to remember are saved.
 - Force-push to `main`/`master`/`production`/`prod`/`release`/`trunk` is a reviewed behavior, not a silent regex block. Critical behaviors always require the user's confirmation.
 
-## Architecture
-
-Object-oriented, dependency-inverted; every concern is a class:
-
-```
-SmartApprove (orchestrator)
- ├─ ConfigStore          — config load + runtime update + selective write-back
- ├─ ModeManager          — runtime mode switching + status
- ├─ AllowList            — session + permanent decision memory
- ├─ AutoDecisionPolicy   — pure auto-mode verdict rules (thresholds; no fallback verdict)
- ├─ ApprovalFlow         — shared allow-list → model → user/auto decision flow
- ├─ ToolGate (abstract, template method) — safe pass-through + delegation
- │    ├─ BashToolGate    — command analysis, cd-prefix cwd, native delegation
- │    └─ EvalToolGate    — code analysis (subprocess intent), native delegation
- ├─ EvalCodeBehaviorAnalyzer — static process and file-write intent checks
- └─ ProcInputGuard           — tracked OMP interactive service stdin
-```
-
-`ToolGate` defines the invariant gate flow (safe pass-through → `ApprovalFlow` → delegate). `ApprovalFlow` owns remembered decisions, the headless policy, model analysis, the interactive dialog, and auto-mode decisions; protected-path writes use it directly. Each concrete gate implements three hooks — `analyze()` / `buildKey()` / `delegate()` — plus its schema and subject extraction. Adding a new covered tool means adding one subclass, not touching the pipeline. Collaborators are injected as narrow interfaces (`AllowListLike`, `ModelInvokerLike`, `LoggerLike`), so the branch matrix is unit-testable without a running host.
+See the [project layout](#project-layout) and [contributor guide](CONTRIBUTING.md) for the code behind these steps.
 
 ## Model risk analysis in 3.0
 
@@ -121,7 +82,7 @@ Pi uses `ctx.modelRegistry.complete` or `classify`. OMP uses `@oh-my-pi/pi-ai` w
 
 **Migration from 2.x**. Review your model selector, especially on Pi. The old `@tiny` → `@smol` → `@default` retry chain has been retired. `rpcIdleTimeoutMs` is ignored and preserved when other settings are saved. `analysisTimeoutMs` now covers the entire review. A partial positive response never authorizes an operation.
 
-Both native APIs receive the session context, detected behavior labels, and the exact command or code as untrusted evidence. They return typed choices for risk (`low`/`medium`/`high`) and recommendation (`allow`/`deny`); auto mode passes valid results through `AutoDecisionPolicy`. Native results do not include chat summaries or details.
+Native classifier and judge APIs receive the configured conversation excerpts, detected behavior labels and review subject as untrusted evidence. They return typed choices for risk (`low`/`medium`/`high`) and recommendation (`allow`/`deny`); auto mode passes valid results through `AutoDecisionPolicy`. Native results do not include chat summaries or details.
 
 For example, OMP 18.10+ can use `openrouter/openai/gpt-6-luna-decisions`. Pi requires a registered classifier model, such as `openai/gpt-6-luna` with `OPENAI_API_KEY` or OpenRouter's TypeSafe Jev classifier. Use the exact `provider/model-id` exposed by that host; Pi's current OpenRouter classifier catalog does not list the OpenAI Decisions model.
 
@@ -168,7 +129,7 @@ Static analysis decides what evidence to hand the model. When a target cannot be
 - A leading `cd <path>` inside `!cmd`/`%%bash` is resolved against the effective base cwd; sensitive targets require your confirmation. Unresolved expansion or a target that is not an existing directory leaves the shell cwd unknown and routes later relative operations to review; no remembered decision is offered. Later absolute sensitive targets are still checked.
 - Destructive payloads combined with spawn intent always require your confirmation. A plain spawn such as `Bun.spawn(["ls"])` stays reviewable.
 - OMP package-manager magic cells (`%pip install`, `%bun add`) count as spawn intent and stay reviewable; their package specifiers are not scanned as shell commands.
-- Eval approvals offer session-allow only. OMP native kernel state, output truncation, cancellation, and cell results remain with the native Eval tool.
+- Eval approvals can be remembered for the current session only. OMP native kernel state, output truncation, cancellation, and cell results remain with the native Eval tool.
 
 ### 3. Process-launch behavior analysis
 
@@ -191,6 +152,8 @@ Force-push to a protected branch is reviewed by the model, distinct from these c
 - `**/id_rsa`, `**/id_ed25519`, `**/*.pem`, `**/*.key`, `**/*.p12`, `**/*.kdbx`
 - `**/auth.json`, `**/.config/gh/hosts.yml`, `**/.config/gcloud/**`
 
+**Review privacy in 3.0.** For direct file tools, the reviewer receives the tool name, flagged paths and risk labels by default. It cannot assess the withheld change itself. Auto mode can act on this path-only review. Set `shareProtectedContent` to `true` to include up to 4,000 characters of the requested change and allow session excerpts. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
+
 Matching is **symlink-aware** for file paths. `apply_patch` targets are extracted from patch headers; `edit` uses the host's derived `path`/`paths`; `ast_edit` checks explicit `paths` before its staged preview.
 
 OMP Eval's `write(path, content)` helper writes directly from the retained runtime and does not emit a `write` tool call. Smart Approve checks literal targets for `write`, `Bun.write`, `writeFile`, and `open(..., "w"/"a"/"x")`. A protected literal target goes through the same review flow as file tools: model analysis first, then the interactive dialog or a valid auto verdict. A computed target is also reviewed, not automatically allowed; headless calls without a valid verdict are blocked.
@@ -199,12 +162,13 @@ OMP Eval's `write(path, content)` helper writes directly from the retained runti
 
 ### 5. Decision memory
 
-The interactive dialog offers three choices (two for eval):
+The interactive dialog lists the scopes available for each operation. Eval omits permanent approval.
 
 | Option | Storage | Lifetime |
 |---|---|---|
-| Allow for this session | In-memory `Set<string>` | Cleared on restart |
-| Always allow | `~/.omp/agent/smart-approve-allow.json` | Persists across restarts |
+| Allow once | None | Current call only |
+| Allow for this session | In memory | Cleared on session switch or shutdown |
+| Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
 Keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
@@ -213,7 +177,7 @@ Remembered decisions are checked before model analysis and apply to every flagge
 
 ### 6. Critical behaviors that always require your confirmation
 
-These behaviors have no auto verdict and no static block: the model analysis is shown as advice, the dialog lets you choose session-allow / permanent-allow / deny, and a headless session blocks because nobody can confirm. Bash rules apply to command text; Eval launch/payload rules apply when process-spawn intent is detected.
+These behaviors have no auto verdict and no static block: the model analysis is shown as advice, the dialog lets you choose allow once / allow for this session / always allow (when available) / deny, and a headless session blocks because nobody can confirm. Bash rules apply to command text; Eval launch/payload rules apply when process-spawn intent is detected.
 
 - Privilege escalation (`sudo`, `doas`)
 - Recursive force delete (`rm -rf` variants, including `rm -r -f` and long forms) when any target is outside the session root and outside temp/cache dirs. Literal paths strictly inside the session root are reviewable; literal paths strictly inside `/tmp`, `/var/tmp`, `/var/folders`, `~/.cache`, `~/Library/Caches`, and package-manager caches stay zero-interruption. The session root itself, temp roots, globs, variables, `..` escapes, and symlinks resolving outside remain critical
@@ -265,6 +229,8 @@ The extension never executes shell commands or Eval cells itself. OMP's same-nam
 
 ## Install
 
+The npm command below installs the published version. To try this development branch, [build the checkout](CONTRIBUTING.md) and load its `dist/index.js` through your host.
+
 ```sh
 npm install smart-approve
 ```
@@ -272,15 +238,12 @@ npm install smart-approve
 Then configure OMP to load the extension:
 
 ```yaml
-# ~/.omp/agent/config.yml   (or ~/.pi/agent/config.yml for pi-agent)
+# ~/.omp/agent/config.yml
 extensions:
   - smart-approve
-tools:
-  approvalMode: yolo
 ```
 
-- `tools.approvalMode: yolo` — auto-approve safe operations; this extension is the sole gate for dangerous ones
-- `extensions: [smart-approve]` — load the extension from `node_modules`
+The host’s built-in approval settings remain independent. On Pi, load the extension through its package or extension settings.
 
 OMP wraps Bash/Eval by name and delegates to their native implementations; Pi keeps its native tools and authorizes them before execution. Restart the host after installing or editing.
 
@@ -303,6 +266,7 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
     "**/id_rsa", "**/id_ed25519", "**/auth.json"
   ],
   "llmAnalysis": true,
+  "shareProtectedContent": false,
   "rememberDecisions": true,
   "contextMaxChars": 3000,
   "analysisTimeoutMs": 30000,
@@ -310,7 +274,7 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
 }
 ```
 
-The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is accepted and preserved for compatibility, but it no longer affects decisions. Without a usable model verdict, a UI session asks the user and a headless session blocks. No configuration migration is required.
+The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is accepted and preserved for compatibility, but it no longer affects decisions. Without a usable model verdict, a UI session asks the user and a headless session blocks. Check the model selector and protected-file review settings when upgrading from 2.x.
 
 | Field | Default | Description |
 |---|---|---|
@@ -323,7 +287,8 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `protectedPaths` | 20+ built-in patterns | Glob patterns checked for write/edit/apply_patch/ast_edit and literal Eval helper writes. A match enters the normal review flow; system-sensitive files/devices always require your confirmation even when empty |
 | `llmAnalysis` | `true` | Whether to invoke the model for risk analysis; `false` = static rules only. Reviewable operations then have no model verdict: a UI session asks the user and a headless session blocks |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
-| `contextMaxChars` | `3000` | Max chars of session context to feed the model |
+| `shareProtectedContent` | `false` | Include requested edits and allow history excerpts in direct protected-file reviews |
+| `contextMaxChars` | `3000` | Total conversation excerpt budget across the original task and recent assistant messages. Zero skips history for all reviews |
 | `analysisTimeoutMs` | `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 
@@ -369,7 +334,7 @@ Session grants expire on shutdown or session switch (new, fork, resume). Switchi
 ## Project layout
 
 Start in `src/index.ts` for registration, capability selection and session lifecycle.
-Tests live beside the production modules and run with `bun test src`.
+Tests live beside the production modules and run with `bun test src`. See [CONTRIBUTING.md](CONTRIBUTING.md) for build instructions and test boundaries.
 
 | Directory | Responsibility |
 |---|---|

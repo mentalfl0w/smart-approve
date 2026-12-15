@@ -16,6 +16,7 @@ function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveCo
     coverage: { eval: true },
     protectedPaths: [],
     llmAnalysis: true,
+    shareProtectedContent: false,
     rememberDecisions: true,
     contextMaxChars: 3000,
     analysisTimeoutMs: 30_000,

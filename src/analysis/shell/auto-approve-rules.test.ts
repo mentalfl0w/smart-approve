@@ -76,7 +76,7 @@ test("deny rules become reviewable behaviors, not forced confirmations", () => {
 });
 
 test("critical checks still override the rule table", () => {
-  const rmWorkspace = analyzeCommand("rm -rf build");
+  const rmWorkspace = analyzeCommand("rm -rf build", "/work/project");
   assert.ok(rmWorkspace.behaviors.includes("recursive-force-delete-workspace"));
   assert.equal(rmWorkspace.requiresUserApproval, false);
 

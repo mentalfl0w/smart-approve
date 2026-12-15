@@ -68,6 +68,8 @@ export interface ApprovalRequest {
   subjectLabel: string;
   /** Subject used by the model prompt. */
   promptSubject: string;
+  /** Some reviews must omit conversation excerpts even when globally enabled. */
+  includeContext?: boolean;
   promptSubjectLabel: string;
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
@@ -223,8 +225,9 @@ export class ApprovalFlow {
 
     beginAnalysisStatus(ctx, t.analyzing);
     try {
-      const sessionCtx = contextGatherer.gather(ctx, config.contextMaxChars);
-      const contextSection = contextGatherer.format(sessionCtx, t);
+      const contextSection = request.includeContext !== false && config.contextMaxChars > 0
+        ? contextGatherer.format(contextGatherer.gather(ctx, config.contextMaxChars), t)
+        : "";
       logger.log(
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
