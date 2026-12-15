@@ -122,6 +122,7 @@ for (const mode of ["interactive", "auto"] as const) {
     const memory = new AllowList(storage);
     assert.ok(memory.rememberPermanent("write", ["first/.env"], dir));
     h.deps.config.mode = mode;
+    h.deps.config.shareProtectedContent = true;
     let evidence = "";
     h.deps.modelInvoker.analyze = async subject => {
       evidence = subject;
@@ -133,7 +134,7 @@ for (const mode of ["interactive", "auto"] as const) {
       return h.deps.t.permanentAllow;
     };
     const result = await gate.authorize({
-      toolName: "write", input: { paths: ["first/.env", "second/.env"] },
+      toolName: "write", input: { paths: ["first/.env", "second/.env"], content: "sample" },
     }, h.ctx);
     assert.ok(result?.block);
     assert.equal(result.reason, h.deps.t.grantRevoked);

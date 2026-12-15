@@ -26,7 +26,7 @@ Covered execution surfaces:
 |---|---|---|
 | `bash` | OMP: same-name wrapper with native schema; Pi: `tool_call` gate | command analysis + model review + user decision or valid auto verdict |
 | `eval` | OMP: same-name wrapper with native schema; Pi: `tool_call` gate when present | static subprocess, host-tool invocation, and protected-file-write analysis + model review |
-| `write` / `edit` / `apply_patch` / `ast_edit` | `tool_call` target matching | system-sensitive files/devices always require your confirmation; configured protected paths enter the same review flow |
+| `write` / `edit` / `apply_patch` / `ast_edit` | `tool_call` target matching | system-sensitive targets and path-only reviews require your confirmation |
 | `write proc://<name>` (OMP) | `tool_call` check for tracked interactive services | shell input always gated; Python/JavaScript also gated when Eval coverage is enabled; reviewed by the same flow |
 
 Operations with nothing flagged for review pass through with **zero interruption**. OMP's same-name Bash/Eval wrappers analyze the effective parameters and delegate to the native tools, so native background, PTY, service, kernel, cancellation, and result behavior stays intact.
@@ -51,7 +51,9 @@ A pending review can use an automatic verdict only if it starts and finishes in 
 | `interactive` (default) | Model analysis is shown in a dialog; you choose allow once / allow for this session / always allow (when available) / deny. A missing verdict is shown in the dialog; the decision still belongs to you |
 | `auto` | A valid model verdict decides ordinary flagged operations by default. Set `autoAskOnDeny: true` to ask you when it would block. Critical operations and missing verdicts still ask when a UI is available |
 
-Configured protected-path writes go through the same flow: model analysis first, then the interactive dialog or a valid auto verdict. Matching a protected path is not by itself a mandatory human prompt. Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments always require your confirmation in every mode. Recursive deletes inside the project, `/etc/passwd` reads, high-risk executables (`curl`, `ssh`, …), interpreter inline code, and ordinary `chmod`/`chown` are reviewable: the model verdict applies in auto mode, and interactive mode still asks.
+For direct writes to protected files, a path alone cannot authorize a change. An existing human grant still applies. Otherwise the default is to ask you or block without a UI. [Sharing the proposed change](#4-protected-paths-and-eval-file-writes) makes ordinary protected writes eligible for automatic decisions.
+
+Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments always require your confirmation in every mode. Recursive deletes inside the project, `/etc/passwd` reads, high-risk executables (`curl`, `ssh`, …), interpreter inline code, and ordinary `chmod`/`chown` are reviewable: the model verdict applies in auto mode, and interactive mode still asks.
 
 Headless/subagent sessions have no human to ask. Interactive mode blocks reviewable operations. Auto mode uses valid model verdicts for ordinary flagged operations only when `autoInHeadless` is enabled; with no valid verdict — or when `autoInHeadless` is disabled — the operation is blocked. Critical operations always block in a headless session, because no one can confirm them.
 
@@ -95,7 +97,7 @@ See the [project layout](#project-layout) and [contributor guide](CONTRIBUTING.m
 
 ## Model risk analysis in 3.0
 
-Set `"llmAnalysis": "auto-only"` to skip advisory calls. Interactive reviews and critical operations then go straight to a person, without collecting conversation excerpts. Ordinary auto reviews still use the model and the same risk threshold. A headless session still needs `autoInHeadless` enabled to use any model verdict.
+Set `"llmAnalysis": "auto-only"` to skip advisory calls. Interactive reviews, path-only file reviews and critical operations then go straight to a person, without collecting conversation excerpts. Ordinary auto reviews still use the model and the same risk threshold. A headless session still needs `autoInHeadless` enabled to use any model verdict.
 
 When enabled for an operation, the extension sends a single review prompt without tools through the host SDK. The plugin creates no RPC child. The host provider still controls network access, credentials and internal routing.
 
@@ -179,7 +181,7 @@ Force-push to a protected branch is reviewed by the model, distinct from these c
 - `**/id_rsa`, `**/id_ed25519`, `**/*.pem`, `**/*.key`, `**/*.p12`, `**/*.kdbx`
 - `**/auth.json`, `**/.config/gh/hosts.yml`, `**/.config/gcloud/**`
 
-**Review privacy in 3.0.** For direct file tools, the reviewer receives the tool name, flagged paths and risk labels by default. It cannot assess the withheld change itself. Auto mode can act on this path-only review. Set `shareProtectedContent` to `true` to include up to 4,000 characters of the requested change and allow session excerpts. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
+**Review privacy in 3.0.** For direct file tools, the reviewer receives the tool name, flagged paths and risk labels by default. A path-only review is advisory even in `auto` mode. Without a UI, an unapproved path-only write blocks before contacting the model. Set `shareProtectedContent` to `true` only if you accept sending up to 4,000 characters of the proposed change and session excerpts to your reviewer. This also enables automatic decisions on ordinary protected writes when a change is available. Missing or unreadable changes still require confirmation. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
 
 Matching is **symlink-aware** for file paths. `apply_patch` targets are extracted from patch headers; `edit` uses the host's derived `path`/`paths`; `ast_edit` checks explicit `paths` before its staged preview.
 
@@ -293,7 +295,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `protectedPaths` | Built-in list | Glob patterns checked for write/edit/apply_patch/ast_edit and literal Eval helper writes. A match enters the normal review flow; system-sensitive files/devices always require your confirmation even when empty |
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
-| `shareProtectedContent` | `false` | Include requested edits and allow history excerpts in direct protected-file reviews |
+| `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
 | `contextMaxChars` | `3000` | Total conversation excerpt budget across the original task and recent assistant messages. Zero skips history for all reviews |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |

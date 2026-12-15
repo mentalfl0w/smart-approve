@@ -18,7 +18,8 @@ export function formatReviewBody(
   t: I18n,
 ): string {
   const lines: string[] = [];
-  if (request.requiresUserApproval) lines.push(t.requiresUserDecisionNote);
+  if (request.manualReview === "critical") lines.push(t.requiresUserDecisionNote);
+  if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
   if (options.reviewNote) lines.push(options.reviewNote);
   lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
   if (options.remember) {
@@ -29,7 +30,7 @@ export function formatReviewBody(
 
   if (!options.enabled) lines.push(t.decisionSourceAnalysisDisabled);
   else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
-  else if (!request.requiresUserApproval) lines.push(t.modelAdvice);
+  else if (!request.manualReview) lines.push(t.modelAdvice);
   if (analysis?.risk) lines.push(`${t.risk}: ${analysis.risk}`);
   if (analysis?.recommend) lines.push(`${t.recommend}: ${analysis.recommend}`);
   if (analysis?.summary) lines.push(`${t.summary}: ${analysis.summary}`);

@@ -407,7 +407,7 @@ test("auto mode protected-path review blocks headless when no verdict exists", a
   await withTemporaryHome(async (home) => {
     fs.writeFileSync(
       path.join(home, ".omp", "agent", "smart-approve.json"),
-      JSON.stringify({ mode: "auto", autoInHeadless: true, llmAnalysis: false }),
+      JSON.stringify({ mode: "auto", autoInHeadless: true, llmAnalysis: false, shareProtectedContent: true }),
     );
     const host = makeHost([
       builtin("bash", { native: "bash" }),

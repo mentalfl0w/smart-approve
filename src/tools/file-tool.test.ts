@@ -68,3 +68,35 @@ test("auto-only skips building the change excerpt for a mandatory human review",
   assert.equal(h.calls.selectBodies.length, 1);
   assert.equal(result?.block, true);
 });
+
+test("path-only auto reviews require a human even with a positive model verdict", async () => {
+  const h = makeHarness({ mode: "auto", autoInHeadless: true });
+  const files = new FileToolGate(h.deps, new ProtectedPathMatcher());
+  const event = { toolName: "write", input: { path: ".env", content: "private fixture" } };
+  h.selectResult = h.deps.t.deny;
+  assert.ok((await files.authorize(event, h.ctx))?.block);
+  assert.equal(h.calls.analyze, 1);
+  assert.ok(h.calls.selectBodies[0].includes(h.deps.t.pathOnlyReview));
+  assert.doesNotMatch(h.calls.selectBodies[0], /private fixture/);
+  h.selectResult = h.deps.t.sessionAllow;
+  assert.equal(await files.authorize(event, h.ctx), undefined);
+  h.ctx.hasUI = false;
+  assert.equal(await files.authorize(event, h.ctx), undefined);
+  assert.equal(h.calls.analyze, 2);
+});
+
+test("headless auto reviews require actual shared changes, not just the sharing flag", async () => {
+  for (const shareProtectedContent of [false, true]) {
+    const h = makeHarness({ mode: "auto", autoInHeadless: true, shareProtectedContent }, { hasUI: false });
+    const files = new FileToolGate(h.deps, new ProtectedPathMatcher());
+    for (const content of [undefined, null, "", [], {}, { toJSON() { throw new Error("invalid"); } }]) {
+      const result = await files.authorize({ toolName: "write", input: { path: ".env", content } }, h.ctx);
+      assert.ok(result?.block);
+      assert.ok(result.reason.includes(h.deps.t.pathOnlyReview));
+    }
+    assert.equal(h.calls.analyze, 0);
+    const result = await files.authorize({ toolName: "write", input: { path: ".env", content: "sample" } }, h.ctx);
+    assert.equal(!!result?.block, !shareProtectedContent);
+    assert.equal(h.calls.analyze, shareProtectedContent ? 1 : 0);
+  }
+});

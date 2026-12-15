@@ -2,6 +2,7 @@ import type { I18n } from "../i18n";
 import type { ToolCallEvent, ExtensionCtx } from "../types";
 import type { ProtectedPathMatcher } from "../analysis/paths";
 import { inspectWrite, describePath } from "../analysis/write-scope";
+import { reviewPlan, usesModel } from "../approval/policy";
 import { sessionIdOf } from "../runtime/session";
 import { ApprovalFlow, type ApprovalDeps } from "../approval/flow";
 
@@ -52,11 +53,14 @@ function readRequestedChange(event: ToolCallEvent): string | undefined {
     event.input.ops,
   ];
   for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate.trim()) return candidate;
-    if (candidate === undefined) continue;
+    if (typeof candidate === "string") {
+      if (candidate.trim()) return candidate;
+      continue;
+    }
+    if (!candidate || typeof candidate !== "object") continue;
     try {
       const serialized = JSON.stringify(candidate);
-      if (serialized && serialized !== "{}" && serialized !== "[]") return serialized;
+      if (serialized && serialized !== "null" && serialized !== "{}" && serialized !== "[]") return serialized;
     } catch {
       // Non-serializable input; the target list still identifies the review.
     }
@@ -68,7 +72,7 @@ function readRequestedChange(event: ToolCallEvent): string | undefined {
 function formatProtectedReviewSubject(
   event: ToolCallEvent,
   targets: string[],
-  shareContent: boolean,
+  change: string | undefined,
   t: I18n,
 ): string {
   const lines = [
@@ -76,14 +80,11 @@ function formatProtectedReviewSubject(
     `${t.targets}:`,
     ...targets.map((target) => `- ${target}`),
   ];
-  if (!shareContent) return [...lines, "", t.contentWithheld].join("\n");
-  const change = readRequestedChange(event);
-  if (change) {
-    const clipped = change.length > MAX_REVIEW_CHANGE_CHARS
-      ? `${change.slice(0, MAX_REVIEW_CHANGE_CHARS)}\n... (truncated)`
-      : change;
-    lines.push("", `${t.requestedChange}:`, clipped);
-  }
+  if (!change) return [...lines, "", t.contentWithheld].join("\n");
+  const clipped = change.length > MAX_REVIEW_CHANGE_CHARS
+    ? `${change.slice(0, MAX_REVIEW_CHANGE_CHARS)}\n... (truncated)`
+    : change;
+  lines.push("", `${t.requestedChange}:`, clipped);
   return lines.join("\n");
 }
 
@@ -113,23 +114,29 @@ export class FileToolGate {
     const t = this.deps.t;
     const targets = needsReview.map(describePath);
     const targetLabel = targets.join("\n");
-    const requiresUserApproval = needsReview.some(write => write.system);
-    const title = requiresUserApproval
+    const system = needsReview.some(write => write.system);
+    // Use the same evidence for policy and prompting. Opting in to sharing
+    // cannot make an absent or unserializable change reviewable by a model.
+    const plan = reviewPlan(config, ctx.hasUI === true, system);
+    const share = config.shareProtectedContent && usesModel(config.llmAnalysis, plan);
+    const change = share ? readRequestedChange(event) : undefined;
+    const pathOnly = !config.shareProtectedContent || (share && change === undefined);
+    const title = system
       ? t.systemSensitivePathLabel
       : t.confirmPathTitle(
         targets.length === 1 ? targets[0] : t.fileCount(targets.length),
       );
-    const behaviorLabels = requiresUserApproval
+    const behaviorLabels = system
       ? [t.systemSensitivePathBehavior, t.protectedPathBehavior]
       : [t.protectedPathBehavior];
     const outcome = await this.approvalFlow.decide(
       {
         toolName: event.toolName,
-        label: requiresUserApproval ? t.systemSensitivePathLabel : t.protectedPathLabel,
+        label: system ? t.systemSensitivePathLabel : t.protectedPathLabel,
         subjectLabel: t.filePath,
-        promptSubject: () => formatProtectedReviewSubject(event, targets, config.shareProtectedContent, t),
+        promptSubject: () => formatProtectedReviewSubject(event, targets, change, t),
         writes,
-        includeContext: config.shareProtectedContent === true,
+        includeContext: change !== undefined,
         promptSubjectLabel: t.filePath,
         displaySubject: targetLabel,
         behaviorLabels,
@@ -138,7 +145,7 @@ export class FileToolGate {
         cwd,
         rememberScope: "both",
         title,
-        requiresUserApproval,
+        manualReview: system ? "critical" : pathOnly ? "path-only" : undefined,
       },
       ctx,
       ctx.signal,

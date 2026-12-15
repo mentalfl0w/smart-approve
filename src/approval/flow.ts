@@ -84,9 +84,8 @@ export interface ApprovalRequest {
   rememberScope: "session" | "both";
   /** Overrides the default "Dangerous command" dialog title. */
   title?: string;
-  /** Critical behavior: only the user may decide.  Auto-mode verdicts are
-   *  shown as advice but never applied; without a UI the call blocks. */
-  requiresUserApproval?: boolean;
+  /** Only a person can approve these requests. A model verdict is advisory. */
+  manualReview?: "critical" | "path-only";
 }
 
 export type ApprovalSource =
@@ -145,7 +144,7 @@ export class ApprovalFlow {
     signal = reviewSignal(signal, ctx.signal, lifetime, this.deps.reviewSettingsSignal?.());
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
-    const plan = () => reviewPlan(config, ctx.hasUI === true, request.requiresUserApproval === true, initialMode);
+    const plan = () => reviewPlan(config, ctx.hasUI === true, request.manualReview !== undefined, initialMode);
     const remember = config.rememberDecisions && request.grants.length > 0;
 
     // Recheck after waiting. Only an explicit grant covering every target
@@ -202,7 +201,7 @@ export class ApprovalFlow {
     const { t, logger } = this.deps;
     logger.log(`${request.toolName}: blocked (no UI, ${reason})`);
     const sources = {
-      mandatory: t.decisionSourceMandatoryReview,
+      mandatory: request.manualReview === "path-only" ? t.pathOnlyReview : t.decisionSourceMandatoryReview,
       interactive: t.decisionSourceNoUI,
       "headless-disabled": t.decisionSourceAutoHeadless,
     };

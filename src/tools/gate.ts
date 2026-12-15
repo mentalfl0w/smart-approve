@@ -166,7 +166,7 @@ export abstract class ToolGate {
         grants: analysis.memoryEligible === false ? [] : [scopedKey],
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
-        requiresUserApproval: analysis.requiresUserApproval,
+        manualReview: analysis.requiresUserApproval ? "critical" : undefined,
       },
       ctx,
       signal,
