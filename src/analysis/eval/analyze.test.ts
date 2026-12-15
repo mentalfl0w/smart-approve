@@ -18,7 +18,7 @@ const UNRESOLVED_SHELL_CWD = "eval-unresolved-shell-cwd";
 const EXTERNAL_SOURCE = "eval-external-source";
 const MCP = "eval-mcp-tool-invocation";
 const DYNAMIC_HOST = "eval-dynamic-host-tool-invocation";
-const EMPTY = { behaviors: [], labels: [], requiresUserApproval: false, denyTier: false } as const;
+const EMPTY = { behaviors: [], labels: [], requiresUserApproval: false } as const;
 
 // ── Bun JS spawn APIs ────────────────────────────────────────────────
 
@@ -43,7 +43,6 @@ test("flags Bun.spawn and Bun.spawnSync", () => {
   const spawn = analyzer.analyze('Bun.spawn(["ls", "-la"]);');
   assert.deepEqual(spawn.behaviors, [SPAWN]);
   assert.equal(spawn.requiresUserApproval, false);
-  assert.equal(spawn.denyTier, false);
   assert.deepEqual(analyzer.analyze('Bun.spawnSync(["pwd"]);').behaviors, [SPAWN]);
 });
 
@@ -220,7 +219,6 @@ test("requires approval for legacy high-risk process targets when spawn intent i
     assert.ok(result.behaviors.includes(SPAWN), code);
     assert.ok(result.behaviors.includes(RISK), code);
     assert.equal(result.requiresUserApproval, mandatory, code);
-    assert.equal(result.denyTier, false, code);
   }
 
   const ddDevice = analyzer.analyze('subprocess.run("dd if=/dev/zero of=/dev/sda")');
@@ -252,7 +250,6 @@ test("safe executables with high-risk-looking arguments stay reviewable", () => 
     const result = analyzer.analyze(code);
     assert.deepEqual(result.behaviors, [SPAWN], code);
     assert.equal(result.requiresUserApproval, false, code);
-    assert.equal(result.denyTier, false, code);
   }
 });
 
@@ -264,7 +261,6 @@ test("requires approval for account-file references in spawned arguments", () =>
     const result = analyzer.analyze(code);
     assert.ok(result.behaviors.includes(RISK), code);
     assert.equal(result.requiresUserApproval, true, code);
-    assert.equal(result.denyTier, false, code);
   }
 
   const passwd = analyzer.analyze("Bun.$`cat /etc/passwd`");
@@ -281,7 +277,6 @@ test("recursive force deletion in spawned commands requires approval outside tem
     const result = analyzer.analyze(code);
     assert.deepEqual(result.behaviors, [SPAWN, RISK], code);
     assert.equal(result.requiresUserApproval, true, code);
-    assert.equal(result.denyTier, false, code);
   }
 
   for (const code of [
@@ -295,7 +290,6 @@ test("recursive force deletion in spawned commands requires approval outside tem
     const result = analyzer.analyze(code);
     assert.deepEqual(result.behaviors, [SPAWN], code);
     assert.equal(result.requiresUserApproval, false, code);
-    assert.equal(result.denyTier, false, code);
   }
 
   for (const code of [
@@ -320,7 +314,6 @@ test("requires approval for static chdir into sensitive system directories", () 
     const result = analyzer.analyze(`process.chdir(${JSON.stringify(directory)});`);
     assert.ok(result.behaviors.includes(CWD), directory);
     assert.equal(result.requiresUserApproval, true, directory);
-    assert.equal(result.denyTier, false, directory);
   }
 
   const python = analyzer.analyze('os.chdir("/etc/../etc")');
@@ -439,7 +432,7 @@ test("failed shell cd leaves cwd unknown and requires confirmation", () => {
   );
   assert.ok(relative.behaviors.includes(UNRESOLVED_SHELL_CWD));
   assert.equal(relative.requiresUserApproval, false);
-  assert.equal(relative.requiresConfirmation, true);
+  assert.equal(relative.memoryEligible, false);
 
   const absolute = analyzer.analyze(
     "!cd missing; cd /etc; touch marker",
@@ -460,7 +453,7 @@ test("unresolved shell cd requires confirmation", () => {
   );
   assert.ok(result.behaviors.includes(UNRESOLVED_SHELL_CWD));
   assert.equal(result.requiresUserApproval, false);
-  assert.equal(result.requiresConfirmation, true);
+  assert.equal(result.memoryEligible, false);
 });
 
 test("external Python source requires confirmation instead of silent execution", () => {
@@ -468,7 +461,7 @@ test("external Python source requires confirmation instead of silent execution",
     const result = analyzer.analyze(code, "py");
     assert.deepEqual(result.behaviors, [EXTERNAL_SOURCE]);
     assert.equal(result.requiresUserApproval, false);
-    assert.equal(result.requiresConfirmation, true);
+    assert.equal(result.memoryEligible, false);
   }
 });
 
@@ -514,7 +507,6 @@ test("ordinary script and service launches remain reviewable", () => {
     const result = analyzer.analyze(code);
     assert.deepEqual(result.behaviors, [SPAWN], code);
     assert.equal(result.requiresUserApproval, false, code);
-    assert.equal(result.denyTier, false, code);
   }
 });
 
@@ -528,7 +520,6 @@ test("package-manager magic cells count as spawn intent and stay reviewable", ()
     const result = analyzer.analyze(code);
     assert.deepEqual(result.behaviors, [SPAWN], code);
     assert.equal(result.requiresUserApproval, false, code);
-    assert.equal(result.denyTier, false, code);
   }
 });
 
@@ -795,9 +786,8 @@ test("flags direct MCP tool calls in JS and Python", () => {
   for (const [code, language] of cases) {
     const r = analyzer.analyze(code, language);
     assert.ok(r.behaviors.includes(MCP), code);
-    assert.equal(r.denyTier, true, code);
     assert.equal(r.requiresUserApproval, false, code);
-    assert.equal(r.requiresConfirmation, undefined, code);
+    assert.notEqual(r.memoryEligible, false, code);
   }
 });
 
@@ -832,7 +822,6 @@ test("flags OMP MCP namespace calls recognized from the host inventory", () => {
   for (const [code, language] of cases) {
     const r = analyzer.analyze(code, language, undefined, undefined, MCP_NAMESPACE_CONTEXT);
     assert.ok(r.behaviors.includes(MCP), code);
-    assert.equal(r.denyTier, true, code);
     assert.equal(r.requiresUserApproval, false, code);
   }
 });
@@ -852,7 +841,6 @@ test("requires confirmation for dynamic host-tool and namespace dispatch", () =>
   for (const [code, language] of cases) {
     const r = analyzer.analyze(code, language, undefined, undefined, MCP_NAMESPACE_CONTEXT);
     assert.ok(r.behaviors.includes(DYNAMIC_HOST), code);
-    assert.equal(r.requiresConfirmation, true, code);
     assert.equal(r.memoryEligible, false, code);
     assert.equal(r.requiresUserApproval, false, code);
   }

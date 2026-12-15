@@ -23,7 +23,7 @@ function isForcePush(args: string[]): boolean {
   return false;
 }
 
-/** Branches whose force push is deny-tier (regex-confident without AI). */
+/** Protected branches receive a distinct force-push review label. */
 const PROTECTED_PUSH_BRANCHES: Record<string, true> = {
   main: true, master: true, production: true, prod: true, release: true, trunk: true,
 };

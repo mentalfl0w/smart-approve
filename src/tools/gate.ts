@@ -143,11 +143,7 @@ export abstract class ToolGate {
     const subjectLabel = this.subjectDisplayLabel();
 
     // Safe operations stay zero-interruption: no model call, no dialog.
-    if (
-      analysis.behaviors.length === 0 &&
-      !analysis.requiresConfirmation &&
-      !analysis.requiresUserApproval
-    ) {
+    if (!analysis.behaviors.length && !analysis.requiresUserApproval) {
       return { allowed: true };
     }
 

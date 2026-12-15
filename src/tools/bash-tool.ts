@@ -69,8 +69,6 @@ export class BashToolGate extends ToolGate {
       : analyzeBashOperation(subject, cwd, sessionCwd);
 
     let requiresUserApproval = analysis.requiresUserApproval;
-    let denyTier = analysis.denyTier;
-    let requiresConfirmation = analysis.requiresConfirmation ?? false;
     let memoryEligible = analysis.memoryEligible !== false;
     const behaviors = [...analysis.behaviors];
     const labels = [...analysis.labels];
@@ -84,8 +82,6 @@ export class BashToolGate extends ToolGate {
         }
       }
       if (extra.requiresUserApproval) requiresUserApproval = true;
-      if (extra.denyTier) denyTier = true;
-      if (extra.requiresConfirmation) requiresConfirmation = true;
       if (extra.memoryEligible === false) memoryEligible = false;
     };
 
@@ -123,8 +119,6 @@ export class BashToolGate extends ToolGate {
     if (!chainTrusted && scanned.targets.length > 0) chainUnknown = true;
 
     if (chainUnknown) {
-      requiresConfirmation = true;
-      denyTier = true;
       // The same command text can resolve to different paths when the
       // runtime working directory changes; a remembered decision would be
       // stale, so this operation is not memory-eligible.
@@ -146,8 +140,6 @@ export class BashToolGate extends ToolGate {
       behaviors,
       labels,
       requiresUserApproval,
-      denyTier,
-      requiresConfirmation,
       memoryEligible,
     };
   }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AutoDecisionPolicy } from "./policy";
+import { AutoDecisionPolicy, reviewPlan } from "./policy";
 import type { PolicyDecision } from "./policy";
 import type { RiskAnalysis } from "../types";
 import type { SmartApproveConfig } from "../runtime/config";
@@ -78,4 +78,25 @@ test("missing or unreadable analysis returns no verdict (no regex fallback)", ()
   const blockFallback = new AutoDecisionPolicy(makeConfig({ autoFallback: "block" }));
   assert.equal(blockFallback.decide(null), null);
   assert.equal(blockFallback.decide({ summary: "text only" }), null);
+});
+
+test("review plan reserves every mandatory decision for a human", () => {
+  for (const mode of ["auto", "interactive"] as const) {
+    for (const autoInHeadless of [true, false]) {
+      for (const autoAskOnDeny of [true, false]) {
+        const config = { mode, autoInHeadless, autoAskOnDeny };
+        assert.deepEqual(reviewPlan(config, true, true), { kind: "human" });
+        assert.deepEqual(reviewPlan(config, false, true), { kind: "blocked", reason: "mandatory" });
+        assert.deepEqual(reviewPlan(config, true, false), mode === "interactive"
+          ? { kind: "human" }
+          : { kind: "auto", askOnDeny: autoAskOnDeny, askOnMissing: true });
+        const headless = reviewPlan(config, false, false);
+        if (mode === "auto" && autoInHeadless) {
+          assert.deepEqual(headless, { kind: "auto", askOnDeny: false, askOnMissing: false });
+        } else {
+          assert.equal(headless.kind, "blocked");
+        }
+      }
+    }
+  }
 });

@@ -472,7 +472,7 @@ test("bash: auto mode with llmAnalysis disabled asks the user", async () => {
   assert.match(h.calls.selectBodies[0], /model analysis is disabled/);
 });
 
-test("bash: deny-tier labels do not replace a valid model verdict", async () => {
+test("bash: a protected branch label still permits a valid model verdict", async () => {
   const h = makeHarness({ mode: "auto" });
   const r = await run(BashToolGate, h, { command: "git push --force origin main" });
   assert.equal(r.content[0].text, "native-run");
@@ -590,4 +590,43 @@ test("allow once delegates the current call without granting access to a repeat"
     assert.equal(h.calls.delegate, 1);
     assert.equal(h.calls.selectBodies.length, 2);
   }
+});
+
+test("an in-flight review uses the stricter mode when the operator changes it", async () => {
+  for (const mode of ["auto", "interactive"] as const) {
+    const h = makeHarness({ mode });
+    h.deps.modelInvoker.analyze = async () => {
+      h.deps.config.mode = mode === "auto" ? "interactive" : "auto";
+      return { risk: "low", recommend: "allow" };
+    };
+    h.selectResult = "Deny";
+    await run(BashToolGate, h, { command: "git push -f origin main" });
+    assert.equal(h.calls.selectBodies.length, 1);
+    assert.equal(h.calls.delegate, 0);
+  }
+});
+
+test("a pending automatic approval stops when interactive mode needs an unavailable UI", async () => {
+  const h = makeHarness({ mode: "auto", autoInHeadless: true }, { hasUI: false });
+  h.deps.modelInvoker.analyze = async () => {
+    h.deps.config.mode = "interactive";
+    return { risk: "low", recommend: "allow" };
+  };
+  const result = await run(BashToolGate, h, { command: "git push -f origin main" });
+  assert.deepEqual(result.details, { blocked: true, reason: "no-ui" });
+  assert.equal(h.calls.delegate, 0);
+});
+
+test("a session changing during the dialog invalidates the answer before it is remembered", async () => {
+  const h = makeHarness();
+  let id = "first";
+  h.ctx.sessionManager = { getSessionId: () => id };
+  h.ctx.ui.select = async () => {
+    id = "second";
+    return h.deps.t.permanentAllow;
+  };
+  const result = await run(BashToolGate, h, { command: "git push -f origin main" });
+  assert.deepEqual(result.details, { aborted: true });
+  assert.equal(h.calls.delegate, 0);
+  assert.deepEqual(h.calls.permanent, []);
 });

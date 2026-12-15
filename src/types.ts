@@ -2,7 +2,7 @@
  * Smart Approve — type definitions.
  *
  * Extension API surface, tool-call event/ctx shapes, and the risk-analysis
- * result contract returned by the smol LLM.  Kept free of runtime code so
+ * result contract returned by the configured reviewer.  Kept free of runtime code so
  * every other module can import the contracts it needs without pulling in
  * side-effecting state.
  */
@@ -214,7 +214,7 @@ export interface ZodLike {
 
 // ── Domain value objects ─────────────────────────────────────────────
 
-/** Model analysis result from the smol LLM. */
+/** Model analysis result from the configured reviewer. */
 export interface RiskAnalysis {
   risk?: string;
   summary?: string;
@@ -222,28 +222,17 @@ export interface RiskAnalysis {
   recommend?: string;
 }
 
-/** A detected risky behavior with localized labels. */
-export interface Behavior {
-  id: string;
-  label: { en: string; zh: string };
-}
-
-/** Composite danger analysis for a bash command. */
+/** Static evidence for a tool call. Any behavior triggers review.
+ * Only requiresUserApproval reserves the decision for a human. */
 export interface DangerAnalysis {
   /** Detected behavior ids (deduped). */
   behaviors: string[];
   /** Localized labels for display. */
   labels: { en: string; zh: string }[];
-  /** True if any matched behavior is in the regex-confident deny tier.  This
-   *  is evidence for review, not an automatic verdict by itself. */
-  denyTier: boolean;
   /** True if a matched behavior is critical enough that only a human may
    *  decide: auto-mode verdicts never apply, the confirmation dialog is shown
    *  whenever a UI exists, and the operation is blocked when it does not. */
   requiresUserApproval: boolean;
-  /** Statically identified as needing review even when no behavior label was
-   *  matched.  It no longer bypasses the model or the allow-list. */
-  requiresConfirmation?: boolean;
   /** False when this operation cannot be safely keyed for memorized
    *  decisions because its target depends on runtime state (for example an
    *  unresolved working directory).  The flow then offers no memory choice

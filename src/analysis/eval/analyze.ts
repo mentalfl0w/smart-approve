@@ -236,10 +236,6 @@ export class EvalCodeBehaviorAnalyzer {
     if (sensitiveCwd || shellSensitiveCwd) found.add("eval-sensitive-working-directory");
     if (shellUnresolvedCwd) found.add("eval-unresolved-shell-cwd");
 
-    const requiresConfirmation =
-      shellUnresolvedCwd ||
-      shell.dynamic || external === true ||
-      found.has("eval-dynamic-host-tool-invocation");
     if (external) found.add("eval-external-source");
 
     const requiresUserApproval =
@@ -252,14 +248,7 @@ export class EvalCodeBehaviorAnalyzer {
 
     const behaviors = [...found];
     const labels = behaviors.map((behavior) => BEHAVIORS[behavior] || makeLabel(behavior, behavior));
-    const analysis: DangerAnalysis = {
-      behaviors,
-      labels,
-      requiresUserApproval,
-      // A statically identified MCP call has no regex-level safe/unsafe verdict.
-      // When no model verdict is available, auto mode must not infer safety.
-      denyTier: found.has("eval-mcp-tool-invocation"),
-    };
+    const analysis: DangerAnalysis = { behaviors, labels, requiresUserApproval };
     // `%run` reads a file whose contents can change, an unresolved shell cwd
     // can make the same source target different paths, and a dynamic host-tool
     // dispatch resolves its target at runtime.  None of them can be safely
@@ -267,9 +256,6 @@ export class EvalCodeBehaviorAnalyzer {
     const memoryEligible = !shellUnresolvedCwd &&
       !shell.dynamic && !external &&
       !found.has("eval-dynamic-host-tool-invocation");
-    const result = requiresConfirmation
-      ? { ...analysis, requiresConfirmation: true }
-      : analysis;
-    return memoryEligible ? result : { ...result, memoryEligible: false };
+    return memoryEligible ? analysis : { ...analysis, memoryEligible: false };
   }
 }

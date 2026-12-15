@@ -15,7 +15,7 @@
 import type { AgentToolResult, ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
-import type { AutoDecisionPolicy, PolicyDecision } from "./policy";
+import { reviewPlan, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
 import type { I18n, Lang } from "../i18n";
 import { confirmWithRemember, formatAnalysis } from "./dialog";
@@ -154,67 +154,37 @@ export class ApprovalFlow {
       }
     }
 
-    const hasUI = ctx.hasUI === true;
-    const autoMode = config.mode === "auto";
-
-    // No UI means no human can confirm.  Interactive always blocks; auto
-    // blocks too unless autoInHeadless explicitly enables headless verdicts.
-    if (!hasUI && !autoMode) {
-      logger.log(`${request.toolName}: blocked (no UI, interactive mode) — ${request.label}`);
-      return this.block(request, "no-ui", t.blockedNoUI, t.decisionSourceNoUI);
-    }
-    if (!hasUI && autoMode && !config.autoInHeadless) {
-      logger.log(`${request.toolName}: blocked (no UI, autoInHeadless=false) — ${request.label}`);
-      return this.block(request, "no-ui", t.blockedNoUI, t.decisionSourceAutoHeadless);
-    }
-    // A critical behavior needs a human; without a UI no verdict can change
-    // the outcome, so do not spend a model call on it.
-    if (request.requiresUserApproval && !hasUI) {
-      logger.log(`${request.toolName}: blocked (critical behavior, no UI) — ${request.label}`);
-      return this.block(request, "no-ui", t.blockedNoUI, t.decisionSourceMandatoryReview);
-    }
+    const initialMode = config.mode;
+    const plan = () => reviewPlan(config, ctx.hasUI === true, request.requiresUserApproval === true, initialMode);
+    const initial = plan();
+    if (initial.kind === "blocked") return this.noUI(request, initial.reason);
 
     const analysis = await this.analyze(request, ctx, signal);
-    if (signal?.aborted) return this.aborted();
+    if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
 
+    const current = plan();
+    if (current.kind === "blocked") return this.noUI(request, current.reason);
     const decision = this.deps.policy.decide(analysis);
-    if (decision) {
-      logger.log(
-        `${request.toolName}: model verdict=${decision.verdict} reason=${decision.reason} — ${request.label}`,
-      );
-    } else {
-      logger.log(
-        `${request.toolName}: no usable model verdict (${config.llmAnalysis ? "analysis failed" : "analysis disabled"}) — ${request.label}`,
-      );
+    if (current.kind === "human") return this.askUser(request, analysis, decision, ctx, signal);
+    if (!decision) {
+      if (current.askOnMissing) return this.askUser(request, analysis, null, ctx, signal);
+      return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, t.decisionSourceNoVerdictNoUI);
     }
-
-    if (request.requiresUserApproval) {
-      // The model verdict is advisory here; only the user decides.
-      logger.log(`${request.toolName}: critical behavior, user decision required — ${request.label}`);
-      return this.askUser(request, analysis, decision, ctx, signal);
+    if (decision.verdict === "block" && current.askOnDeny) {
+      return this.askUser(request, analysis, decision, ctx, signal, t.autoDenyReviewNote);
     }
+    return this.applyAutoDecision(request, decision, analysis, ctx);
+  }
 
-    if (autoMode) {
-      if (decision) {
-        if (decision.verdict === "block" && hasUI && config.autoAskOnDeny) {
-          logger.log(`${request.toolName}: auto policy would block, asking user — ${request.label}`);
-          return this.askUser(request, analysis, decision, ctx, signal, t.autoDenyReviewNote);
-        }
-        return this.applyAutoDecision(request, decision, analysis, ctx);
-      }
-      if (!hasUI) {
-        logger.log(`${request.toolName}: blocked (no verdict, no UI) — ${request.label}`);
-        return this.block(
-          request,
-          "no-verdict",
-          t.blockedNoVerdictNoUI,
-          t.decisionSourceNoVerdictNoUI,
-        );
-      }
-      logger.log(`${request.toolName}: no verdict, asking user — ${request.label}`);
-    }
-
-    return this.askUser(request, analysis, decision, ctx, signal);
+  private noUI(request: ApprovalRequest, reason: NoUIReason): ApprovalOutcome {
+    const { t, logger } = this.deps;
+    logger.log(`${request.toolName}: blocked (no UI, ${reason})`);
+    const sources = {
+      mandatory: t.decisionSourceMandatoryReview,
+      interactive: t.decisionSourceNoUI,
+      "headless-disabled": t.decisionSourceAutoHeadless,
+    };
+    return this.block(request, "no-ui", t.blockedNoUI, sources[reason]);
   }
 
   /** Run the configured model.  Failures are logged and become "no verdict";
@@ -291,7 +261,7 @@ export class ApprovalFlow {
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
     const analysisText = formatAnalysis(analysis, t);
-    const sourceLine = analysisText
+    const sourceLine = decision
       ? t.decisionSourceModel(modelDetail(analysis))
       : config.llmAnalysis
         ? t.decisionSourceNoVerdict
@@ -311,6 +281,7 @@ export class ApprovalFlow {
 
     const remember = config.rememberDecisions &&
       (request.memoryKey !== null || request.remember !== undefined);
+    const sessionId = sessionIdOf(ctx);
     const outcome = await confirmWithRemember(
       ctx,
       request.title ?? t.confirmTitle(request.label),
@@ -320,7 +291,7 @@ export class ApprovalFlow {
       request.rememberScope,
       signal,
     );
-    if (signal?.aborted) return this.aborted();
+    if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
     if (!outcome.ok) {
       logger.log(`${request.toolName}: user denied — ${request.label}`);
       return {
@@ -337,7 +308,7 @@ export class ApprovalFlow {
     if (outcome.remember === "session") {
       if (request.remember) request.remember("session");
       else if (request.memoryKey !== null) {
-        allowList.rememberSession(request.toolName, request.memoryKey, request.cwd, sessionIdOf(ctx));
+        allowList.rememberSession(request.toolName, request.memoryKey, request.cwd, sessionId);
       }
     } else if (outcome.remember === "permanent") {
       if (request.remember) request.remember("permanent");

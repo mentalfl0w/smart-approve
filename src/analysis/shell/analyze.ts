@@ -219,14 +219,6 @@ const MANDATORY_REVIEW_BEHAVIORS: Record<string, true> = {
   "analysis-limit-exceeded": true,
 };
 
-/** Deny-tier behaviors: regex-confident enough to block without an LLM
- *  verdict when auto mode falls back to regex-only decisions.
- *  Mandatory-review commands never report deny tier; the human decision
- *  takes precedence. */
-const DENY_TIER_BEHAVIORS: Record<string, true> = {
-  "git-force-push-protected": true,
-};
-
 /** Normalize shell input without treating `#` inside quotes as a comment. */
 function normalize(cmd: string): string {
   return stripShellComments(cmd).trim();
@@ -453,12 +445,7 @@ export function analyzeCommand(
 
   const behaviors = [...behaviorSet];
   const labels = behaviors.map((behavior) => BEHAVIORS[behavior] || makeLabel(behavior, behavior));
-  const requiresUserApproval = behaviors.some((behavior) =>
-    behavior in MANDATORY_REVIEW_BEHAVIORS
-  );
-  const denyTier = behaviors.some((behavior) => behavior in DENY_TIER_BEHAVIORS);
-
-  return { behaviors, labels, requiresUserApproval, denyTier };
+  return { behaviors, labels, requiresUserApproval: behaviorsRequireUserApproval(behaviors) };
 }
 
 /** True when any behavior belongs to the mandatory human-confirmation set. */
@@ -480,5 +467,5 @@ export function analyzeBashOperation(command: string, cwd: string, sessionCwd: s
   const labels = behaviors === analysis.behaviors
     ? analysis.labels
     : [...analysis.labels, BEHAVIORS["sensitive-working-directory"]];
-  return { ...analysis, behaviors, labels, requiresUserApproval: true, denyTier: false };
+  return { ...analysis, behaviors, labels, requiresUserApproval: true };
 }

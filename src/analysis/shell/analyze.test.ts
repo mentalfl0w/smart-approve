@@ -32,7 +32,6 @@ test("legacy high-risk executables stay reviewable without forced confirmation",
     const result = analyzeCommand(command);
     assert.ok(result.behaviors.length > 0, `${command} must be reviewed`);
     assert.equal(result.requiresUserApproval, false, `${command} is reviewable`);
-    assert.equal(result.denyTier, false, `${command} is not a deny-tier path`);
   }
 });
 
@@ -41,13 +40,11 @@ test("textual sudo in data stays safe while sudo launches require approval", () 
     const result = analyzeCommand(command);
     assert.deepEqual(result.behaviors, [], command);
     assert.equal(result.requiresUserApproval, false, command);
-    assert.equal(result.denyTier, false, command);
   }
 
   const launch = analyzeCommand("sudo id");
   assert.ok(launch.behaviors.includes("privilege-escalation"));
   assert.equal(launch.requiresUserApproval, true);
-  assert.equal(launch.denyTier, false);
 });
 
 test("quoted commit messages and output data do not trigger command rules", () => {
@@ -79,7 +76,6 @@ test("quoted commit messages and output data do not trigger command rules", () =
     const result = analyzeCommand(command);
     assert.deepEqual(result.behaviors, [], command);
     assert.equal(result.requiresUserApproval, false, command);
-    assert.equal(result.denyTier, false, command);
   }
 });
 
@@ -373,7 +369,6 @@ test("home-root deletion is exact, not any descendant", () => {
 test("sensitive working directories require approval only outside the session root", () => {
   const outside = analyzeBashOperation("pwd", "/etc", "/work/project");
   assert.equal(outside.requiresUserApproval, true);
-  assert.equal(outside.denyTier, false);
 
   assert.deepEqual(
     analyzeBashOperation("pwd", "/work/project/subdir", "/work/project").behaviors,
@@ -427,15 +422,14 @@ test("symlinked SSH directories stay sensitive after canonicalization", () => {
   }
 });
 
-test("protected branch force-push remains deny tier, not a user-decision behavior", () => {
+test("protected branch force-push carries its own review label", () => {
   const protectedPush = analyzeCommand("git push -f origin main");
   assert.ok(protectedPush.behaviors.includes("git-force-push-protected"));
   assert.equal(protectedPush.requiresUserApproval, false);
-  assert.equal(protectedPush.denyTier, true);
 
   const featurePush = analyzeCommand("git push --force origin feature");
   assert.equal(featurePush.requiresUserApproval, false);
-  assert.equal(featurePush.denyTier, false);
+  assert.ok(!featurePush.behaviors.includes("git-force-push-protected"));
 });
 
 test("parsed command families retain destructive-operation classifications", () => {
@@ -663,7 +657,6 @@ test("restored categories report their specific approval behavior", () => {
     const result = analyzeCommand(command, "/work/project");
     assert.ok(result.behaviors.includes(behavior), command);
     assert.equal(result.requiresUserApproval, mandatory, command);
-    assert.equal(result.denyTier, false, command);
   }
 });
 test("analysis budget exhaustion requires mandatory review", () => {

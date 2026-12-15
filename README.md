@@ -26,7 +26,7 @@ In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart 
 
 ## Modes and runtime switching
 
-Two approval modes:
+A pending review can use an automatic verdict only if it starts and finishes in `auto`. If either check sees `interactive`, the operator decides. Without an available UI, that call is blocked.
 
 | Mode | Dangerous operations |
 |---|---|

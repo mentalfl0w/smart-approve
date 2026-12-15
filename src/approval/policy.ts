@@ -1,17 +1,29 @@
-/**
- * Smart Approve — auto-mode decision policy.
- *
- * Turns a parsed LLM risk analysis into a verdict when mode is "auto".
- * The policy has no fallback verdict: when the model produced no usable
- * answer, `decide()` returns null and the approval flow asks the user
- * (interactive UI) or blocks (no UI).  Operations flagged as requiring a
- * user decision never reach this policy's verdict; they always ask.
- *
- * Kept as a pure class so the matrix is unit-testable without spawning omp.
- */
-
 import type { RiskAnalysis } from "../types";
 import type { SmartApproveConfig } from "../runtime/config";
+
+export type NoUIReason = "mandatory" | "interactive" | "headless-disabled";
+
+type ReviewPlan =
+  | { kind: "blocked"; reason: NoUIReason }
+  | { kind: "human" }
+  | { kind: "auto"; askOnDeny: boolean; askOnMissing: boolean };
+
+/** Decide who may authorize this request before spending a model call.
+ * A switch to interactive takes effect immediately. A pending human review
+ * stays human even if the operator enables auto while the model is running. */
+export function reviewPlan(
+  config: Pick<SmartApproveConfig, "mode" | "autoInHeadless" | "autoAskOnDeny">,
+  hasUI: boolean,
+  mandatory: boolean,
+  initialMode = config.mode,
+): ReviewPlan {
+  if (mandatory || config.mode === "interactive" || initialMode === "interactive") {
+    return hasUI ? { kind: "human" }
+      : { kind: "blocked", reason: mandatory ? "mandatory" : "interactive" };
+  }
+  if (!hasUI && !config.autoInHeadless) return { kind: "blocked", reason: "headless-disabled" };
+  return { kind: "auto", askOnDeny: hasUI && config.autoAskOnDeny, askOnMissing: hasUI };
+}
 
 /** One resolved verdict for the auto-mode path. */
 export interface PolicyDecision {
