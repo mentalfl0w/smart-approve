@@ -1,18 +1,12 @@
-import { executableSource } from "../analysis/shell/syntax";
 import * as path from "node:path";
-import { resolveFilesystemPathCandidates } from "../analysis/paths";
-import type { ExtensionCtx, AgentToolResult, DangerAnalysis, ZodLike } from "../types";
+import type { ExtensionCtx, AgentToolResult, ZodLike } from "../types";
 import { ToolGate, type ToolUpdateCallback } from "./gate";
-import { analyzeBashOperation, analyzeCommand } from "../analysis/shell/analyze";
+import { analyzeBashOperation } from "../analysis/shell/analyze";
 import { sessionIdOf } from "../runtime/session";
 import { forgetProcService, trackInteractiveService } from "./proc-input-guard";
 import {
-  UNRESOLVED_CWD_LABEL,
-  isUnresolvedCwd,
-  collectCdTargets,
   resolveCwdCandidate,
   resolveRequestedCwd,
-  isExistingDirectory,
   resolveEffectiveCwd,
 } from "../analysis/shell/cwd";
 
@@ -56,92 +50,11 @@ export class BashToolGate extends ToolGate {
       ? params as Record<string, unknown>
       : {};
     const requestedCwd = typeof rawParams.cwd === "string" ? rawParams.cwd : undefined;
-    const cwd = this.resolveCwd(params, ctx);
-    const leadingUnresolved = isUnresolvedCwd(cwd);
-    const sessionBase = path.resolve(ctx.cwd || process.cwd());
-    const sessionCandidates = resolveFilesystemPathCandidates(sessionBase, sessionBase);
-    const sessionCwd = sessionCandidates[sessionCandidates.length - 1] ?? sessionBase;
-
-    const analysis = leadingUnresolved
-      // An unresolved cwd cannot vouch for relative targets; only absolute
-      // temporary paths may be exempt from the recursive-delete check.
-      ? analyzeCommand(subject, path.parse(process.cwd()).root, "")
-      : analyzeBashOperation(subject, cwd, sessionCwd);
-
-    let requiresUserApproval = analysis.requiresUserApproval;
-    let memoryEligible = analysis.memoryEligible !== false;
-    const behaviors = [...analysis.behaviors];
-    const labels = [...analysis.labels];
-    const merge = (extra: DangerAnalysis): void => {
-      for (const behavior of extra.behaviors) {
-        if (!behaviors.includes(behavior)) behaviors.push(behavior);
-      }
-      for (const label of extra.labels) {
-        if (!labels.some((item) => item.en === label.en && item.zh === label.zh)) {
-          labels.push(label);
-        }
-      }
-      if (extra.requiresUserApproval) requiresUserApproval = true;
-      if (extra.memoryEligible === false) memoryEligible = false;
-    };
-
-    const scanned = collectCdTargets(executableSource(subject));
-    const initialCwd = resolveRequestedCwd(requestedCwd, sessionBase);
-    const initialSentinel = isUnresolvedCwd(initialCwd);
-    const initialVirtual = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(initialCwd);
-    let chainUnknown =
-      leadingUnresolved ||
-      scanned.dynamic ||
-      initialSentinel ||
-      (initialVirtual && scanned.targets.length > 0);
-    let chainTrusted =
-      !leadingUnresolved && !scanned.dynamic && !initialSentinel && !initialVirtual;
-    let currentCwd = initialCwd;
-    for (const target of scanned.targets) {
-      const absoluteTarget = path.isAbsolute(target);
-      if (!chainTrusted) {
-        if (!absoluteTarget) continue;
-        // Once the relative chain is unknown, an absolute cd can still enter
-        // a sensitive directory and must be checked independently.
-        merge(analyzeBashOperation("", resolveCwdCandidate(target, sessionCwd), sessionCwd));
-        continue;
-      }
-      const resolved = resolveCwdCandidate(path.resolve(currentCwd, target), currentCwd);
-      // Check sensitivity before existence so a missing sensitive target still
-      // requires user approval instead of downgrading to a generic confirmation.
-      merge(analyzeBashOperation("", resolved, sessionCwd));
-      if (isUnresolvedCwd(resolved) || !isExistingDirectory(resolved)) {
-        chainTrusted = false;
-        continue;
-      }
-      currentCwd = resolved;
-    }
-    if (!chainTrusted && scanned.targets.length > 0) chainUnknown = true;
-
-    if (chainUnknown) {
-      // The same command text can resolve to different paths when the
-      // runtime working directory changes; a remembered decision would be
-      // stale, so this operation is not memory-eligible.
-      memoryEligible = false;
-      if (!behaviors.includes("bash-unresolved-working-directory")) {
-        behaviors.push("bash-unresolved-working-directory");
-      }
-      if (
-        !labels.some(
-          (item) => item.en === UNRESOLVED_CWD_LABEL.en && item.zh === UNRESOLVED_CWD_LABEL.zh,
-        )
-      ) {
-        labels.push(UNRESOLVED_CWD_LABEL);
-      }
-    }
-
-    return {
-      ...analysis,
-      behaviors,
-      labels,
-      requiresUserApproval,
-      memoryEligible,
-    };
+    const base = path.resolve(ctx.cwd || process.cwd());
+    const initial = resolveRequestedCwd(requestedCwd, base);
+    // The command analyzer applies the leading cd itself. Only the grant
+    // key and tracked service use the directory after that cd.
+    return analyzeBashOperation(subject, initial, resolveCwdCandidate(base, base));
   }
 
   protected buildKey(subject: string): string {

@@ -119,44 +119,6 @@ function quotedArrayArgs(body: string): string[] {
   return [...body.matchAll(/["'`]([^"'`]*)["'`]/g)].map((match) => match[1]);
 }
 
-/** Split a shell command on separators while respecting quotes and escapes. */
-export function splitShellSegments(command: string): string[] {
-  const result: string[] = [];
-  let start = 0;
-  let quote: string | undefined;
-  let escaped = false;
-
-  for (let index = 0; index < command.length; index++) {
-    const ch = command[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (quote !== undefined) {
-      if (ch === quote) quote = undefined;
-      continue;
-    }
-    if (ch === "'" || ch === "\"" || ch === "`") {
-      quote = ch;
-      continue;
-    }
-    if (ch === ";" || ch === "|" || ch === "&" || ch === "\n" || ch === "(" || ch === ")") {
-      const segment = command.slice(start, index).trim();
-      if (segment) result.push(segment);
-      start = index + 1;
-      if ((ch === "|" || ch === "&") && command[index + 1] === ch) index++;
-    }
-  }
-
-  const tail = command.slice(start).trim();
-  if (tail) result.push(tail);
-  return result;
-}
-
 /**
  * Literal command text for recognized spawn APIs.  Shell-string calls yield
  * their command; argv calls yield their string elements in order, so the

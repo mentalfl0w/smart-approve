@@ -3,6 +3,8 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import { resolveFilesystemPathCandidates } from "../paths";
 import { makeLabel } from "../../i18n";
+import { executableSource } from "./syntax";
+import { isSensitiveWorkingDirectory } from "./shell-paths";
 
 /** Sentinel used when the effective cwd depends on runtime shell state. */
 export const UNRESOLVED_CWD = "\0unresolved-cwd";
@@ -286,26 +288,25 @@ function stripSegmentPrefix(segment: string): string {
   }
 }
 
-/** Collect literal cd targets from every command segment; flag dynamic ones. */
+/** Keep changes in source order so a later dynamic operand cannot hide
+ * an earlier, statically known directory. */
+function* directoryChanges(command: string): Generator<ParsedCdTarget> {
+  for (const raw of splitShellSegments(executableSource(command))) {
+    const segment = stripSegmentPrefix(raw);
+    if (!/^cd(?=\s|$)/.test(segment)) continue;
+    const parsed = parseCdTarget(segment, 2);
+    if (!cdOperandEndsSegment(segment, parsed.end)) parsed.unresolved = true;
+    yield parsed;
+  }
+}
+
 export function collectCdTargets(command: string): { targets: string[]; dynamic: boolean } {
   const targets: string[] = [];
-  let dynamic = false;
-  for (const raw of splitShellSegments(command)) {
-    const segment = stripSegmentPrefix(raw);
-    const match = /^cd(?=\s|$)/.exec(segment);
-    if (!match) continue;
-    const parsed = parseCdTarget(segment, match[0].length);
-    if (
-      parsed.unresolved ||
-      parsed.target === undefined ||
-      !cdOperandEndsSegment(segment, parsed.end)
-    ) {
-      dynamic = true;
-    } else {
-      targets.push(parsed.target);
-    }
+  for (const change of directoryChanges(command)) {
+    if (change.unresolved || !change.target) return { targets, dynamic: true };
+    targets.push(change.target);
   }
-  return { targets, dynamic };
+  return { targets, dynamic: false };
 }
 
 /** Resolve one literal cwd candidate and prefer its canonical path. */
@@ -387,6 +388,36 @@ export function resolveEffectiveCwd(
 ): string {
   const leading = extractLeadingCwd(command);
   if (leading.unresolved) return UNRESOLVED_CWD;
-  if (leading.cwd !== undefined) return resolveCwdCandidate(leading.cwd, baseCwd);
-  return resolveRequestedCwd(requestedCwd, baseCwd);
+  const initial = resolveRequestedCwd(requestedCwd, baseCwd);
+  if (!leading.cwd) return initial;
+  if (path.isAbsolute(leading.cwd)) return resolveCwdCandidate(leading.cwd, baseCwd);
+  if (isUnresolvedCwd(initial) || initial.includes("://")) return UNRESOLVED_CWD;
+  return resolveCwdCandidate(leading.cwd, initial);
+}
+
+/** Follow literal cd operands within one shell invocation. An independent
+ * Eval shell helper starts again at its own base. Missing directories and
+ * dynamic operands invalidate grants, but later absolute paths still count. */
+export function reviewShellCwd(command: string, initial: string, sessionRoot: string) {
+  let unresolved = !!extractLeadingCwd(command).unresolved || isUnresolvedCwd(initial);
+  let current = isUnresolvedCwd(initial) || initial.includes("://") ? undefined : initial;
+  let sensitive = false;
+  for (const change of directoryChanges(command)) {
+    const target = change.target;
+    if (!current || change.unresolved || !target) unresolved = true;
+    if (!target || (!current && !path.isAbsolute(target))) {
+      current = undefined;
+      continue;
+    }
+    const absolute = path.resolve(current ?? sessionRoot, target);
+    if (isSensitiveWorkingDirectory(absolute, sessionRoot)) sensitive = true;
+    const resolved = resolveCwdCandidate(absolute, sessionRoot);
+    if (change.unresolved || !isExistingDirectory(resolved)) {
+      current = undefined;
+      unresolved = true;
+    } else {
+      current = resolved;
+    }
+  }
+  return { sensitive, unresolved };
 }

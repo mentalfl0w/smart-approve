@@ -1,4 +1,6 @@
 import { executableSource } from "./syntax";
+import * as path from "node:path";
+import { isUnresolvedCwd, reviewShellCwd, UNRESOLVED_CWD_LABEL } from "./cwd";
 import { makeLabel } from "../../i18n";
 import type { DangerAnalysis } from "../../types";
 import { compileAutoApproveRules, evaluateAutoApprove, VSCODE_DEFAULT_AUTO_APPROVE_RULES } from "./auto-approve-rules";
@@ -194,7 +196,6 @@ function isGlobalPackageUninstall(name: string, args: string[]): boolean {
 }
 
 
-/** Detect git behaviors by parsing arguments. Returns behavior ids. */
 // ── Composite analysis ───────────────────────────────────────────────
 
 /** Behaviors that always require a human decision.
@@ -456,16 +457,22 @@ export function behaviorsRequireUserApproval(behaviors: Iterable<string>): boole
   return false;
 }
 
-/** Analyze a command plus its explicit execution cwd. */
-export function analyzeBashOperation(command: string, cwd: string, sessionCwd: string): DangerAnalysis {
-  const analysis = analyzeCommand(command, cwd, sessionCwd);
-  if (!isSensitiveWorkingDirectory(cwd, sessionCwd)) return analysis;
-
-  const behaviors = analysis.behaviors.includes("sensitive-working-directory")
-    ? analysis.behaviors
-    : [...analysis.behaviors, "sensitive-working-directory"];
-  const labels = behaviors === analysis.behaviors
-    ? analysis.labels
-    : [...analysis.labels, BEHAVIORS["sensitive-working-directory"]];
-  return { ...analysis, behaviors, labels, requiresUserApproval: true };
+/** Analyze from the launch directory. Relative changes apply exactly once. */
+export function analyzeBashOperation(command: string, initial: string, sessionCwd: string): DangerAnalysis {
+  const unknown = isUnresolvedCwd(initial);
+  const analysis = unknown
+    ? analyzeCommand(command, path.parse(process.cwd()).root, "")
+    : analyzeCommand(command, initial, sessionCwd);
+  const changes = reviewShellCwd(command, initial, sessionCwd);
+  if (changes.sensitive || (!unknown && isSensitiveWorkingDirectory(initial, sessionCwd))) {
+    analysis.behaviors.push("sensitive-working-directory");
+    analysis.labels.push(BEHAVIORS["sensitive-working-directory"]);
+    analysis.requiresUserApproval = true;
+  }
+  if (changes.unresolved) {
+    analysis.behaviors.push("bash-unresolved-working-directory");
+    analysis.labels.push(UNRESOLVED_CWD_LABEL);
+    analysis.memoryEligible = false;
+  }
+  return analysis;
 }

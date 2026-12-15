@@ -46,3 +46,18 @@ test("literal vectors reuse the shell rules and the actual session root", () => 
     assert.equal(analyzer.analyze(source, lang, "/opt/project", "/work").requiresUserApproval, true);
   }
 });
+
+test("Eval shell helpers preserve operators and share the Bash cd option parser", () => {
+  const result = analyzer.analyze("!cd -P /etc && pwd", "py", "/work/project", "/work/project");
+  assert.ok(result.behaviors.includes("eval-sensitive-working-directory"));
+  assert.equal(result.requiresUserApproval, true);
+  const chained = analyzer.analyze("!cd /tmp || rm -rf build", "py", "/work/project", "/work/project");
+  assert.equal(chained.memoryEligible, false);
+  assert.equal(chained.requiresUserApproval, true);
+});
+
+test("a failed cd in one shell escape cannot change the base of the next escape", () => {
+  const result = analyzer.analyze("!cd missing\n!cd ../../etc", "py", "/work/project", "/work/project");
+  assert.equal(result.requiresUserApproval, true);
+  assert.equal(result.memoryEligible, false);
+});

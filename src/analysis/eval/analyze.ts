@@ -2,12 +2,12 @@ import * as path from "node:path";
 import { resolveFilesystemPathCandidates } from "../paths";
 import { makeLabel } from "../../i18n";
 import type { DangerAnalysis } from "../../types";
-import { analyzeCommand, behaviorsRequireUserApproval } from "../shell/analyze";
+import { analyzeCommand } from "../shell/analyze";
 import { isSensitiveWorkingDirectory } from "../shell/shell-paths";
 import { prepareCell, type PreparedCell } from "./source";
 import { quoteShellArgument } from "../shell/shell-words";
 import { processEvidence } from "./syntax";
-import { parseLeadingShellCwd, existingDirectory } from "./shell-cwd";
+import { reviewShellCwd } from "../shell/cwd";
 import { EvalHostToolContext, scanToolBridgeCalls, scanMcpNamespaceCalls } from "./bridge";
 import { writeTargetsFor, type EvalWriteTargets } from "./write-targets";
 import {
@@ -20,7 +20,6 @@ import {
   BARE_EXEC_FAMILY,
   hasDangerousPayload,
   DANGEROUS_ARGUMENT_PATTERNS,
-  splitShellSegments,
   extractSpawnCommandText,
   shellHelpers,
 } from "./process-calls";
@@ -150,7 +149,7 @@ export class EvalCodeBehaviorAnalyzer {
       ...extractSpawnCommandText(codeText, childProcessImport),
       ...shell.commands,
       ...(pythonScan?.commands ?? []),
-    ].flatMap(splitShellSegments);
+    ];
     // Standalone launch checks use the caller's cwd as the workspace.
     // The synthetic root above is only for conservative chdir checks.
     const launchRoot = sessionCwd?.trim() ? sessionCwd : base;
@@ -197,42 +196,12 @@ export class EvalCodeBehaviorAnalyzer {
       if (candidates.length > 0) currentCwd = candidates[candidates.length - 1];
     }
 
-    // A leading `cd` inside each `!cmd` or `%%bash` segment runs the
-    // following shell operations in that directory even though the runtime
-    // cwd is unchanged.  Track literal segments in order.
-    let shellCwd: string | undefined = base;
-    let shellSensitiveCwd = false;
-    let shellUnresolvedCwd = false;
-    for (const command of [...(pythonScan?.commands ?? []), ...shell.commands]) {
-      for (const segment of splitShellSegments(command)) {
-        const leading = parseLeadingShellCwd(segment);
-        if (leading.unresolved) {
-          shellUnresolvedCwd = true;
-          shellCwd = undefined;
-          continue;
-        }
-        if (leading.target === undefined) continue;
-
-        const baseForTarget = shellCwd;
-        if (baseForTarget === undefined && !path.isAbsolute(leading.target)) {
-          // A failed or unresolved earlier cd leaves the shell cwd unknown;
-          // relative targets cannot be resolved safely from here.
-          shellUnresolvedCwd = true;
-          continue;
-        }
-
-        const resolved = existingDirectory(leading.target, baseForTarget ?? base);
-        if (!resolved) {
-          shellCwd = undefined;
-          shellUnresolvedCwd = true;
-          continue;
-        }
-        if (isSensitiveWorkingDirectory(leading.target, session, baseForTarget ?? base)) {
-          shellSensitiveCwd = true;
-        }
-        shellCwd = resolved;
-      }
-    }
+    // A shell escape is a separate invocation. Preserve command chains
+    // within it, but do not carry cd between independent shell helpers.
+    const shellCwds = [...(pythonScan?.commands ?? []), ...shell.commands]
+      .map(command => reviewShellCwd(command, base, session));
+    const shellSensitiveCwd = shellCwds.some(change => change.sensitive);
+    const shellUnresolvedCwd = shellCwds.some(change => change.unresolved);
     if (sensitiveCwd || shellSensitiveCwd) found.add("eval-sensitive-working-directory");
     if (shellUnresolvedCwd) found.add("eval-unresolved-shell-cwd");
 
@@ -242,9 +211,7 @@ export class EvalCodeBehaviorAnalyzer {
       dangerousPayload ||
       sensitiveCwd ||
       shellSensitiveCwd ||
-      launchAnalyses.some((analysis) =>
-        behaviorsRequireUserApproval(analysis.behaviors),
-      );
+      launchAnalyses.some(analysis => analysis.requiresUserApproval);
 
     const behaviors = [...found];
     const labels = behaviors.map((behavior) => BEHAVIORS[behavior] || makeLabel(behavior, behavior));
