@@ -6,6 +6,7 @@
  */
 
 import * as fs from "node:fs";
+import { currentModel, type CurrentModel } from "./current-model";
 import { execSync } from "node:child_process";
 import type { ExtensionCtx, RiskAnalysis } from "./types";
 import type { I18n } from "./i18n";
@@ -157,39 +158,19 @@ export class ModelInvoker {
     );
   }
 
-  /**
-   * Resolve a configured selector to the spec handed to the host.
-   *
-   * `@current` maps to the live session model exposed by OMP as `ctx.model`.
-   * When the host exposes no session model, return null so analysis fails
-   * closed instead of silently choosing another model.
-   */
-  private resolveModelSelector(model: string, ctx?: ExtensionCtx): string | null {
-    if (model !== CURRENT_MODEL_SELECTOR) return model;
-    if (!ctx?.model) {
-      this.logger.log("analysis model @current requested but the host exposed no session model");
-      return null;
-    }
-    const resolved = `${ctx.model.provider}/${ctx.model.id}`;
-    this.logger.log(`analysis model @current resolved to ${resolved}`);
-    return resolved;
-  }
-
-  /** Run the configured model on a prompt, parse JSON, return the analysis.
-   *  @param currentOnly Restrict the attempt chain to the supplied spec. Used
-   *  for @current, whose resolved live model must not fall back to aliases. */
+  /** A live model pins both the attempt chain and the RPC response identity. */
   async invoke(
     prompt: string,
     model: string,
     signal?: AbortSignal,
     ompHost = false,
-    currentOnly = false,
+    current?: CurrentModel,
   ): Promise<RiskAnalysis | null> {
     const bin = this.host.resolve();
     if (!bin) return null;
 
     // Lazy-spawn the persistent RPC child on first use.
-    const rpc = this.rpc ??= new RpcModelInvoker(bin, this.logger, this.rpcIdleTimeoutMs, ompHost);
+    const rpc = this.rpc ??= new RpcModelInvoker(bin, this.logger, this.rpcIdleTimeoutMs);
 
     const run = (m: string, fresh = false): Promise<string | null> => {
       this.logger.log(`runOneShotModel: rpc prompt model=${m}`);
@@ -197,6 +178,8 @@ export class ModelInvoker {
         timeoutMs: this.timeoutMs,
         signal,
         fresh,
+        current,
+        ompHost: ompHost || /(?:^|[\\/])omp(?:\.exe)?$/i.test(bin),
       });
     };
 
@@ -206,11 +189,11 @@ export class ModelInvoker {
       // a role alias absent from the host's modelRoles) fails fast and is
       // skipped; a rejected spawn must not abort the whole analysis.
       // Current-only mode pins the resolved @current spec and skips aliases.
-      const chain = currentOnly
+      const chain = current
         ? [model]
         : [...new Set([model, "@tiny", "@smol", "@default"])];
       this.logger.log(
-        currentOnly
+        current
           ? `runOneShotModel: current-only chain model=${model}`
           : `runOneShotModel: fallback chain models=${chain.join(",")}`,
       );
@@ -221,7 +204,7 @@ export class ModelInvoker {
         try {
           text = await run(m);
         } catch (e) {
-          this.logger.log(`runOneShotModel: ${m} spawn failed (${e instanceof Error ? e.message : String(e)}), skipping`);
+          this.logger.log(`runOneShotModel: ${m} attempt failed (${e instanceof Error ? e.message : String(e)}), skipping`);
           continue;
         }
         if (text) break;
@@ -273,18 +256,23 @@ export class ModelInvoker {
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
   ): Promise<RiskAnalysis | null> {
-    const modelSpec = this.resolveModelSelector(model, ctx);
-    if (!modelSpec) return null;
+    const live = model === CURRENT_MODEL_SELECTOR ? ctx?.model : undefined;
+    const current = currentModel(live);
+    if (model === CURRENT_MODEL_SELECTOR && !current) {
+      this.logger.log("analysis model @current unavailable or routing is ambiguous");
+      return null;
+    }
+    const modelSpec = current?.key ?? model;
 
     if (ctx?.modelRegistry) {
       const input = { subject, subjectLabel, behaviorLabels, contextSection };
       const piAttempt = await this.piClassifierAdapter.tryAnalyze(
-        ctx.modelRegistry, modelSpec, input, t, signal,
+        ctx.modelRegistry, modelSpec, input, t, signal, !!current,
       );
       if (piAttempt.matched) return piAttempt.analysis;
 
       const ompAttempt = await this.ompNativeJudgeAdapter.tryAnalyze(
-        ctx.modelRegistry, modelSpec, input, t, signal,
+        ctx.modelRegistry, modelSpec, input, t, signal, live,
       );
       if (ompAttempt.matched) return ompAttempt.analysis;
     }
@@ -313,9 +301,9 @@ export class ModelInvoker {
       t.promptOnlyJson,
     ].join("\n");
 
-    const isOmpHost = typeof ctx?.modelRegistry?.find === "function";
-    const currentOnly = model === CURRENT_MODEL_SELECTOR;
-    return this.invoke(prompt, modelSpec, signal, isOmpHost, currentOnly);
+    const isOmpHost = typeof ctx?.modelRegistry?.find === "function" &&
+      typeof ctx.modelRegistry.getModelOfType !== "function";
+    return this.invoke(prompt, current?.selector ?? modelSpec, signal, isOmpHost, current ?? undefined);
   }
 }
 

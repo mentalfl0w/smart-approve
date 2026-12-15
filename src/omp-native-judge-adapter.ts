@@ -56,6 +56,7 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     input: NativeDecisionInput,
     t: I18n,
     signal?: AbortSignal,
+    live?: Model<Api>,
   ): Promise<NativeDecisionAttempt> {
     const selected = this.parseSelector(modelSpec);
     if (!registry?.find || !selected) return { matched: false };
@@ -95,6 +96,13 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
       return isJudgeModel ? { matched: true, analysis: null } : { matched: false };
     }
     if (!nativeApi) return { matched: false };
+    if (live) {
+      if (live.provider !== model.provider || live.id !== model.id || live.api !== model.api) {
+        return { matched: true, analysis: null };
+      }
+      // Use the live model's routing once the registry confirms its native API.
+      model = live;
+    }
     if (!support?.createNativeJudge) {
       this.logger.log(`OMP judgment model ${selected.provider}/${selected.modelId} has no native factory`);
       return { matched: true, analysis: null };

@@ -16,6 +16,7 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
     input: NativeDecisionInput,
     t: I18n,
     signal?: AbortSignal,
+    requireExact = false,
   ): Promise<NativeDecisionAttempt> {
     const selected = this.parseSelector(modelSpec);
     if (!registry?.getModelOfType || !selected) return { matched: false };
@@ -28,6 +29,12 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
       return { matched: false };
     }
     if (model === undefined || model === null) return { matched: false };
+    if (requireExact && (typeof model !== "object" ||
+      !("provider" in model) || model.provider !== selected.provider ||
+      !("id" in model) || model.id !== selected.modelId)) {
+      this.logger.log("Pi classifier does not match the current model");
+      return { matched: true, analysis: null };
+    }
     if (typeof registry.classify !== "function") {
       this.logger.log("Pi classifier model is registered but classify() is unavailable");
       return { matched: true, analysis: null };

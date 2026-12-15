@@ -118,7 +118,9 @@ Chat models keep using one persistent `omp --mode rpc` child per session:
 
 Registered native decision models bypass chat RPC. Pi uses `ctx.modelRegistry.classify()` for registered classifier models. OMP uses its model registry, credentials, resolved headers, and `@oh-my-pi/pi-ai` `createNativeJudge()` when those APIs are available (OMP 18.10+). Use an exact `provider/model-id` selector so the adapter can identify the model unambiguously.
 
-`@current` is a plugin-local selector, not an OMP role alias, with strict current-only behavior. It resolves to the live session model's exact `provider/model-id` (`ctx.model`; OMP today) before either host path runs. It uses native judgment only when the host registry recognizes that model; otherwise it uses the chat path with the same exact spec. The chat path keeps the fresh-child retry for that spec, and `@current` does not fall back to `@tiny`, `@smol`, or `@default`. If `ctx.model` is missing, or the current attempt produces no usable verdict, analysis returns no verdict.
+`@current` uses the live session model from `ctx.model`. Smart Approve looks up native decision models by exact provider and ID. For chat, it preserves a single OpenRouter or Vercel AI Gateway upstream pin and asks the RPC worker for its model and route before sending each review. OMP workers launched for `@current` disable retry and usage-based model fallback in their private config. An empty response can still trigger one fresh worker with the same selector.
+
+The plugin checks the provider and model reported by the assistant, including streamed responses. Missing identity, a changed model, or a route that cannot be represented by a single selector yields no verdict. The usual no-verdict policy applies. These checks rely on host-reported identity. They cannot verify how a provider routes requests internally.
 
 Both native APIs receive the session context, detected behavior labels, and the exact command or code as untrusted evidence. They return typed choices for risk (`low`/`medium`/`high`) and recommendation (`allow`/`deny`); auto mode passes valid results through `AutoDecisionPolicy`. Native results do not include chat summaries or details.
 
@@ -383,6 +385,8 @@ smart-approve/
 │   ├── proc-input-guard.ts ← tracked interactive OMP process stdin
 │   ├── types.ts          ← ExtensionAPI, ToolDefinition, DangerAnalysis, …
 │   ├── host.ts           ← HostResolver + ModelInvoker (chat/native routing)
+│   ├── current-model.ts  ← live provider, model ID and upstream route
+│   ├── rpc-invoker.ts    ← persistent worker and model verification
 │   ├── native-decision-adapter.ts  ← selector + shared timeout/cancellation lifecycle
 │   ├── native-decision-protocol.ts ← host-neutral state, questions, and answer mapping
 │   ├── omp-native-judge-adapter.ts ← OMP registry/auth + native Judgment API

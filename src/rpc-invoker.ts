@@ -23,6 +23,7 @@ import * as path from "node:path";
 import * as child_process from "node:child_process";
 import * as readline from "node:readline";
 import type { Logger } from "./logger";
+import { currentModel, type CurrentModel } from "./current-model";
 import {
   enqueueSerialized,
   extractAssistantText,
@@ -42,7 +43,11 @@ interface RpcFrame {
 }
 
 interface PendingPrompt {
+  current?: CurrentModel;
+  awaitingState?: RpcFrame;
+  verifiedStream?: boolean;
   resolve: (text: string | null) => void;
+  reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
   /** Accumulated text_delta deltas from message_update frames, used when
    *  agent_end.messages carries no assistant text. */
@@ -53,6 +58,13 @@ interface PromptOptions {
   timeoutMs: number;
   signal?: AbortSignal;
   fresh?: boolean;
+  current?: CurrentModel;
+  ompHost?: boolean;
+}
+
+function sameModel(model: unknown, expected: CurrentModel): boolean {
+  const actual = currentModel(model);
+  return actual?.key === expected.key && actual.selector === expected.selector;
 }
 
 export class RpcModelInvoker {
@@ -60,6 +72,7 @@ export class RpcModelInvoker {
   private rl: readline.Interface | null = null;
   private disposed = false;
   private currentModel: string | null = null;
+  private overlay: "none" | "normal" | "pinned" = "none";
   private seq = 0;
   private pending: PendingPrompt | null = null;
   private chain: Promise<string | null> = Promise.resolve(null);
@@ -67,16 +80,14 @@ export class RpcModelInvoker {
   private readonly bin: string;
   private readonly logger: Logger;
   private readonly idleTimeoutMs: number;
-  private readonly disableUsageResetWait: boolean;
   private configDir: string | null = null;
   private configPath: string | null = null;
 
   /** @param idleTimeoutMs Reap the child after this long without prompts (0 = keep alive). */
-  constructor(bin: string, logger: Logger, idleTimeoutMs: number, disableUsageResetWait = false) {
+  constructor(bin: string, logger: Logger, idleTimeoutMs: number) {
     this.bin = bin;
     this.logger = logger;
     this.idleTimeoutMs = idleTimeoutMs;
-    this.disableUsageResetWait = disableUsageResetWait;
   }
 
   /** True when a spawn attempt has been made and the process is alive. */
@@ -125,9 +136,12 @@ export class RpcModelInvoker {
     if (this.disposed || opts.signal?.aborted) return null;
 
     // Restart only when this request owns the RPC slot, including fresh retries.
-    if (opts.fresh || model !== this.currentModel || !this.isAlive) {
+    const overlay = opts.ompHost ? (opts.current ? "pinned" : "normal") : "none";
+    if (opts.fresh || model !== this.currentModel || overlay !== this.overlay || !this.isAlive) {
       this.logger.log(`rpc: restarting invoker (${this.currentModel ?? "(none)"} -> ${model})`);
       this.kill();
+      if (overlay !== this.overlay) this.removeConfigOverlay();
+      this.overlay = overlay;
       await this.spawn(model);
       if (this.disposed || opts.signal?.aborted) {
         this.kill();
@@ -144,8 +158,8 @@ export class RpcModelInvoker {
     const id = `sa-${++this.seq}`;
     this.logger.log(`rpc: prompt ${id} model=${model}`);
 
-    const { promise, resolve } = Promise.withResolvers<string | null>();
-    const pending: PendingPrompt = { resolve, timer: undefined, deltaBuffer: "" };
+    const { promise, resolve, reject } = Promise.withResolvers<string | null>();
+    const pending: PendingPrompt = { resolve, reject, timer: undefined, deltaBuffer: "", current: opts.current };
     this.pending = pending;
 
     if (opts.timeoutMs > 0) {
@@ -162,11 +176,15 @@ export class RpcModelInvoker {
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const proc = this.proc;
 
-    this.write({
-      id,
-      type: "prompt",
-      message: promptText,
-    });
+    const prompt = { id, type: "prompt", message: promptText };
+    if (opts.current) {
+      // Verify the worker before sending command text, even on reuse. The same
+      // deadline and abort handler cover both the handshake and the verdict.
+      pending.awaitingState = prompt;
+      this.write({ id: `${id}-state`, type: "get_state" });
+    } else {
+      this.write(prompt);
+    }
 
     return promise.finally(() => {
       opts.signal?.removeEventListener("abort", onAbort);
@@ -186,7 +204,11 @@ export class RpcModelInvoker {
     try {
       fs.chmodSync(dir, 0o700);
       const configPath = path.join(dir, "config.yaml");
-      fs.writeFileSync(configPath, "retry:\n  waitForUsageReset: false\n", {
+      const retry = ["retry:", "  waitForUsageReset: false"];
+      if (this.overlay === "pinned") {
+        retry.push("  enabled: false", "  modelFallback: false", "  usageAwareFallback: false");
+      }
+      fs.writeFileSync(configPath, retry.join("\n") + "\n", {
         encoding: "utf8",
         mode: 0o600,
         flag: "wx",
@@ -231,7 +253,7 @@ export class RpcModelInvoker {
       "--thinking=off",
       "--max-time=300",
     ];
-    if (this.disableUsageResetWait) {
+    if (this.overlay !== "none") {
       args.push("--config", this.createConfigOverlay());
     }
     const proc = child_process.spawn(this.bin, args, {
@@ -293,8 +315,61 @@ export class RpcModelInvoker {
     return promise;
   }
 
+  /** Validate the source of both streaming deltas and terminal verdicts. */
+  private matchesCurrent(frame: RpcFrame, pending: PendingPrompt, expected: CurrentModel): boolean {
+    const verified = (message: unknown) => {
+      if (!message || typeof message !== "object" || !("role" in message) || message.role !== "assistant") return false;
+      return "provider" in message && "model" in message &&
+        typeof message.provider === "string" && typeof message.model === "string" &&
+        `${message.provider}/${message.model}` === expected.key;
+    };
+    if (frame.type === "config_update" && "model" in frame) return sameModel(frame.model, expected);
+    if (frame.type === "message_start" || frame.type === "message_update" || frame.type === "message_end") {
+      const message = frame.message as { role?: string } | undefined;
+      if (message?.role === "assistant") {
+        if (!verified(message)) return false;
+        if (frame.type === "message_start") {
+          pending.deltaBuffer = "";
+          pending.verifiedStream = false;
+        }
+        if (frame.type === "message_end") pending.verifiedStream = true;
+      } else if (frame.type === "message_update") {
+        return false;
+      }
+    }
+    if (frame.type === "agent_end" && shouldSettleAgentEnd({ isTerminal: frame.isTerminal })) {
+      const messages = Array.isArray(frame.messages) ? frame.messages : [];
+      const assistants = messages.filter(m => m?.role === "assistant");
+      // A genuinely empty result still qualifies for one fresh-worker retry.
+      if (!assistants.length) return !pending.deltaBuffer.trim() || pending.verifiedStream === true;
+      return assistants.every(verified);
+    }
+    return true;
+  }
+
   /** Dispatch an inbound frame after ready. */
   private handleFrame(frame: RpcFrame): void {
+    const pending = this.pending;
+    if (pending?.current) {
+      const prompt = pending.awaitingState;
+      if (prompt) {
+        if (frame.type !== "response" || frame.command !== "get_state" || frame.id !== `${prompt.id}-state`) return;
+        const state = frame.data as { model?: unknown } | undefined;
+        if (frame.success === true && sameModel(state?.model, pending.current)) {
+          pending.awaitingState = undefined;
+          this.write(prompt);
+        } else {
+          pending.reject(new Error("RPC worker did not confirm the requested model and route"));
+          this.kill();
+        }
+        return;
+      }
+      if (!this.matchesCurrent(frame, pending, pending.current)) {
+        pending.reject(new Error("Missing or unexpected RPC assistant identity"));
+        this.kill();
+        return;
+      }
+    }
     switch (frame.type) {
       case "response": {
         if (frame.command === "prompt") {

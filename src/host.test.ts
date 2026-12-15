@@ -60,123 +60,60 @@ function readSpawnedModels(dir: string): string[] {
   return fs.readFileSync(path.join(dir, "models"), "utf8").trim().split("\n");
 }
 
-function writeSelectorEchoHost(dir: string, verdict: string): string {
-  const fakeHost = path.join(dir, "fake-omp");
-  fs.writeFileSync(
-    fakeHost,
-    `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-const readline = require("node:readline");
-const model = process.argv[process.argv.indexOf("--model") + 1];
-fs.writeFileSync(path.join(__dirname, "model"), model);
-const verdict = ${JSON.stringify(verdict)};
-const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const frame = JSON.parse(line);
-  if (frame.type !== "prompt") return;
-  send({
-    type: "agent_end",
-    isTerminal: true,
-    messages: [{ role: "assistant", content: [{ type: "text", text: verdict }] }],
-  });
-});
-send({ type: "ready", protocolVersion: 1 });
-`,
-    { mode: 0o700 },
-  );
-  return fakeHost;
-}
+type CurrentScenario = "normal" | "reject" | "empty-first" | "wrong-state" | "wrong-route" |
+  "wrong-reply" | "anonymous" | "stream" | "switch" | "wrong-stream";
 
-function writeFailingCurrentHost(dir: string, currentSpec: string): string {
+/** A real JSONL child. Record every prompt separately from worker startup so
+ * tests can prove a mismatched worker never receives the review evidence. */
+function currentHost(dir: string, scenario: CurrentScenario = "normal", text = '{"risk":"low","recommend":"allow"}'): string {
   const fakeHost = path.join(dir, "fake-omp");
-  fs.writeFileSync(
-    fakeHost,
-    `#!${process.execPath}
+  fs.writeFileSync(fakeHost, `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
-const args = process.argv.slice(2);
-const modelIndex = args.indexOf("--model");
-const model = modelIndex < 0 ? "" : args[modelIndex + 1];
-fs.appendFileSync(path.join(__dirname, "models"), model + "\\n");
-const currentSpec = ${JSON.stringify(currentSpec)};
+const scenario = ${JSON.stringify(scenario)};
+const text = ${JSON.stringify(text)};
+const file = name => path.join(__dirname, name);
+const model = process.argv[process.argv.indexOf("--model") + 1];
+const config = process.argv.indexOf("--config");
+if (config >= 0) fs.copyFileSync(process.argv[config + 1], file("overlay"));
+const first = !fs.existsSync(file("model"));
+fs.writeFileSync(file("model"), model);
+fs.appendFileSync(file("models"), model + "\\n");
+const [base, upstream] = model.split("@");
+const [provider, ...parts] = base.split("/");
+const id = parts.join("/");
+const route = provider === "vercel-ai-gateway" ? "vercelGatewayRouting" : "openRouterRouting";
+const compat = upstream ? { [route]: { only: [scenario === "wrong-route" ? "elsewhere" : upstream] } } : {};
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
+readline.createInterface({ input: process.stdin }).on("line", line => {
   const frame = JSON.parse(line);
+  if (frame.type === "get_state") {
+    const model = { provider, id: scenario === "wrong-state" ? "unexpected" : id, compat };
+    send({ id: frame.id, type: "response", command: "get_state", success: true, data: { model } });
+    return;
+  }
   if (frame.type !== "prompt") return;
-  if (model === currentSpec) {
+  fs.appendFileSync(file("prompts"), model + "\\n");
+  if (scenario === "reject") {
     send({ type: "response", command: "prompt", success: false, error: "usage limit exhausted" });
     return;
   }
-  send({ type: "response", command: "prompt", success: true, data: { agentInvoked: true } });
-  send({
-    type: "agent_end",
-    isTerminal: true,
-    messages: [{ role: "assistant", content: [{ type: "text", text: "{\\"risk\\":\\"low\\",\\"recommend\\":\\"allow\\"}" }] }],
-  });
-});
-send({ type: "ready", protocolVersion: 1 });
-`,
-    { mode: 0o700 },
-  );
-  return fakeHost;
-}
-
-function writeEmptyThenVerdictHost(dir: string): string {
-  const fakeHost = path.join(dir, "fake-omp");
-  fs.writeFileSync(
-    fakeHost,
-    `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-const readline = require("node:readline");
-const model = process.argv[process.argv.indexOf("--model") + 1];
-fs.appendFileSync(path.join(__dirname, "models"), model + "\\n");
-const marker = path.join(__dirname, "worker-started");
-const firstWorker = !fs.existsSync(marker);
-if (firstWorker) fs.writeFileSync(marker, "");
-const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const frame = JSON.parse(line);
-  if (frame.type !== "prompt") return;
-  const messages = firstWorker
-    ? []
-    : [{ role: "assistant", content: [{ type: "text", text: "{\\"risk\\":\\"low\\",\\"recommend\\":\\"allow\\"}" }] }];
+  const identity = scenario === "anonymous" ? {} : { provider, model: scenario === "wrong-reply" ? "other" : id };
+  const message = { role: "assistant", ...identity, content: [{ type: "text", text }] };
+  if (scenario === "switch") send({ type: "config_update", model: { provider, id: "other" } });
+  if (scenario === "stream" || scenario === "wrong-stream") {
+    if (scenario === "wrong-stream") message.provider = "other";
+    send({ type: "message_update", message, assistantMessageEvent: { type: "text_delta", delta: text } });
+    send({ type: "message_end", message });
+    send({ type: "agent_end", isTerminal: true, messages: [] });
+    return;
+  }
+  const messages = first && scenario === "empty-first" ? [] : [message];
   send({ type: "agent_end", isTerminal: true, messages });
 });
 send({ type: "ready", protocolVersion: 1 });
-`,
-    { mode: 0o700 },
-  );
-  return fakeHost;
-}
-
-function writeTextHost(dir: string, text: string): string {
-  const fakeHost = path.join(dir, "fake-omp");
-  fs.writeFileSync(
-    fakeHost,
-    `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-const readline = require("node:readline");
-const model = process.argv[process.argv.indexOf("--model") + 1];
-fs.appendFileSync(path.join(__dirname, "models"), model + "\\n");
-const text = ${JSON.stringify(text)};
-const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const frame = JSON.parse(line);
-  if (frame.type !== "prompt") return;
-  send({
-    type: "agent_end",
-    isTerminal: true,
-    messages: [{ role: "assistant", content: [{ type: "text", text }] }],
-  });
-});
-send({ type: "ready", protocolVersion: 1 });
-`,
-    { mode: 0o700 },
-  );
+`, { mode: 0o700 });
   return fakeHost;
 }
 
@@ -343,29 +280,7 @@ test("registered OMP chat models keep the chat RPC path", async () => {
 test("@current resolves the live OMP chat model to an exact chat RPC selector", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-chat-"));
   const logger = new Logger(dir);
-  const fakeHost = path.join(dir, "fake-omp");
-  fs.writeFileSync(
-    fakeHost,
-    `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-const readline = require("node:readline");
-const model = process.argv[process.argv.indexOf("--model") + 1];
-fs.writeFileSync(path.join(__dirname, "model"), model);
-const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const frame = JSON.parse(line);
-  if (frame.type !== "prompt") return;
-  send({
-    type: "agent_end",
-    isTerminal: true,
-    messages: [{ role: "assistant", content: [{ type: "text", text: "{\\"risk\\":\\"low\\",\\"recommend\\":\\"allow\\"}" }] }],
-  });
-});
-send({ type: "ready", protocolVersion: 1 });
-`,
-    { mode: 0o700 },
-  );
+  const fakeHost = currentHost(dir);
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const chatModel = {
@@ -522,7 +437,7 @@ test("@current chat model reaches chat RPC without a model registry", async () =
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-no-registry-"));
   const logger = new Logger(dir);
   const chatModel = currentChatModel();
-  const fakeHost = writeSelectorEchoHost(dir, '{"risk":"low","recommend":"allow"}');
+  const fakeHost = currentHost(dir);
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const invoker = new ModelInvoker(host, logger, 1_000, 0);
@@ -553,7 +468,7 @@ test("@current chat model keeps the exact selector when registry.find misses", a
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-current-find-miss-"));
   const logger = new Logger(dir);
   const chatModel = currentChatModel();
-  const fakeHost = writeSelectorEchoHost(dir, '{"risk":"low","recommend":"allow"}');
+  const fakeHost = currentHost(dir);
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const registry: HostModelRegistry = { find: () => undefined };
@@ -635,7 +550,7 @@ test("@current resolved spec failure does not fall back to aliases", async () =>
   const logger = new Logger(dir);
   const chatModel = currentChatModel();
   const currentSpec = `${chatModel.provider}/${chatModel.id}`;
-  const fakeHost = writeFailingCurrentHost(dir, currentSpec);
+  const fakeHost = currentHost(dir, "reject");
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const invoker = new ModelInvoker(host, logger, 1_000, 0);
@@ -664,7 +579,7 @@ test("@current empty text retries the same current spec on a fresh child", async
   const logger = new Logger(dir);
   const chatModel = currentChatModel();
   const currentSpec = `${chatModel.provider}/${chatModel.id}`;
-  const fakeHost = writeEmptyThenVerdictHost(dir);
+  const fakeHost = currentHost(dir, "empty-first");
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const invoker = new ModelInvoker(host, logger, 1_000, 0);
@@ -693,7 +608,7 @@ test("@current non-JSON text returns no verdict without alias fallback", async (
   const logger = new Logger(dir);
   const chatModel = currentChatModel();
   const currentSpec = `${chatModel.provider}/${chatModel.id}`;
-  const fakeHost = writeTextHost(dir, "not json");
+  const fakeHost = currentHost(dir, "normal", "not json");
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const invoker = new ModelInvoker(host, logger, 1_000, 0);
@@ -722,7 +637,7 @@ test("@current whitespace-only text returns no verdict without alias fallback", 
   const logger = new Logger(dir);
   const chatModel = currentChatModel();
   const currentSpec = `${chatModel.provider}/${chatModel.id}`;
-  const fakeHost = writeTextHost(dir, "   ");
+  const fakeHost = currentHost(dir, "normal", "   ");
   const host = new HostResolver(logger);
   host.resolve = () => fakeHost;
   const invoker = new ModelInvoker(host, logger, 1_000, 0);
@@ -941,6 +856,96 @@ test("disposing the RPC invoker settles active and queued prompts without a verd
     assert.deepEqual(await Promise.all([active, queued]), [null, null]);
   } finally {
     rpc.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const scenario of ["wrong-state", "wrong-route", "wrong-reply", "anonymous", "switch", "stream", "wrong-stream"] as const) {
+  test(`@current checks RPC model identity: ${scenario}`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-identity-"));
+    const logger = new Logger(dir);
+    const host = new HostResolver(logger);
+    const bin = currentHost(dir, scenario);
+    host.resolve = () => bin;
+    const invoker = new ModelInvoker(host, logger, 1_000, 0);
+    const ctx = contextWithRegistry({ find: () => undefined });
+    ctx.model = Object.assign(currentChatModel(), {
+      provider: "openrouter", id: "org/chat",
+      compat: { openRouterRouting: { only: ["vendor"] } },
+    });
+    try {
+      const result = await invoker.analyze(subject, "Shell", behaviorLabels, contextSection,
+        translations, CURRENT_MODEL_SELECTOR, undefined, ctx);
+      assert.deepEqual(result, scenario === "stream" ? { risk: "low", recommend: "allow" } : null);
+      assert.equal(readSpawnedModels(dir).length, 1);
+      assert.equal(fs.existsSync(path.join(dir, "prompts")), !["wrong-state", "wrong-route"].includes(scenario));
+      const overlay = fs.readFileSync(path.join(dir, "overlay"), "utf8");
+      for (const option of ["enabled", "modelFallback", "usageAwareFallback", "waitForUsageReset"]) {
+        assert.ok(overlay.includes(`  ${option}: false`));
+      }
+    } finally {
+      invoker.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("@current reuses only the same model and upstream, keeping ordinary selectors independent", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-route-"));
+  const logger = new Logger(dir);
+  const host = new HostResolver(logger);
+  const bin = currentHost(dir);
+  host.resolve = () => bin;
+  const invoker = new ModelInvoker(host, logger, 1_000, 0);
+  const ctx = contextWithRegistry({ find: () => undefined });
+  const analyze = (model: string) =>
+    invoker.analyze(subject, "Shell", behaviorLabels, contextSection, translations, model, undefined, ctx);
+  try {
+    for (const [provider, route, upstream] of [
+      ["openrouter", "openRouterRouting", "A"],
+      ["openrouter", "openRouterRouting", "A"],
+      ["openrouter", "openRouterRouting", "B"],
+      ["vercel-ai-gateway", "vercelGatewayRouting", "C"],
+    ]) {
+      ctx.model = Object.assign(currentChatModel(), {
+        provider, id: "org/chat", compat: { [route]: { only: [upstream] } },
+      });
+      assert.equal((await analyze("@current"))?.recommend, "allow");
+    }
+    assert.equal((await analyze("vercel-ai-gateway/org/chat@C"))?.recommend, "allow");
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, "overlay"), "utf8"), /modelFallback/);
+    assert.deepEqual(readSpawnedModels(dir), [
+      "openrouter/org/chat@A", "openrouter/org/chat@B",
+      "vercel-ai-gateway/org/chat@C", "vercel-ai-gateway/org/chat@C",
+    ]);
+  } finally {
+    invoker.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@current declines ambiguous upstream lists and mismatched native classifiers", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-live-"));
+  const logger = new Logger(dir);
+  let calls = 0;
+  const invoker = new ModelInvoker(makeForbiddenRpcHost(logger), logger, 1_000, 0);
+  const ctx = contextWithRegistry({
+    getModelOfType: () => ({ provider: "another-provider", id: "jev-latest" }),
+    classify: async () => { calls++; return {}; },
+  });
+  const analyze = () => invoker.analyze(subject, "Shell", behaviorLabels, contextSection,
+    translations, CURRENT_MODEL_SELECTOR, undefined, ctx);
+  try {
+    ctx.model = getBundledModel("typesafe", "jev-latest");
+    assert.equal(await analyze(), null);
+    assert.equal(calls, 0);
+    ctx.modelRegistry = undefined;
+    ctx.model = Object.assign(currentChatModel(), {
+      provider: "openrouter", compatConfig: { openRouterRouting: { only: ["A", "B"] } },
+    });
+    assert.equal(await analyze(), null);
+  } finally {
+    invoker.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
