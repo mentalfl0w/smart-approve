@@ -2,7 +2,7 @@ import { parse, type Command } from "unbash";
 
 /** Only trust a complete single command. Keep pipelines, control flow,
  * substitutions and malformed fragments on the conservative scanner. */
-function simpleCommand(text: string): Command | undefined {
+export function simpleCommand(text: string): Command | undefined {
   if (text.length > 128_000) return;
   try {
     const script = parse(text);

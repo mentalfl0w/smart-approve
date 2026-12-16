@@ -77,7 +77,9 @@ export class ModelInvoker {
 function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticReview): string {
   const lines = [
     semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
-    JSON.stringify(semantic ? { ...input, scope: semantic.scope, rules: semantic.rules } : input),
+    JSON.stringify(semantic
+      ? { ...input, scope: semantic.scope, rules: semantic.rules, operations: semantic.operations }
+      : input),
     t.promptOutput,
     '- risk: "low" | "medium" | "high"',
     `- recommend: ${t.promptRecommendDesc}`,
@@ -86,7 +88,10 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
   ];
   if (semantic) {
     lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`);
-    if (semantic.rules.length) lines.push(`- matchedRuleId: ${t.promptMatchedRuleIdDesc}`);
+    if (semantic.rules.length) {
+      lines.push(`- matchedRuleId: ${t.promptMatchedRuleIdDesc}`);
+      if (semantic.operations) lines.push(`- operationRuleIds: ${t.promptOperationRuleIdsDesc}`);
+    }
   }
   lines.push(t.promptOnlyJson);
   return lines.join("\n");

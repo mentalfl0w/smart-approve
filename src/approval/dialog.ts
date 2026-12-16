@@ -22,6 +22,8 @@ export function formatReviewBody(
   if (request.manualReview === "critical") lines.push(t.requiresUserDecisionNote);
   if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
   if (options.reviewNote) lines.push(options.reviewNote);
+  if (request.toolName === "bash" && !request.semantic && !request.manualReview &&
+      /^\s*(?:\/[\w./-]+\/)?ssh\s+"?\$/.test(request.displaySubject)) lines.push(t.sshScopeHint);
   lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
   if (options.remember) {
     const paths = typeof request.grants[0] !== "string";
@@ -74,7 +76,7 @@ export async function confirmWithRemember(
   rememberDecisions: boolean,
   scope: "session" | "both",
   signal?: AbortSignal,
-  proposal?: { scope: string; text: string },
+  proposal?: { scope: string; text?: string },
 ): Promise<Answer> {
   const { ui } = ctx;
   const full = title + "\n\n" + body;
@@ -95,10 +97,12 @@ export async function confirmWithRemember(
   }
 
   const ruleScope = proposal?.scope;
-  const draft = scope === "both" && ui.editor && ruleScope?.trim() ? cleanRule(proposal?.text) : undefined;
+  const draft = scope === "both" && ui.editor && ruleScope?.trim()
+    ? proposal?.text === undefined ? "" : cleanRule(proposal.text)
+    : undefined;
   const choices = [t.onceAllow, t.sessionAllow];
   if (scope === "both") choices.push(t.permanentAllow);
-  if (draft) choices.push(t.similarAllow);
+  if (draft !== undefined) choices.push(t.similarAllow);
   choices.push(t.deny);
   const selected = await waitForDialog(signal, () => ui.select!(full, choices, {
     signal, approval: true, blockedKind: "permission",
@@ -107,13 +111,24 @@ export async function confirmWithRemember(
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
   if (choice === t.sessionAllow) return { ok: true, remember: "session" };
   if (scope === "both" && choice === t.permanentAllow) return { ok: true, remember: "permanent" };
-  if (choice !== t.similarAllow || !draft || !ruleScope) return denied;
+  if (choice !== t.similarAllow || draft === undefined || !ruleScope) return denied;
 
-  const edited = await waitForDialog(signal, () => ui.editor!(t.editRuleTitle, draft, { signal }));
-  const rule = cleanRule(edited);
-  if (!rule) return denied;
+  let editorTitle = draft ? t.editRuleTitle : t.writeRuleTitle;
+  let prefill = draft;
+  let rule: string | undefined;
+  while (!rule) {
+    const edited = await waitForDialog(signal, () =>
+      ui.editor!(`${editorTitle}\n${t.fixedScope(ruleScope)}`, prefill, { signal }));
+    if (typeof edited !== "string" || !ctx.hasUI) return denied;
+    rule = cleanRule(edited);
+    if (!rule) {
+      editorTitle = t.invalidRuleTitle;
+      prefill = edited.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+    }
+  }
+  const confirmation = t.confirmRuleBody(ruleScope, rule);
   const confirmed = await waitForDialog(signal, () =>
-    ui.confirm(t.similarAllow, t.confirmRuleBody(ruleScope, rule), { signal }),
+    ui.confirm(t.similarAllow, confirmation, { signal }),
   );
   return confirmed === true ? { ok: true, remember: "similar", rule } : denied;
 }

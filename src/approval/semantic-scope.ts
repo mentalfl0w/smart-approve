@@ -1,5 +1,7 @@
-import { shellWords } from "../analysis/shell/syntax";
+import { forEachChild, parse, type Command, type SyntaxNode } from "unbash";
+import { shellWords, simpleCommand } from "../analysis/shell/syntax";
 import { analyzeCommand } from "../analysis/shell/analyze";
+import { findExecCommands, quoteShellArgument } from "../analysis/shell/shell-words";
 import type { DangerAnalysis } from "../types";
 
 const WRAPPERS: Record<string, true> = {
@@ -41,11 +43,154 @@ function directCommand(words: string[]): boolean {
   return true;
 }
 
-/** A scope only selects candidates. Mandatory remote operations take precedence. */
-export function inspectCommand(command: string): { scope?: string; critical?: DangerAnalysis } | undefined {
-  const words = staticWords(command);
-  if (!words) return;
-  if (program(words[0]) !== "ssh") return directCommand(words) ? { scope: words[0] } : undefined;
+/** Accept a list only inside one literal SSH argument or a quoted stdin script.
+ * Never treat operators in the local shell as part of the remote payload. */
+function remoteScript(command: string): { connection: string[]; source: string } | undefined {
+  const node = simpleCommand(command);
+  if (!node?.name || program(node.name.text) !== "ssh" || node.prefix.length) return;
+  const last = node.suffix.at(-1);
+  if (!last) return;
+  const input = last.type === "HereDoc" ? last : undefined;
+  const payload = input ? node.suffix.at(-2) : last;
+  if (payload?.type !== "Word" || !/^'[^']*'$/.test(payload.text)) return;
+  const connection = staticWords(command.slice(0, payload.pos).trimEnd());
+  if (!connection) return;
+  if (!input) return { connection, source: payload.value };
+  if (input.operator !== "<<" || input.descriptor || !input.delimiter?.quoted || !input.closing ||
+      !/^bash -s(?:e)?$/.test(payload.value) || command.slice(input.closing.end).trim()) return;
+  return { connection, source: input.body.text };
+}
+
+// A later name or relative path must not acquire a different meaning in the script.
+const STATE_CHANGES: Record<string, true> = {
+  cd: true, pushd: true, popd: true, alias: true, unalias: true, hash: true, shopt: true, enable: true,
+  declare: true, typeset: true, export: true, unset: true, read: true, readarray: true, mapfile: true,
+  local: true, readonly: true, bind: true, let: true,
+};
+
+function staticRemoteList(source: string): string[] | undefined {
+  if (/[^\w@%+:,./= '"\t\n;&|-]/.test(source)) return;
+  const operations: string[] = [];
+  try {
+    const script = parse(source);
+    if (script.errors?.length || !script.commands.length) return;
+    for (const statement of script.commands) {
+      if (statement.background) return;
+      const chain = statement.command;
+      for (const part of chain.type === "AndOr" ? chain.commands : [chain]) {
+        if (part.type === "Pipeline" && part.prefixes.length) return;
+        for (const node of part.type === "Pipeline" ? part.commands : [part]) {
+          if (node.type !== "Command") return;
+          const words = staticWords(source.slice(node.pos, node.end));
+          if (!words || !directCommand(words) || STATE_CHANGES[program(words[0])] === true) return;
+          if (words[0] === "set" && !/^set -(?:e|eu|euo pipefail|o pipefail)$/.test(words.join(" "))) return;
+          operations.push(words[0]);
+        }
+      }
+    }
+    return operations;
+  } catch {
+    return;
+  }
+}
+
+interface Inspection {
+  scope?: string;
+  operations?: string[];
+  critical?: DangerAnalysis;
+}
+
+/** Parse the local command once. The full source, not these labels, is the
+ * evidence. Repeated executables and commands inside loops retain their slots. */
+function invocations(source: string): Command[] | undefined {
+  if (!source.trim() || source.length > 128_000) return;
+  const commands: Command[] = [];
+  let complete = true;
+  function visit(node: SyntaxNode): void {
+    if (!complete) return;
+    if ((node.type === "Script" && (node.errors?.length || node.source !== undefined)) ||
+        (node.type === "CommandExpansion" && !node.script)) {
+      complete = false;
+      return;
+    }
+    if (node.type === "Command") {
+      if (commands.length >= 64) {
+        complete = false;
+        return;
+      }
+      commands.push(node);
+    }
+    forEachChild(node, visit);
+  }
+  try {
+    visit(parse(source));
+  } catch {
+    return;
+  }
+  if (complete && commands.length) return commands;
+}
+
+/** A scope only selects candidates. Mandatory checks run before model matching. */
+export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection | undefined {
+  const commands = invocations(command);
+  if (!commands) return;
+  const operations: string[] = [];
+  let destination: string | undefined;
+  let eligible = true;
+  for (const node of commands) {
+    const name = node.name?.value ?? "assignment";
+    const executable = program(name);
+    const last = node.suffix.at(-1);
+    const end = last?.type === "HereDoc" ? last.closing?.end ?? node.end : node.end;
+    const source = command.slice(node.pos, end);
+    if (executable === "ssh") {
+      const ssh = inspectSsh(source);
+      if (ssh?.critical) return ssh;
+      if (!ssh?.scope || (destination && destination !== ssh.scope)) eligible = false;
+      else destination = ssh.scope;
+      if (last?.type === "HereDoc" && commands.length !== 1) eligible = false;
+      if (ssh?.operations) operations.push(...ssh.operations);
+      else operations.push(name);
+      continue;
+    }
+    operations.push(name);
+    const args = node.args.map(arg => arg.type === "Word" ? arg.value : arg.text);
+    if (executable === "find") {
+      for (const nested of findExecCommands(args)) {
+        eligible = false;
+        if (program(nested.args[0]) === "ssh") {
+          const ssh = inspectSsh(["ssh", ...nested.args.slice(1).map(quoteShellArgument)].join(" "));
+          if (ssh?.critical) return ssh;
+        }
+      }
+    }
+    // Shell fragments such as re'bo'ot form a single argument. Recheck decoded
+    // words without losing the original redirects reviewed by the main gate.
+    const decoded = node.name && (name !== node.name.text || node.args.some((arg, i) => arg.text !== args[i]));
+    if (decoded || commands.length > 1) {
+      const text = decoded ? [name, ...args].map(quoteShellArgument).join(" ") : source;
+      const risk = analyzeCommand(text, cwd, sessionRoot);
+      if (risk.requiresUserApproval) return { critical: risk };
+    }
+    if (executable === "systemctl" && args.some(arg => /[$`]/.test(arg))) eligible = false;
+    if (node.name && (!/^(?:\/(?:[\w.+-]+\/)*)?\w[\w.+-]*$/.test(node.name.text) ||
+        WRAPPERS[executable] === true || (STATE_CHANGES[executable] === true && executable !== "cd"))) {
+      // A computed launcher or an opaque wrapper could change the SSH destination.
+      eligible = false;
+    }
+  }
+  if (!eligible || operations.length > 64) return;
+  return {
+    scope: destination ?? operations[0],
+    operations: operations.length > 1 ? operations : undefined,
+  };
+}
+
+function inspectSsh(command: string): Inspection | undefined {
+  const simple = staticWords(command);
+  const script = !simple && command.includes("'") ? remoteScript(command) : undefined;
+  const words = simple ?? script?.connection;
+  if (!words || program(words[0]) !== "ssh") return;
 
   let i = 1;
   let port = false;
@@ -64,14 +209,17 @@ export function inspectCommand(command: string): { scope?: string; critical?: Da
   }
   const target = words[i++];
   if (!target || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/.test(target) || (login && target.includes("@"))) return;
-  if (!words[i]) return;
+  if (script ? i !== words.length : !words[i]) return;
 
   // SSH joins its remaining arguments with spaces and the remote shell parses them again.
-  const source = i === words.length - 1 ? words[i] : words.slice(i).join(" ");
-  const remote = staticWords(source);
-  if (!remote) return;
+  const source = script?.source ?? (i === words.length - 1 ? words[i] : words.slice(i).join(" "));
+  const remote = script ? undefined : staticWords(source);
+  if (!script && !remote) return;
   // A local workspace or temp directory says nothing about the remote machine.
   const risk = analyzeCommand(source, "/", "", "remote");
   if (risk.requiresUserApproval) return { critical: risk };
-  if (directCommand(remote)) return { scope: words.slice(0, i).join(" ") };
+  const scope = words.slice(0, i).join(" ");
+  if (remote) return directCommand(remote) ? { scope } : undefined;
+  const operations = staticRemoteList(source);
+  if (operations) return { scope, operations };
 }

@@ -219,7 +219,10 @@ export interface ZodLike {
 
 export interface SemanticReview {
   scope: string;
+  operations?: readonly string[];
   rules: readonly { id: string; text: string }[];
+  /** Only chat reviewers can interpret an operator-written rule. */
+  onChat?: () => void;
 }
 
 /** Model analysis result from the configured reviewer. */

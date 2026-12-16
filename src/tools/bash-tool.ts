@@ -17,7 +17,9 @@ export class BashToolGate extends ToolGate {
     "Executes a bash command. Risky commands (force-push, rm -rf, " +
     "writes to system paths, etc.) are routed through the configured " +
     "review policy; the riskiest always require your confirmation. Safe " +
-    "commands execute with zero interruption.";
+    "commands execute with zero interruption. For repeated SSH diagnostics, prefer a direct " +
+    "ssh call with the known literal destination and a quoted, static remote command. " +
+    "Session rules cannot bind a shell variable as the destination.";
   protected readonly rememberScope = "both" as const;
   protected get strict(): boolean | undefined { return true; }
 

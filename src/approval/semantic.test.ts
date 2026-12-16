@@ -81,6 +81,96 @@ for (const mode of ["auto", "interactive"]) {
   });
 }
 
+const workflow = [
+  "glab api 'projects/42/repository/tags?per_page=8' | jq -r '.[].name'",
+  'for t in deployment statefulset; do glab api "projects/42/repository/files/templates%2F_${t}.tpl/raw?ref=master" | grep -inE \'terminationGrace|\\.Values\'; done',
+  "git clone --single-branch --branch develop git@example.invalid:team/infra.git ../infra && git -C ../infra switch -c feature",
+].join("; ");
+
+test("a GitLab pipeline, loop and checkout need one live rule covering every operation", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const text = "Read tags and templates, clone the repository and create a local branch";
+    h.ctx.ui.editor = async () => text;
+    h.setReview(async () => ({ risk: "medium", recommend: "depends" }));
+    await h.run(workflow);
+    assert.ok(h.choices[0].includes(t.similarAllow));
+    assert.deepEqual(h.host.delegated, [{ command: workflow }]);
+    const next = workflow.replace("page=8", "page=12").replace("-c feature", "-c docs");
+    const all = ["r1", "r1", "r1", "r1", "r1", "r1"];
+    h.setReview(async () => ({ ...match, operationRuleIds: all }));
+    await h.run(next);
+    assert.equal(h.choices.length, 1);
+    assert.equal(h.prompts.length, 2);
+    const evidence = JSON.parse(h.prompts[1].split("\n")[1]);
+    assert.equal(evidence.subject, next);
+    assert.deepEqual(evidence.operations, ["glab", "jq", "glab", "grep", "git", "git"]);
+    assert.deepEqual(evidence.rules, [{ id: "r1", text }]);
+    assert.deepEqual(h.host.delegated.at(-1), { command: next });
+    for (const ids of [undefined, [], all.slice(1), [...all, "r1"], [...all.slice(1), null], [...all.slice(1), "r2"]]) {
+      h.setReview(async () => ({ ...match, operationRuleIds: ids }));
+      assert.equal((await h.run(next)).isError, true);
+    }
+    h.setReview(async () => ({ ...match, operationRuleIds: all }));
+    assert.equal((await h.run(next + "; git push origin docs")).isError, true);
+    assert.equal((await h.run(next + "; sudo id")).isError, true);
+    assert.ok(!h.choices.at(-1)?.includes(t.similarAllow));
+    assert.ok(!h.prompts.at(-1)?.includes(text));
+    assert.equal(h.host.delegated.length, 2);
+  });
+});
+
+test("independent safe GitLab reads and local checkouts do not gain a permission prompt", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const loop = workflow.slice(workflow.indexOf("for "), workflow.indexOf("; git clone"));
+    const checkout = workflow.slice(workflow.indexOf("git clone"));
+    await h.run(loop);
+    await h.run(checkout);
+    assert.deepEqual(h.host.delegated, [{ command: loop }, { command: checkout }]);
+    assert.deepEqual(h.prompts, []);
+  });
+});
+
+test("critical commands inside loops, quoted words and unresolved directories cannot use auto", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    let confirmations = 0;
+    h.ctx.ui.confirm = async () => { confirmations++; return false; };
+    h.setReview(async () => match);
+    for (const cmd of [
+      "for t in a b; do ssh host 'systemctl reboot'; done",
+      "cd \"$UNKNOWN\" && ssh host 'systemctl reboot'",
+      "jq .; systemctl re'bo'ot",
+      "jq .; find . -exec ssh host 'systemctl reboot' +",
+    ]) {
+      const before = confirmations + h.choices.length;
+      assert.equal((await h.run(cmd)).isError, true, cmd);
+      assert.equal(confirmations + h.choices.length, before + 1);
+    }
+    assert.ok(h.choices.every(labels => !labels.includes(t.similarAllow)));
+    assert.deepEqual(h.host.delegated, []);
+  });
+});
+
+test("a nested SSH call cannot borrow a local rule or hide a critical remote operation", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home, "interactive");
+    await h.run("curl https://example.invalid/status | jq .");
+    h.setReview(async () => ({ ...match, operationRuleIds: ["r1", "r1"] }));
+    for (const command of [
+      "curl https://example.invalid/status; ssh other uptime",
+      "curl https://example.invalid/status; ssh other 'systemctl reboot'",
+      'curl https://example.invalid/status; ssh "$HOST" uptime',
+      "curl https://example.invalid/status; echo $(sudo id)",
+    ]) {
+      assert.equal((await h.run(command)).isError, true);
+      assert.ok(!h.prompts.at(-1)?.includes(edited));
+    }
+    assert.equal(h.host.delegated.length, 1);
+  });
+});
+
 test("rules never reach a different SSH target, directory, session or mandatory review", async () => {
   await withTemporaryHome(async home => {
     const h = await setup(home);
@@ -102,6 +192,73 @@ test("rules never reach a different SSH target, directory, session or mandatory 
     assert.equal(h.prompts.length, 7);
     assert.ok(h.prompts.every(prompt => !prompt.includes(edited)));
     assert.deepEqual(h.host.delegated, [{ command: original }]);
+  });
+});
+
+test("missing suggestion or unusable chat reply allows writing a rule, never skipping review", async () => {
+  for (const reply of [{ risk: "high", recommend: "deny" }, {}, { recommend: "depends" }]) {
+    await withTemporaryHome(async home => {
+      const h = await setup(home);
+      let prefill: string | undefined;
+      h.ctx.ui.editor = async (_, initial) => { prefill = initial; return edited; };
+      h.setReview(async () => reply);
+      await h.run(original);
+      assert.ok(h.choices[0].includes(t.similarAllow));
+      assert.equal(prefill, "");
+      assert.ok((await h.manage("rules")).includes(edited));
+      assert.equal((await h.run(similar)).isError, true);
+      h.setReview(async () => match);
+      await h.run(similar);
+      assert.deepEqual(h.host.delegated, [{ command: original }, { command: similar }]);
+    });
+  }
+});
+
+test("reviewer setup failure does not offer a rule the reviewer cannot use", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    h.ctx.modelRegistry = {
+      resolver: () => "test",
+      resolveModelHeaders: async () => { throw Error("reviewer unavailable"); },
+    };
+    assert.equal((await h.run(original)).isError, true);
+    assert.ok(!h.choices[0].includes(t.similarAllow));
+    assert.equal(await h.manage("rules"), t.rulesEmpty);
+  });
+});
+
+test("SSH diagnostics can share a rule across a literal list and a quoted script", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const series = "ssh admin@server01 'docker ps && docker logs nginx | tail -20'";
+    const script = "ssh admin@server01 'bash -se' <<'CHECK'\nset -e\ndocker ps\ndocker logs nginx\nCHECK";
+    await h.run(series);
+    h.setReview(async () => ({ ...match, operationRuleIds: ["r1", "r1", "r1"] }));
+    await h.run(script);
+    assert.deepEqual(h.host.delegated, [{ command: series }, { command: script }]);
+    assert.equal(h.choices.length, 1);
+    assert.ok(h.prompts[1].includes(edited));
+    assert.deepEqual(JSON.parse(h.prompts[1].split("\n")[1]).operations, ["set", "docker", "docker"]);
+    h.setReview(async () => match);
+    assert.equal((await h.run(series)).isError, true);
+    assert.equal((await h.run("ssh admin@server01 'uptime; systemctl reboot'")).isError, true);
+    assert.ok(!h.prompts.at(-1)?.includes(edited));
+  });
+});
+
+test("unbound SSH destinations explain why the similar option is absent", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    let prompt = "";
+    h.ctx.ui.select = async (title, labels) => {
+      prompt = title;
+      h.choices.push(labels);
+      return t.onceAllow;
+    };
+    await h.run(`ssh "$HOST" 'docker ps'`);
+    assert.ok(prompt.includes(t.sshScopeHint));
+    assert.ok(!h.choices[0].includes(t.similarAllow));
+    assert.equal(await h.manage("rules"), t.rulesEmpty);
   });
 });
 

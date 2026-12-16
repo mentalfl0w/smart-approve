@@ -23,11 +23,13 @@ export class SemanticRules {
     return sessionId ? this.sessions.get(sessionId) ?? [] : [];
   }
 
-  review(sessionId: string, cwd: string, scope: string, model: string): SemanticReview {
+  review(
+    sessionId: string, cwd: string, { scope, operations }: Pick<SemanticReview, "scope" | "operations">, model: string,
+  ): SemanticReview {
     const rules = this.list(sessionId)
       .filter(rule => rule.cwd === cwd && rule.scope === scope && rule.model === model)
       .map(({ id, text }) => ({ id, text }));
-    return { scope, rules };
+    return { scope, rules, operations };
   }
 
   matches(sessionId: string, review: SemanticReview, id: string): boolean {

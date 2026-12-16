@@ -26,16 +26,48 @@ test("SSH scopes bind the literal destination and connection options, not the re
   }
 });
 
-test("dynamic or compound commands have no scope locally or on the remote shell", () => {
+test("only a literal SSH destination and statically inspectable remote series share a scope", () => {
+  for (const source of ["uptime; pwd", "uptime && pwd", "docker ps | head", "uptime\npwd"]) {
+    assert.equal(semanticScope(`ssh host '${source}'`), "ssh host");
+    assert.equal(semanticScope(`ssh host 'bash -se' <<'END'\n${source}\nEND`), "ssh host");
+    assert.equal(semanticScope(source), source.startsWith("docker") ? "docker" : "uptime");
+  }
+  for (const source of [
+    "ssh host 'uptime; sudo id'", "ssh host 'uptime && ssh other id'", "ssh host 'echo ok; bash -c id'",
+    "ssh host 'cd /etc && cat shadow'", "ssh host 'hash -p /bin/other uptime; uptime'",
+    "ssh host 'bash -se' <<'END'\nshopt -s expand_aliases\nalias check=uptime\ncheck\nEND",
+    "ssh host 'set -- other; pwd'", "ssh host 'pushd /etc; cat shadow'",
+    "ssh host 'uptime; echo $(id)'", "ssh host 'uptime; id > file'", "ssh host 'uptime; reboot'",
+    "ssh host 'bash -se' <<END\nuptime\nEND",
+    "ssh host 'bash -se' <<'END'\nuptime\nEND\nid", "ssh host 'bash -se' <<'END'\nuptime\nsudo id\nEND",
+    "ssh host 'bash -se' <<'END'\nuptime\n", "ssh host 'uptime &'", `ssh "$HOST" 'uptime; pwd'`,
+  ]) assert.equal(semanticScope(source), undefined, source);
+});
+
+test("local review preserves pipelines, loops, redirects and command substitutions", () => {
+  assert.deepEqual(inspectCommand("curl 'https://example.invalid/a?b=2' | jq '.items[]' > out")?.operations,
+    ["curl", "jq"]);
+  assert.deepEqual(inspectCommand('for f in a b; do echo "$(git show "$f")" | grep value; done')?.operations,
+    ["echo", "git", "grep"]);
+  assert.deepEqual(inspectCommand("ssh host 'uptime; pwd' && id")?.operations, ["uptime", "pwd", "id"]);
+  assert.equal(semanticScope("jq .; find . -exec ssh other uptime +"), undefined);
+  assert.equal(semanticScope('jq .; systemctl "$action"'), undefined);
+  assert.equal(semanticScope("jq .; env ssh other uptime"), undefined);
+  assert.notEqual(semanticScope("ssh host uptime | grep up"), semanticScope("ssh other uptime | grep up"));
+  assert.equal(semanticScope("ssh host uptime; ssh other uptime"), undefined);
+  assert.equal(semanticScope('echo ok; ssh "$HOST" id'), undefined);
+  assert.ok(inspectCommand("echo ok; ssh host 'systemctl reboot'")?.critical?.requiresUserApproval);
+});
+
+test("local expressions do not broaden the remote SSH grammar", () => {
   for (const command of [
     "", " ", "FOO=1 git status", "$tool status", "echo $HOME", "echo $(id)", "echo `id`",
     "cat *.txt", "cat ~/notes", "echo {a,b}", "cat <(id)", "cat < file", "echo hi > out",
-    "id; pwd", "id && pwd", "id | cat", "id &", "id\npwd", "id # comment", "echo \"open",
+    "id &", "id # comment", "echo \"open",
     "sudo id", "env git status", "timeout 1 id", "command git status", "xargs id", "eval id",
     "bash -lc id", "/bin/sh -c id", "b\"\"ash -c id", "docker exec app sh -c id",
     "find . -exec id +", "chroot /tmp id", "ksh93 -c id", "sshpass ssh host id",
   ]) {
-    assert.equal(semanticScope(command), undefined, command);
     assert.equal(semanticScope(`ssh host '${command}'`), undefined, `remote: ${command}`);
   }
 });

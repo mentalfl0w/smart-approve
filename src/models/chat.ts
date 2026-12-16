@@ -52,7 +52,11 @@ export function readChatReply(reply: unknown, model: ChatModel, semantic?: Seman
       if (proposal) analysis.proposedRule = proposal;
       // Keep the ID verbatim: only the approval flow can validate it against live rules.
       const id = value.matchedRuleId;
-      if (semantic.rules.length && typeof id === "string" && id) analysis.matchedRuleId = id;
+      if (semantic.rules.length && typeof id === "string" && id) {
+        const ids = value.operationRuleIds;
+        if (!semantic.operations || (Array.isArray(ids) && ids.length === semantic.operations.length &&
+            ids.every(item => item === id))) analysis.matchedRuleId = id;
+      }
     }
     return analysis;
   } catch {
@@ -71,19 +75,21 @@ export async function completeChat(
   const expected = { ...model };
   const transcript: Transcript = { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] };
   const options = { signal, maxTokens: 512 };
-  let reply: unknown;
+  let pending: Promise<unknown>;
   if (registry.complete) {
-    reply = await registry.complete(model, transcript, options);
+    pending = registry.complete(model, transcript, options);
   } else {
     if (!registry.resolver || !registry.resolveModelHeaders) return null;
     const complete = await load();
     if (signal.aborted) return null;
     const headers = await registry.resolveModelHeaders(model, signal);
     if (signal.aborted) return null;
-    reply = await complete(model, transcript, {
+    pending = complete(model, transcript, {
       ...options, disableReasoning: true, headers,
       apiKey: registry.resolver(model, sessionIdOf(ctx)),
     });
   }
+  semantic?.onChat?.();
+  const reply = await pending;
   return signal.aborted ? null : readChatReply(reply, expected, semantic);
 }

@@ -86,12 +86,32 @@ test("a proposal leaves exact session and permanent grants available without edi
   }
 });
 
-test("cancelled or invalid edits deny even the current operation without prompting again", async () => {
-  for (const edit of [undefined, "  ", "first\nsecond", "a".repeat(301)]) {
+test("invalid rule submissions let the operator correct the text before confirmation", async () => {
+  for (const input of ["", "  ", "first\nsecond", "a".repeat(301), "a\x1bb"]) {
+    const h = makeHarness();
+    const t = h.deps.t;
+    h.selectResult = t.similarAllow;
+    const edits = [input, "Read uptime only"];
+    const titles: string[] = [];
+    h.ctx.ui.editor = async title => { titles.push(title); return edits.shift(); };
+    const result = await confirmWithRemember(h.ctx, "bash", "uptime", t, true, "both", undefined,
+      { scope: "ssh example" });
+    assert.deepEqual(result, { ok: true, remember: "similar", rule: "Read uptime only" });
+    assert.ok(titles[1].includes(t.invalidRuleTitle));
+    assert.equal(h.calls.confirmBodies.length, 1);
+    assert.ok(h.calls.confirmBodies[0].includes("Read uptime only"));
+  }
+});
+
+test("cancelling the editor, including after a blank submission, never grants permission", async () => {
+  for (const entries of [[undefined], ["", undefined]]) {
     const h = makeHarness();
     h.selectResult = h.deps.t.similarAllow;
-    h.ctx.ui.editor = async () => edit;
+    const count = entries.length;
+    let opened = 0;
+    h.ctx.ui.editor = async () => { opened++; return entries.shift(); };
     const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", undefined, proposal);
+    assert.equal(opened, count);
     assert.deepEqual(result, { ok: false, remember: "none" });
     assert.deepEqual(h.calls.confirmBodies, []);
   }

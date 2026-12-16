@@ -79,7 +79,7 @@ export interface ApprovalRequest {
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
-  semantic?: { scope: string; cwdUnchanged: () => boolean };
+  semantic?: Pick<SemanticReview, "scope" | "operations"> & { cwdUnchanged: () => boolean };
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
   grants: readonly GrantSubject[];
@@ -173,7 +173,9 @@ export class ApprovalFlow {
       const enabled = usesModel(config.llmAnalysis, plan());
       const semantic = enabled && remember && sessionId && ctx.hasUI && !request.manualReview &&
         request.semantic && ctx.ui.select && ctx.ui.editor
-        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic.scope, config.model) : undefined;
+        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model) : undefined;
+      let chat = false;
+      if (semantic) semantic.onChat = () => { chat = true; };
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, semantic) : null;
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
 
@@ -184,7 +186,7 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, semantic);
+        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, chat ? semantic : undefined);
       });
       // A rule is a conditional human grant, not a way around the risk threshold.
       // Accept only an ID sent for this call that is still live after inference.
@@ -319,8 +321,7 @@ export class ApprovalFlow {
       remember,
       request.rememberScope,
       signal,
-      semantic && analysis?.proposedRule && (decision || analysis.recommend === "depends")
-        ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}`, text: analysis.proposedRule }
+      semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}`, text: analysis?.proposedRule }
         : undefined,
     );
     if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
