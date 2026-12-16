@@ -7,6 +7,7 @@
  * side-effecting state.
  */
 import type { WriteTarget } from "./analysis/write-scope";
+import type { Rule } from "./approval/rule-types";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 
 
@@ -222,7 +223,11 @@ export interface SemanticReview {
   operations?: readonly string[];
   /** Absent when only a single rule for the complete workflow can apply. */
   operationScopes?: readonly string[];
-  rules: readonly { readonly id: string; readonly text: string; readonly scope: string }[];
+  rules: readonly Rule[];
+  /** Activity labels are grouping hints only, never rule IDs or authorization. */
+  knownActivities?: readonly string[];
+  /** Relative to the host project; only supplied when evaluating durable grants. */
+  workingDirectory?: string;
   /** Even if no candidate fits, a model allow must not bypass the missing match. */
   rulesOmitted?: boolean;
   /** Only chat reviewers can interpret an operator-written rule. */
@@ -236,6 +241,7 @@ export interface RiskAnalysis {
   detail?: string;
   recommend?: string;
   proposedRule?: string;
+  activity?: string;
   matchedRuleId?: string;
   operationRuleIds?: readonly (string | null)[];
   combinedEffectsCovered?: boolean;

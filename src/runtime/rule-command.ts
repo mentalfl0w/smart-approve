@@ -1,0 +1,150 @@
+import { waitForDialog } from "../approval/dialog";
+import { DIALOG, inReviewTurn } from "../approval/queue";
+import { cleanRule, type ManagedRule, type Suggestion } from "../approval/rule-types";
+import { projectRoot, type SemanticRules } from "../approval/semantic";
+import type { I18n } from "../i18n";
+import type { ExtensionCtx } from "../types";
+import type { ConfigStore } from "./config";
+import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
+
+function location(t: I18n, level: ManagedRule["level"], project?: string, cwd?: string): string {
+  if (level === "global") return t.ruleGlobal;
+  const path = level === "project" ? project : cwd;
+  return `${level === "project" ? t.ruleProject : t.ruleSession} · ${JSON.stringify(path)}`;
+}
+
+function describe(t: I18n, entry: ManagedRule): string {
+  const { rule, level, project, cwd, model, uses, lastUsed } = entry;
+  const stats = t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString());
+  return `${rule.id} · ${rule.scope} · ${location(t, level, project, cwd)}\n${t.ruleModel(model)} · ${stats}\n${rule.text}`;
+}
+
+/** Capture identity before queueing. A dialog answer is only valid in its original session and project. */
+function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined) {
+  const sessionId = sessionIdOf(ctx);
+  const project = projectRoot(ctx);
+  const current = () => !signal?.aborted && sessionIdOf(ctx) === sessionId && projectRoot(ctx) === project;
+  const active = () => ctx.hasUI && !!sessionId && current();
+  const options = { signal, approval: true, blockedKind: "permission" } as const;
+
+  async function choose(title: string, labels: string[]): Promise<string | undefined> {
+    if (!ctx.ui.select) {
+      ctx.ui.notify?.(t.ruleUIRequired, "warning");
+      return;
+    }
+    const answer = await waitForDialog(signal, () => ctx.ui.select!(title, labels, options));
+    if (typeof answer === "number") return labels[answer];
+    if (answer !== undefined && labels.includes(answer)) return answer;
+  }
+
+  async function confirm(details: string, draft?: string, requireEdit = false): Promise<string | undefined> {
+    let text = cleanRule(draft);
+    if (ctx.ui.editor) {
+      const edited = await waitForDialog(signal, () => ctx.ui.editor!(`${t.ruleDraft}\n${details}`, text ?? "", { signal }));
+      if (edited === undefined || !active()) return;
+      text = cleanRule(edited);
+      if (!text) {
+        ctx.ui.notify?.(t.ruleInvalid, "warning");
+        return;
+      }
+    } else if (!text || requireEdit) {
+      ctx.ui.notify?.(t.ruleUIRequired, "warning");
+      return;
+    }
+    const body = `${details}\n${t.rulePreview(text)}\n\n${t.ruleEffects}`;
+    const approved = await waitForDialog(signal, () => ctx.ui.confirm(t.ruleConfirmation, body, options));
+    if (approved === true) return text;
+  }
+
+  return { sessionId, project, current, active, choose, confirm };
+}
+
+/** Already inside a review turn. Managing a future rule never answers the caller's approval prompt. */
+export async function reviewSuggestion(
+  ctx: ExtensionCtx, t: I18n, rules: SemanticRules, suggestion: Suggestion,
+  signal: AbortSignal | undefined, draft?: string,
+): Promise<void> {
+  try {
+    const { project, active, choose, confirm } = ruleDialogs(ctx, t, signal);
+    if (!active() || project !== suggestion.project) return;
+    const choices = [t.ruleProject];
+    if (suggestion.level === "global") choices.push(t.ruleGlobal);
+    choices.push(t.suggestionLater, t.suggestionNever);
+    const title = [t.reviewSuggestion, t.suggestionHint(suggestion), t.ruleModel(suggestion.model),
+      location(t, "project", project)].join("\n");
+    const answer = await choose(title, choices);
+    if (!answer || !active()) return;
+    if (answer === t.suggestionLater || answer === t.suggestionNever) {
+      rules.dismiss(suggestion, answer === t.suggestionLater ? "later" : "never");
+      return;
+    }
+    const level = answer === t.ruleProject ? "project" : "global";
+    const details = `${location(t, level, project)} · ${t.ruleModel(suggestion.model)}\n${t.fixedScope(suggestion.scope)}`;
+    const text = await confirm(details, draft?.trim() === suggestion.activity ? undefined : draft);
+    if (!text || !active()) return;
+    const saved = rules.accept(suggestion, level, text, () => ctx.ui.notify?.(t.ruleHistoryWarning, "warning"));
+    ctx.ui.notify?.(t.ruleSaved(saved.rule.id), "info");
+  } catch {
+    ctx.ui.notify?.(t.ruleStorageError, "warning");
+  }
+}
+
+export async function handleRuleCommand(
+  ctx: ExtensionCtx, t: I18n, rules: SemanticRules, lifetimes: SessionLifetimes,
+  config: ConfigStore, action: string, id?: string,
+): Promise<void> {
+  try {
+    // Revocation must invalidate in-flight reviews without waiting for their dialogs.
+    if (action === "revoke" && id) {
+      if (rules.revoke(sessionIdOf(ctx), id, projectRoot(ctx))) ctx.ui.notify?.(t.ruleRevoked(id), "info");
+      else ctx.ui.notify?.(t.ruleNotFound, "warning");
+      return;
+    }
+    const lifetime = lifetimes.signal(sessionIdOf(ctx));
+    const signal = reviewSignal(lifetime, ctx.signal, config.reviewSignal);
+    const { sessionId, project, current, active, choose, confirm } = ruleDialogs(ctx, t, signal);
+    await inReviewTurn(lifetime, DIALOG, signal, async () => {
+      if (!current()) return;
+      if (action === "rules") {
+        const lines = rules.managed(sessionId, project).map(entry => describe(t, entry));
+        const summary = lines.join("\n\n") || t.rulesEmpty;
+        if (lines.length && ctx.hasUI && ctx.ui.select) await choose(summary, [t.ruleClose]);
+        else ctx.ui.notify?.(summary, "info");
+        return;
+      }
+      if (!ctx.hasUI || !sessionId) return ctx.ui.notify?.(t.ruleUIRequired, "warning");
+      if (action === "suggestions") {
+        const items = project ? rules.suggestions(project, config.config.model) : [];
+        if (!items.length) return ctx.ui.notify?.(t.suggestionsEmpty, "info");
+        const labels = items.map((item, i) => `${i + 1}. ${t.suggestionHint(item)}`);
+        const choice = await choose(t.suggestionsTitle, labels);
+        if (!choice || !active()) return;
+        return reviewSuggestion(ctx, t, rules, items[labels.indexOf(choice)], signal);
+      }
+      const source = rules.managed(sessionId, project).find(entry => entry.rule.id === id);
+      if (!source) return ctx.ui.notify?.(t.ruleNotFound, "warning");
+      let level = source.level;
+      if (action === "promote") {
+        if (level === "global") return ctx.ui.notify?.(t.ruleAlreadyGlobal, "info");
+        if (level === "session" && (!project || source.project !== project)) {
+          return ctx.ui.notify?.(t.ruleOutsideProject, "warning");
+        }
+        const choices = [t.ruleGlobal];
+        if (level === "session") choices.unshift(t.ruleProject);
+        const choice = await choose(`${t.rulePromotion}\n${describe(t, source)}`, choices);
+        if (!choice || !active()) return;
+        level = choice === t.ruleProject ? "project" : "global";
+      }
+      const target = location(t, level, project, source.cwd);
+      const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}`;
+      const text = await confirm(details, source.rule.text, action === "edit");
+      if (!text || !active()) return;
+      const saved = action === "promote" && level !== "session"
+        ? rules.promote(source, level, text, sessionId)
+        : rules.edit(source, text, sessionId);
+      ctx.ui.notify?.(t.ruleSaved(saved.rule.id), "info");
+    });
+  } catch {
+    ctx.ui.notify?.(t.ruleStorageError, "warning");
+  }
+}

@@ -49,7 +49,7 @@ class SmartApprove {
   private readonly command: ApprovalCommand;
   private readonly configStore: ConfigStore;
   private readonly lifetimes = new SessionLifetimes();
-  private readonly rules = new SemanticRules();
+  private readonly rules: SemanticRules;
   private readonly allowList: AllowList;
   private readonly files: FileToolGate;
   private readonly coverage: CoverageSummary;
@@ -66,6 +66,7 @@ class SmartApprove {
     this.logger = new Logger(path.join(dir, "logs"));
     this.configStore = new ConfigStore(this.logger, dir, pi);
     this.allowList = new AllowList(this.configStore.allowListPath);
+    this.rules = new SemanticRules(dir);
     const pathMatcher = new ProtectedPathMatcher(this.configStore.config.protectedPaths);
     this.coverage = { bash: false, eval: false, procInput: "false", protectedPaths: false };
     this.modeManager = new ModeManager(this.configStore, this.logger, this.coverage);
@@ -130,7 +131,7 @@ class SmartApprove {
     });
 
     this.pi.registerCommand("smart-approve", {
-      description: "Manage approval mode, session review, model and analysis settings",
+      description: "Manage approval mode, rules, suggestions, model and analysis settings",
       getArgumentCompletions: prefix => this.command.complete(prefix),
       handler: (args: unknown, ctx: ExtensionCtx) => this.command.handle(args, ctx),
     });

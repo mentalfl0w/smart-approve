@@ -693,6 +693,21 @@ test("literal shell outputs agree on protected system files and device destinati
   }
 });
 
+test("literal redirects and download outputs cannot silently replace semantic rules through aliases", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sa-rule-target-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, "smart-approve-rules.json");
+  fs.writeFileSync(target, "{}");
+  fs.symlinkSync(target, path.join(root, "alias"));
+  for (const cmd of [
+    "printf data > alias", "tee alias", "curl -fsSo alias https://example.invalid",
+    "wget -qOalias https://example.invalid", "curl --output=smart-approve-rules.json https://example.invalid",
+    "wget --output-document alias https://example.invalid", "dd of=alias",
+  ]) assert.equal(analyzeCommand(cmd, root).requiresUserApproval, true, cmd);
+  assert.equal(analyzeCommand("curl -o output https://example.invalid", root).requiresUserApproval, false);
+  assert.equal(analyzeCommand("printf data > alias", root, "", "remote").requiresUserApproval, false);
+});
+
 test("a read-only file operand does not count as the output destination", () => {
   for (const command of [
     "cp /etc/hosts copy", "tee copy < /etc/hosts", "sed -n '1,10p' /etc/hosts", "cp /dev/disk2 copy",

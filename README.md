@@ -68,8 +68,11 @@ Use the host's command menu for argument completion. Mode, model and analysis ch
 /smart-approve off --persist # also disable review by default (interactive confirmation required)
 /smart-approve on --persist  # also enable review by default
 /smart-approve status        # inspect the active profile and coverage
-/smart-approve rules         # list this session's confirmed rules and scopes
-/smart-approve revoke r1     # revoke one rule, including pending matches
+/smart-approve rules         # session, current project and global rules with usage
+/smart-approve suggestions   # review recurring activities for this project and model
+/smart-approve promote r1    # save a session rule for a project or all projects
+/smart-approve edit p1       # review the new wording before replacing a rule
+/smart-approve revoke g2     # remove a rule, including pending matches
 /smart-approve model @current
 /smart-approve model provider/model-id
 /smart-approve analysis on
@@ -225,9 +228,32 @@ A Bash call can use one rule for the entire workflow or different rules for indi
 
 Rules are local to the session, working directory and configured model selector. A local rule binds the executable for that step, or the first executable for a whole workflow. SSH instead binds the literal destination and optional `-p` and `-l` arguments, not the resolved server identity. Chains that change directory or mix local and remote commands need a single workflow rule. Other SSH options get ordinary review without a rule. For supported literal remote commands, mandatory risks such as reboot still require human review. Local workspace and temp exemptions do not apply to remote recursive deletions.
 
-Matching intent is a model judgment, not a sandbox. Review the suggested scope carefully. Switch, branch, clear and shutdown discard session rules. If you keep working in the same session, use `/smart-approve rules` and revoke permissions when the task ends.
+Matching intent is a model judgment, not a sandbox. Review the suggested scope carefully. Switching, branching, clearing or ending a session discards its session rules, not rules you explicitly saved for a project or globally.
 
 This option needs a public session ID, decision memory, a chat reviewer and a UI with selection. Hosts without an editor can accept a suggested rule but cannot edit or write one. For SSH, use a literal destination rather than `"$HOST"`. A single-quoted remote command list such as `ssh admin@server01 'docker ps && docker logs nginx | tail -20'` or a quoted heredoc sent to `'bash -se'` can qualify when every remote command is static. Unresolved working directories, ambiguous launchers, multiple SSH destinations and incomplete parses do not qualify. Mandatory reviews, Eval, named services, service input, direct file operations and headless calls cannot use these rules. Ordinary exact grants are unchanged.
+
+#### Saving a rule across sessions
+
+Use `/smart-approve rules` to see each rule's ID, scope, reviewer, match count and last use. `/smart-approve promote r1` works without waiting for a suggestion. Choose the scope, review the text and confirm. This replaces the original rule. Use the new ID for edits and revocation.
+
+| Level | Where it applies |
+|---|---|
+| Session (`r…`) | This session and effective command directory |
+| Project (`p…`) | Sessions opened at the same canonical workspace directory |
+| Global (`g…`) | All projects in the active host profile |
+
+Project and global rules are considered only for commands working inside the session workspace. The reviewer sees the workspace-relative directory when checking these grants. A leading `cd dir && …` can qualify; later directory changes are session-only and do not train suggestions. Both levels retain the model selector and executable or literal SSH connection. Global does **not** mean all servers. Every reuse still needs a positive model review, including the combined-effects check for command chains. Editing or promoting a rule assigns a fresh ID and resets its usage. Revoking a rule in another running host also invalidates pending matches.
+
+#### Suggestions from manual approvals
+
+The chat reviewer labels recurring activities, for example `read-container-logs`, during the existing review. Only explicit human approvals of eligible Bash calls with a valid label count. Automatic decisions, remembered matches, denials and cancellations do not count. Similarity is a suggestion, never a permission.
+
+- **Project:** at least 3 approvals in 2 or more sessions in one project.
+- **Global:** at least 5 approvals across 3 or more projects for the same activity, scope and model. You can still choose just this project.
+
+Use `/smart-approve suggestions` or review the suggestion in the next matching approval menu. **Not now** snoozes it for 30 days. **Never suggest this again** suppresses it indefinitely. Saving a rule always needs confirmation and does not approve the pending command. From the suggestions list, supply the text yourself: no command or draft is kept in the history.
+
+The active profile stores approved rules and usage in `smart-approve-rules.json`. `smart-approve-history.json` contains activity labels, executable or literal SSH scopes (which can include a username and host), model selectors, suppression settings and counts keyed by hashes of workspace paths and session IDs. Up to eight recent labels for the same scope and model help group similar actions. The reviewer does not receive the usage counts or project history. Turn off `rememberDecisions` to stop learning and reusing rules. With all hosts closed, deleting the history file resets suggestions without revoking confirmed rules.
 
 ### 6. Critical behaviors that always require your confirmation
 
@@ -384,6 +410,8 @@ Tests live beside the production modules and run with `bun test src`. See [CONTR
 ```
 ~/.omp/agent/smart-approve.json          — config (mode changes and explicit --persist requests)
 ~/.omp/agent/smart-approve-allow.json    — permanent allow-list (auto-maintained)
+~/.omp/agent/smart-approve-rules.json    — project and global semantic rules
+~/.omp/agent/smart-approve-history.json  — manual approval counts and suggestion choices
 ~/.omp/agent/logs/smart-approve.log            — diagnostic log
 ```
 

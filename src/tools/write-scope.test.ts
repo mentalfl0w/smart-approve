@@ -6,8 +6,22 @@ import { join } from "node:path";
 import { AllowList } from "../approval/allowlist";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { FileToolGate } from "./file-tool";
+import { BashToolGate } from "./bash-tool";
 import { EvalToolGate } from "./eval-tool";
 import { makeHarness, run } from "./gate-harness";
+
+test("the model cannot authorize writes to its own persistent rules or recommendation history", async () => {
+  const h = makeHarness({ mode: "auto", shareProtectedContent: true });
+  h.selectResult = h.deps.t.deny;
+  const files = new FileToolGate(h.deps, new ProtectedPathMatcher([]));
+  for (const name of ["smart-approve-rules.json", "smart-approve-history.json"]) {
+    const target = `/work/project/${name}`;
+    assert.equal((await files.authorize({ toolName: "write", input: { path: target, content: "{}" } }, h.ctx))?.block, true);
+    assert.equal((await run(BashToolGate, h, { command: `echo '{}' > ${target}` })).isError, true);
+    assert.equal((await run(EvalToolGate, h, { language: "js", code: `await write('${target}', '{}')` })).isError, true);
+  }
+  assert.equal(h.calls.delegate, 0);
+});
 
 function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), "sa-write-scope-"));

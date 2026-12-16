@@ -79,7 +79,8 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
     semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
     JSON.stringify(semantic
       ? { ...input, scope: semantic.scope, rules: semantic.rules, operations: semantic.operations,
-          operationScopes: semantic.operationScopes }
+          operationScopes: semantic.operationScopes, knownActivities: semantic.knownActivities,
+          workingDirectory: semantic.workingDirectory }
       : input),
     t.promptOutput,
     '- risk: "low" | "medium" | "high"',
@@ -88,7 +89,7 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
     `- detail: ${t.promptDetailDesc}`,
   ];
   if (semantic) {
-    lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`);
+    lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`, `- activity: ${t.promptActivityDesc}`);
     if (semantic.rules.length) {
       lines.push(`- matchedRuleId: ${t.promptMatchedRuleIdDesc}`);
       if (semantic.operations) {

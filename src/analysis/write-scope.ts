@@ -13,6 +13,7 @@ export interface WriteTarget {
 /** Shared literal targets for file tools, Eval writes and shell destinations. */
 export function systemWriteKind(candidate: string): "file" | "device" | undefined {
   const normalized = candidate.replace(/\\/g, "/");
+  if (/(?:^|\/)smart-approve-(?:rules|history)\.json(?:\.lock)?$/i.test(normalized)) return "file";
   if (/^(?:\/private)?\/etc\/(?:passwd|shadow|sudoers|hosts)(?:$|[./])/i.test(normalized)) return "file";
   if (/^\/dev\/(?:sd[a-z]\d*|nvme\d+(?:n\d+)?(?:p\d+)?|disk\d+(?:s\d+)?|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|mmcblk\d+(?:p\d+)?|mapper\/[^/]+|md\d+|sg\d+|st\d+|nst\d+)$/i.test(normalized)) return "device";
 }

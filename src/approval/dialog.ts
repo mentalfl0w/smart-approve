@@ -8,7 +8,7 @@
 import type { ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
 import type { ApprovalRequest } from "./flow";
-import { cleanRule } from "./semantic";
+import { cleanRule } from "./rule-types";
 
 /** The operator sees the operation and scope before the model's advice.
  * The model never receives this local-only presentation of the grant. */
@@ -79,6 +79,7 @@ export async function confirmWithRemember(
   scope: "session" | "both",
   signal?: AbortSignal,
   proposal?: { scope: string; text?: string },
+  suggestion?: { hint: string; review: () => Promise<void> },
 ): Promise<Answer> {
   const { ui } = ctx;
   const full = title + "\n\n" + body;
@@ -112,10 +113,25 @@ export async function confirmWithRemember(
     menu = `${title}\n${draft ? t.rulePreview(draft) + "\n" : ""}${t.fixedScope(ruleScope)}\n${t.ruleDisclosure}\n\n${body}`;
   }
   choices.push(t.deny);
-  const selected = await waitForDialog(signal, () => ui.select!(menu, choices, {
-    signal, approval: true, blockedKind: "permission",
-  }));
-  const choice = typeof selected === "number" ? choices[selected] : selected;
+  const select = async (prompt: string, labels: string[]) => {
+    const selected = await waitForDialog(signal, () => ui.select!(prompt, labels, {
+      signal, approval: true, blockedKind: "permission",
+    }));
+    return typeof selected === "number" ? labels[selected] : selected;
+  };
+  let choice: string | undefined;
+  if (suggestion) {
+    choice = await select(`${title}\n${suggestion.hint}\n${menu.slice(title.length)}`, [...choices, t.reviewSuggestion]);
+    if (choice === t.reviewSuggestion) {
+      if (!ctx.hasUI || signal?.aborted) return denied;
+      await suggestion.review();
+      if (!ctx.hasUI || signal?.aborted) return denied;
+      // Reviewing a future permission never answers the pending command.
+      choice = await select(menu, choices);
+    }
+  } else {
+    choice = await select(menu, choices);
+  }
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
   if (choice === t.sessionAllow) return { ok: true, remember: "session" };
   if (scope === "both" && choice === t.permanentAllow) return { ok: true, remember: "permanent" };

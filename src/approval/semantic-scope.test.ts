@@ -1,10 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inspectCommand } from "./semantic-scope";
+import { inspectCommand, validScope } from "./semantic-scope";
 
 function semanticScope(command: string) {
   return inspectCommand(command)?.scope;
 }
+
+test("stored scopes are canonical executable or connection names, never a payload", () => {
+  for (const scope of ["git", "cd", "node", "python3", "/usr/bin/docker", "ssh host", "ssh -l admin -p 2222 host", "ssh -p22 user@host"]) {
+    assert.equal(validScope(scope), true, scope);
+  }
+  for (const scope of ["", "ssh", "ssh  host", "ssh -p 0 host", "ssh $HOST", "ssh host id",
+    "ssh host; pwd", "curl -H Authorization", "ssh user@host\n", "ssh -l user another@host", "sudo"]) {
+    assert.equal(validScope(scope), false, scope);
+  }
+});
 
 test("simple commands share a scope only for the same executable", () => {
   assert.equal(semanticScope("git status"), "git");

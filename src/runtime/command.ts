@@ -7,11 +7,13 @@ import { unsupportedRole } from "../models/reviewer";
 import type { ExtensionCtx } from "../types";
 import { validSelector, type ConfigStore, type ReviewChange } from "./config";
 import type { ModeManager } from "./mode-manager";
+import { handleRuleCommand } from "./rule-command";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 
 const ACTIONS = [
   "status", "interactive", "auto", "on", "off", "on --persist", "off --persist",
-  "analysis auto-only", "analysis on", "analysis off", "model @current", "rules", "revoke",
+  "analysis auto-only", "analysis on", "analysis off", "model @current",
+  "rules", "suggestions", "promote", "edit", "revoke",
 ];
 
 /** The slash command and status bar share the same session-local state. */
@@ -93,6 +95,7 @@ export class ApprovalCommand {
     }
     const sessionId = sessionIdOf(ctx);
     const toggle = /^(on|off)( --persist)?$/.exec(arg);
+    const rule = /^(promote|edit|revoke) ([rpg][1-9]\d*)$/.exec(input);
     if (arg === "" || arg === "auto" || arg === "interactive") {
       const { mode, saved } = this.modeManager.setMode(arg || undefined);
       const active = this.modeManager.enabled(sessionId);
@@ -118,19 +121,8 @@ export class ApprovalCommand {
       const ok = this.modeManager.setEnabled(sessionId, enabled, persist);
       ctx.ui.notify?.(this.t.enabledSwitched(enabled, persist && ok), enabled ? "info" : "warning");
       if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
-    } else if (arg === "rules") {
-      const lines = this.rules.list(sessionId).map(({ rule: { id, scope, text }, cwd, model }) =>
-        `${id} · ${scope} · ${JSON.stringify(cwd)} · ${model}\n${text}`);
-      const summary = lines.join("\n\n") || this.t.rulesEmpty;
-      if (lines.length && ctx.hasUI && ctx.ui.select) {
-        await ctx.ui.select(summary, ["OK"], { signal: ctx.signal });
-      } else {
-        ctx.ui.notify?.(summary, "info");
-      }
-    } else if (/^revoke r[1-9]\d*$/.test(arg)) {
-      const id = arg.slice("revoke ".length);
-      if (this.rules.revoke(sessionId, id)) ctx.ui.notify?.(this.t.ruleRevoked(id), "info");
-      else ctx.ui.notify?.(this.t.ruleNotFound, "warning");
+    } else if (arg === "rules" || arg === "suggestions" || rule) {
+      await handleRuleCommand(ctx, this.t, this.rules, this.lifetimes, this.configStore, rule?.[1] ?? arg, rule?.[2]);
     } else if (arg === "status") {
       const status = this.modeManager.status(sessionId);
       const hint = this.configWarning() ?? this.modelHint(ctx);

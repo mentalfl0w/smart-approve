@@ -98,6 +98,7 @@ interface Inspection {
   scope?: string;
   operations?: string[];
   operationScopes?: string[];
+  sessionOnly?: boolean;
   critical?: DangerAnalysis;
 }
 
@@ -139,6 +140,7 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
   let destination: string | undefined;
   let local = false;
   let changesDirectory = false;
+  let sessionOnly = false;
   let eligible = true;
   for (const node of commands) {
     const name = node.name?.value ?? "assignment";
@@ -157,7 +159,11 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       continue;
     }
     local = true;
-    if (executable === "cd") changesDirectory = true;
+    if (executable === "cd") {
+      changesDirectory = true;
+      // Only a leading, conditional cd is reflected in the revalidated effective cwd.
+      if (node !== commands[0] || !/^\s*cd\s+/.test(command) || !/^\s*&&/.test(command.slice(end))) sessionOnly = true;
+    }
     operations.push(name);
     const args = node.args.map(arg => arg.type === "Word" ? arg.value : arg.text);
     if (executable === "find") {
@@ -188,16 +194,11 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
   const scope = destination ?? operations[0];
   if (operations.length === 1) return { scope };
   // A change of directory or a local/remote boundary needs one workflow grant.
-  if (changesDirectory || (local && destination)) return { scope, operations };
+  if (changesDirectory || (local && destination)) return { scope, operations, sessionOnly };
   return { scope, operations, operationScopes: destination ? operations.map(() => scope) : operations };
 }
 
-function inspectSsh(command: string): Inspection | undefined {
-  const simple = staticWords(command);
-  const script = !simple && command.includes("'") ? remoteScript(command) : undefined;
-  const words = simple ?? script?.connection;
-  if (!words || program(words[0]) !== "ssh") return;
-
+function sshTargetEnd(words: string[]): number | undefined {
   let i = 1;
   let port = false;
   let login = false;
@@ -215,7 +216,27 @@ function inspectSsh(command: string): Inspection | undefined {
   }
   const target = words[i++];
   if (!target || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/.test(target) || (login && target.includes("@"))) return;
-  if (script ? i !== words.length : !words[i]) return;
+  return i;
+}
+
+/** Stored scopes never include a remote payload or local arguments. */
+export function validScope(value: unknown): value is string {
+  if (typeof value !== "string" || !value) return false;
+  const words = staticWords(value);
+  if (!words || words.join(" ") !== value) return false;
+  if (program(words[0]) === "ssh") return sshTargetEnd(words) === words.length;
+  const executable = program(words[0]);
+  return words.length === 1 && WRAPPERS[executable] !== true &&
+    (STATE_CHANGES[executable] !== true || executable === "cd");
+}
+
+function inspectSsh(command: string): Inspection | undefined {
+  const simple = staticWords(command);
+  const script = !simple && command.includes("'") ? remoteScript(command) : undefined;
+  const words = simple ?? script?.connection;
+  if (!words || program(words[0]) !== "ssh") return;
+  const i = sshTargetEnd(words);
+  if (i === undefined || (script ? i !== words.length : !words[i])) return;
 
   // SSH joins its remaining arguments with spaces and the remote shell parses them again.
   const source = script?.source ?? (i === words.length - 1 ? words[i] : words.slice(i).join(" "));

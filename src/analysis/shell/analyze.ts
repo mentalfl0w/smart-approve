@@ -1,4 +1,5 @@
 import { systemWriteKind } from "../write-scope";
+import { resolveFilesystemPathCandidates } from "../paths";
 import { executableSource } from "./syntax";
 import * as path from "node:path";
 import { isUnresolvedCwd, reviewShellCwd, UNRESOLVED_CWD_LABEL } from "./cwd";
@@ -219,8 +220,22 @@ const MANDATORY_REVIEW_BEHAVIORS: Record<string, true> = {
 
 /** Keep redirection operands separate from the command's own output files. */
 function writeOperands(name: string, args: string[], segment: string): string[] {
-  if (!["tee", "cp", "mv", "install", "sed", "perl"].includes(name)) return [];
+  if (!["tee", "cp", "mv", "install", "sed", "perl", "curl", "wget", "dd"].includes(name)) return [];
   if (/[<>]/.test(segment)) args = commandAndArgs(segment, true)?.args ?? args;
+  if (name === "dd") return args.filter(arg => arg.startsWith("of=")).map(arg => arg.slice(3));
+  if (name === "curl" || name === "wget") {
+    const output = name === "curl"
+      ? /^(?:--output(?:=|$)|-[a-zA-Z]*?o)(.*)$/
+      : /^(?:--output-(?:document|file)(?:=|$)|-[a-zA-Z]*?[Oo])(.*)$/;
+    const files: string[] = [];
+    for (let i = 0; i < args.length && args[i] !== "--"; i++) {
+      const match = output.exec(args[i]);
+      if (!match) continue;
+      const target = match[1] || args[++i];
+      if (target && target !== "-") files.push(target);
+    }
+    return files;
+  }
   // A plain sed print range reads its file. Scripts with edit flags or
   // other instructions stay on the conservative path.
   if (name === "sed" && args.length === 3 && args[0] === "-n" &&
@@ -229,8 +244,12 @@ function writeOperands(name: string, args: string[], segment: string): string[] 
   return name === "tee" ? operands : operands.slice(-1);
 }
 
-function recordWrite(behaviors: Set<string>, target: string, redirect = false): void {
-  const kind = systemWriteKind(target);
+function recordWrite(behaviors: Set<string>, target: string, localCwd: string | undefined, redirect = false): void {
+  let kind = systemWriteKind(target);
+  if (!kind && localCwd && !/[$`*?]/.test(target)) {
+    const resolved = resolveFilesystemPathCandidates(target, localCwd).at(-1);
+    if (resolved) kind = systemWriteKind(resolved);
+  }
   if (kind || (redirect && /^\/(?:proc|sys)(?:\/|$)/i.test(target.replace(/\\/g, "/")))) {
     behaviors.add("write-sensitive-file");
   }
@@ -379,8 +398,9 @@ export function analyzeCommand(
       if (accountReference === "passwd") {
         behaviorSet.add("sensitive-file-read");
       }
+      const localCwd = location === "local" ? segmentCwd : undefined;
       for (const target of writeOperands(name, args, segment)) {
-        recordWrite(behaviorSet, target);
+        recordWrite(behaviorSet, target, localCwd);
       }
       const ddTarget = args.find((arg) => /^of=/.test(arg))?.slice(3);
       if (ddTarget && targetsSystemPath(ddTarget, segmentCwd)) {
@@ -419,7 +439,7 @@ export function analyzeCommand(
       }
 
       for (const target of redirectionTargets(segment)) {
-        recordWrite(behaviorSet, target, true);
+        recordWrite(behaviorSet, target, localCwd, true);
       }
 
       if (name === "cd") {
