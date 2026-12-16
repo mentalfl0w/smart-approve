@@ -5,6 +5,7 @@ import { ModelInvoker } from "../models/reviewer";
 import { getI18n } from "../i18n";
 import { EvalToolGate } from "../tools/eval-tool";
 import { BashToolGate } from "../tools/bash-tool";
+import { confirmWithRemember } from "./dialog";
 
 const cell = { language: "js", code: "Bun.spawn(['pwd'])" };
 const command = { command: "git push -f origin main" };
@@ -47,6 +48,117 @@ test("permanent approvals keep the selector with OMP and Pi permission hints", a
   assert.deepEqual(options, { approval: true, blockedKind: "permission", signal: undefined });
   assert.equal(h.calls.permanent.length, 1);
   assert.equal(h.calls.delegate, 1);
+});
+
+const proposal = { scope: "bash: git log in /work/project", text: "Read Git history" };
+
+test("similar approval confirms the edited rule, fixed scope and reviewer disclosure in both languages", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    const { ctx, calls } = makeHarness();
+    const t = getI18n(lang);
+    let prefill;
+    ctx.ui.select = async (_, choices) => choices.indexOf(t.similarAllow);
+    ctx.ui.editor = async (_, draft) => {
+      prefill = draft;
+      return "  List commits on main  ";
+    };
+    const result = await confirmWithRemember(ctx, "bash", "git log", t, true, "both", undefined, proposal);
+    assert.deepEqual(result, { ok: true, remember: "similar", rule: "List commits on main" });
+    assert.equal(prefill, proposal.text);
+    const [prompt] = calls.confirmBodies;
+    assert.ok(prompt.includes(proposal.scope));
+    assert.ok(prompt.includes("List commits on main"));
+    assert.ok(!prompt.includes(proposal.text));
+    assert.match(prompt, lang === "en" ? /this session/i : /本次会话/);
+    assert.match(prompt, lang === "en" ? /reviewer/i : /审查模型/);
+  }
+});
+
+test("a proposal leaves exact session and permanent grants available without editing", async () => {
+  for (const remember of ["session", "permanent"] as const) {
+    const h = makeHarness();
+    const t = h.deps.t;
+    h.ctx.ui.select = async (_, choices) => choices.indexOf(remember === "session" ? t.sessionAllow : t.permanentAllow);
+    h.ctx.ui.editor = async () => undefined;
+    const result = await confirmWithRemember(h.ctx, "bash", "git log", t, true, "both", undefined, proposal);
+    assert.deepEqual(result, { ok: true, remember });
+    assert.deepEqual(h.calls.confirmBodies, []);
+  }
+});
+
+test("cancelled or invalid edits deny even the current operation without prompting again", async () => {
+  for (const edit of [undefined, "  ", "first\nsecond", "a".repeat(301)]) {
+    const h = makeHarness();
+    h.selectResult = h.deps.t.similarAllow;
+    h.ctx.ui.editor = async () => edit;
+    const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", undefined, proposal);
+    assert.deepEqual(result, { ok: false, remember: "none" });
+    assert.deepEqual(h.calls.confirmBodies, []);
+  }
+});
+
+test("similar approval requires explicit confirmation even for an unchanged proposal", async () => {
+  const h = makeHarness();
+  h.selectResult = h.deps.t.similarAllow;
+  h.ctx.ui.editor = async (_, draft) => draft;
+  h.confirmResult = false;
+  const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", undefined, proposal);
+  assert.deepEqual(result, { ok: false, remember: "none" });
+  assert.ok(h.calls.confirmBodies[0]?.includes(proposal.text));
+});
+
+test("abort during edit or final confirmation discards a late approval", async () => {
+  for (const stage of ["edit", "confirm"]) {
+    const h = makeHarness();
+    const controller = new AbortController();
+    h.selectResult = h.deps.t.similarAllow;
+    let received: AbortSignal | undefined;
+    h.ctx.ui.editor = async (_, draft, options) => {
+      if (stage === "edit") {
+        received = options?.signal;
+        controller.abort();
+      }
+      return draft;
+    };
+    h.ctx.ui.confirm = async (_, __, options) => {
+      received = options?.signal;
+      controller.abort();
+      return true;
+    };
+    const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", controller.signal, proposal);
+    assert.equal(received, controller.signal);
+    assert.equal(controller.signal.aborted, true);
+    assert.deepEqual(result, { ok: false, remember: "none" });
+  }
+});
+
+test("unavailable similar approval cannot be selected by returning its label", async () => {
+  for (const missing of ["editor", "proposal", "both", "valid draft"]) {
+    const h = makeHarness();
+    const t = h.deps.t;
+    h.selectResult = t.similarAllow;
+    if (missing !== "editor") h.ctx.ui.editor = async () => "Read all history";
+    const draft = missing === "valid draft" ? { ...proposal, text: "a\nb" } : proposal;
+    const result = await confirmWithRemember(
+      h.ctx, "bash", "git log", t, true, missing === "both" ? "session" : "both",
+      undefined, missing === "proposal" ? undefined : draft,
+    );
+    assert.deepEqual(result, { ok: false, remember: "none" });
+    assert.ok(!h.selectChoices?.[0].includes(t.similarAllow));
+    assert.deepEqual(h.calls.confirmBodies, []);
+  }
+});
+
+test("without selection or memory, confirmation can still allow once but never opens the rule editor", async () => {
+  for (const remember of [true, false]) {
+    const h = makeHarness();
+    if (remember) h.ctx.ui.select = undefined;
+    let edited = false;
+    h.ctx.ui.editor = async () => { edited = true; return proposal.text; };
+    const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, remember, "both", undefined, proposal);
+    assert.deepEqual(result, { ok: true, remember: "none" });
+    assert.equal(edited, false);
+  }
 });
 
 test("tool and host cancellation dismiss pending native prompts and discard late grants", async () => {

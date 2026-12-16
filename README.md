@@ -68,6 +68,8 @@ Use the host's command menu for argument completion. Mode, model and analysis ch
 /smart-approve off --persist # also disable review by default (interactive confirmation required)
 /smart-approve on --persist  # also enable review by default
 /smart-approve status        # inspect the active profile and coverage
+/smart-approve rules         # list this session's confirmed rules and scopes
+/smart-approve revoke r1     # revoke one rule, including pending matches
 /smart-approve model @current
 /smart-approve model provider/model-id
 /smart-approve analysis on
@@ -201,6 +203,7 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 |---|---|---|
 | Allow once | None | Current call only |
 | Allow for this session | In memory | Cleared on session switch or shutdown |
+| Allow similar for this session | Editable rule in memory | Cleared on session switch or shutdown |
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
@@ -208,7 +211,19 @@ For direct file tools, a remembered grant covers the tool, working directory and
 
 Bash and Eval keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
 
-Remembered decisions are checked before model analysis and apply to every flagged operation, including critical ones: an explicit human choice is never overridden by static analysis. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
+Exact grants are checked before model analysis and apply to every flagged operation, including critical ones: an explicit human choice is never overridden by static analysis. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
+
+#### Allow similar for this session
+
+For a simple Bash command such as `ssh admin@server01 'docker ps'`, the chat reviewer can suggest a rule in its normal response. Choose **Allow similar for this session**, edit the suggestion (for example, “Inspect container status and logs, without changing services”), then confirm the command and rule. Cancelling either step denies the command. Rule text goes to the reviewer on subsequent eligible calls. Keep secrets out of it. Rules are single-line, up to 300 characters, with at most 12 per session.
+
+For `ssh admin@server01 'docker logs nginx'`, the reviewer must identify one live rule covering the entire operation **and** return an allow verdict below the risk threshold. This can spare a prompt even in interactive mode. If candidates were supplied but a positive verdict has no valid match, you decide. High risk, a denial or an unavailable verdict never gains permission from a rule. There is no second model call.
+
+Rules are local to the session, working directory, configured model selector and executable. SSH binds the literal destination and optional `-p` and `-l` arguments, not the resolved server identity. Other SSH options get ordinary review without a rule. For supported literal remote commands, mandatory risks such as reboot still require human review. Local workspace and temp exemptions do not apply to remote recursive deletions.
+
+Matching intent is a model judgment, not a sandbox. Review the suggested scope carefully. Switch, branch, clear and shutdown discard session rules. If you keep working in the same session, use `/smart-approve rules` and revoke permissions when the task ends.
+
+This option needs a public session ID, decision memory, a chat review with a usable suggestion, and a UI with selection and editing. Mandatory reviews, compound or dynamic commands, Eval, named services, service input, direct file operations and headless calls cannot use these rules. Ordinary exact grants are unchanged.
 
 ### 6. Critical behaviors that always require your confirmation
 

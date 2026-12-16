@@ -1,5 +1,6 @@
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
-import type { ExtensionCtx, RiskAnalysis } from "../types";
+import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
+import { cleanRule } from "../approval/semantic";
 import { sessionIdOf } from "../runtime/session";
 
 type ChatModel = Model<Api>;
@@ -29,7 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Require a complete, attributable assistant turn and a single JSON object. */
-export function readChatReply(reply: unknown, model: ChatModel): RiskAnalysis | null {
+export function readChatReply(reply: unknown, model: ChatModel, semantic?: SemanticReview): RiskAnalysis | null {
   if (!isRecord(reply) || reply.role !== "assistant" || reply.stopReason !== "stop" ||
       reply.provider !== model.provider || reply.model !== model.id || !Array.isArray(reply.content)) return null;
   let text = "";
@@ -45,7 +46,15 @@ export function readChatReply(reply: unknown, model: ChatModel): RiskAnalysis | 
     for (const field of ["risk", "recommend", "summary", "detail"] as const) {
       if (typeof value[field] === "string") analysis[field] = value[field];
     }
-    return analysis.risk || analysis.recommend ? analysis : null;
+    if (!analysis.risk && !analysis.recommend) return null;
+    if (semantic) {
+      const proposal = cleanRule(value.proposedRule);
+      if (proposal) analysis.proposedRule = proposal;
+      // Keep the ID verbatim: only the approval flow can validate it against live rules.
+      const id = value.matchedRuleId;
+      if (semantic.rules.length && typeof id === "string" && id) analysis.matchedRuleId = id;
+    }
+    return analysis;
   } catch {
     return null;
   }
@@ -53,7 +62,7 @@ export function readChatReply(reply: unknown, model: ChatModel): RiskAnalysis | 
 
 export async function completeChat(
   ctx: ExtensionCtx, spec: string, live: ChatModel | undefined, prompt: string,
-  signal: AbortSignal, load: OmpChatLoader = loadOmp,
+  signal: AbortSignal, load: OmpChatLoader = loadOmp, semantic?: SemanticReview,
 ): Promise<RiskAnalysis | null> {
   const registry = ctx.modelRegistry;
   const model = live ?? resolveChat(ctx, spec);
@@ -76,5 +85,5 @@ export async function completeChat(
       apiKey: registry.resolver(model, sessionIdOf(ctx)),
     });
   }
-  return signal.aborted ? null : readChatReply(reply, expected);
+  return signal.aborted ? null : readChatReply(reply, expected, semantic);
 }

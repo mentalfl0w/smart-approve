@@ -251,6 +251,7 @@ export function analyzeCommand(
   cmd: string,
   cwd = process.cwd(),
   sessionRoot = cwd,
+  location: "local" | "remote" = "local",
 ): DangerAnalysis {
   const behaviorSet = new Set<string>();
   const pending: Array<{ command: string; cwd: string | undefined }> = [
@@ -435,10 +436,10 @@ export function analyzeCommand(
     }
   }
   for (const deletion of recursiveDeletes) {
-    const ephemeralOnly = !aliasSeen &&
+    const ephemeralOnly = location === "local" && !aliasSeen &&
       deletesOnlyEphemeralSubdirectories(deletion.targets, deletion.cwd);
     if (ephemeralOnly) continue;
-    const workspaceOnly = !aliasSeen &&
+    const workspaceOnly = location === "local" && !aliasSeen &&
       deletesOnlyWithinSession(deletion.targets, deletion.cwd, sessionRoot);
     if (matchesReviewRule(deletion.segment)) behaviorSet.add("auto-approve-denied");
     behaviorSet.add(

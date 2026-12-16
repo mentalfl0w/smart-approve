@@ -8,6 +8,7 @@
 import type { ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
 import type { ApprovalRequest } from "./flow";
+import { cleanRule } from "./semantic";
 
 /** The operator sees the operation and scope before the model's advice.
  * The model never receives this local-only presentation of the grant. */
@@ -58,7 +59,9 @@ export async function waitForDialog<T>(
   }
 }
 
-type Answer = { ok: boolean; remember: RememberChoice };
+type Answer =
+  | { ok: boolean; remember: RememberChoice }
+  | { ok: true; remember: "similar"; rule: string };
 const denied: Answer = { ok: false, remember: "none" };
 
 /** Preserve exact-command and multi-file permanent grants in the selector.
@@ -71,6 +74,7 @@ export async function confirmWithRemember(
   rememberDecisions: boolean,
   scope: "session" | "both",
   signal?: AbortSignal,
+  proposal?: { scope: string; text: string },
 ): Promise<Answer> {
   const { ui } = ctx;
   const full = title + "\n\n" + body;
@@ -90,8 +94,11 @@ export async function confirmWithRemember(
     return { ok: ok === true, remember: "none" };
   }
 
+  const ruleScope = proposal?.scope;
+  const draft = scope === "both" && ui.editor && ruleScope?.trim() ? cleanRule(proposal?.text) : undefined;
   const choices = [t.onceAllow, t.sessionAllow];
   if (scope === "both") choices.push(t.permanentAllow);
+  if (draft) choices.push(t.similarAllow);
   choices.push(t.deny);
   const selected = await waitForDialog(signal, () => ui.select!(full, choices, {
     signal, approval: true, blockedKind: "permission",
@@ -100,5 +107,13 @@ export async function confirmWithRemember(
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
   if (choice === t.sessionAllow) return { ok: true, remember: "session" };
   if (scope === "both" && choice === t.permanentAllow) return { ok: true, remember: "permanent" };
-  return denied;
+  if (choice !== t.similarAllow || !draft || !ruleScope) return denied;
+
+  const edited = await waitForDialog(signal, () => ui.editor!(t.editRuleTitle, draft, { signal }));
+  const rule = cleanRule(edited);
+  if (!rule) return denied;
+  const confirmed = await waitForDialog(signal, () =>
+    ui.confirm(t.similarAllow, t.confirmRuleBody(ruleScope, rule), { signal }),
+  );
+  return confirmed === true ? { ok: true, remember: "similar", rule } : denied;
 }

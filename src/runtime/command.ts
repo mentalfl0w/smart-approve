@@ -1,6 +1,7 @@
 import { reviewPlan, usesModel } from "../approval/policy";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
+import type { SemanticRules } from "../approval/semantic";
 import type { I18n } from "../i18n";
 import { unsupportedRole } from "../models/reviewer";
 import type { ExtensionCtx } from "../types";
@@ -10,7 +11,7 @@ import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 
 const ACTIONS = [
   "status", "interactive", "auto", "on", "off", "on --persist", "off --persist",
-  "analysis auto-only", "analysis on", "analysis off", "model @current",
+  "analysis auto-only", "analysis on", "analysis off", "model @current", "rules", "revoke",
 ];
 
 /** The slash command and status bar share the same session-local state. */
@@ -20,6 +21,7 @@ export class ApprovalCommand {
     private readonly configStore: ConfigStore,
     private readonly lifetimes: SessionLifetimes,
     private readonly t: I18n,
+    private readonly rules: SemanticRules,
   ) {}
 
   private configWarning(): string | undefined {
@@ -116,6 +118,19 @@ export class ApprovalCommand {
       const ok = this.modeManager.setEnabled(sessionId, enabled, persist);
       ctx.ui.notify?.(this.t.enabledSwitched(enabled, persist && ok), enabled ? "info" : "warning");
       if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
+    } else if (arg === "rules") {
+      const lines = this.rules.list(sessionId).map(({ id, scope, cwd, model, text }) =>
+        `${id} · ${scope} · ${JSON.stringify(cwd)} · ${model}\n${text}`);
+      const summary = lines.join("\n\n") || this.t.rulesEmpty;
+      if (lines.length && ctx.hasUI && ctx.ui.select) {
+        await ctx.ui.select(summary, ["OK"], { signal: ctx.signal });
+      } else {
+        ctx.ui.notify?.(summary, "info");
+      }
+    } else if (/^revoke r[1-9]\d*$/.test(arg)) {
+      const id = arg.slice("revoke ".length);
+      if (this.rules.revoke(sessionId, id)) ctx.ui.notify?.(this.t.ruleRevoked(id), "info");
+      else ctx.ui.notify?.(this.t.ruleNotFound, "warning");
     } else if (arg === "status") {
       const status = this.modeManager.status(sessionId);
       const hint = this.configWarning() ?? this.modelHint(ctx);

@@ -15,7 +15,8 @@
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
-import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
+import type { AgentToolResult, ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
+import type { SemanticRules } from "./semantic";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
 import { reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
@@ -43,10 +44,12 @@ export interface ModelInvokerLike {
     model: string,
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
+    semantic?: SemanticReview,
   ): Promise<RiskAnalysis | null>;
 }
 
 export interface ApprovalDeps {
+  rules?: SemanticRules;
   lifetimes?: SessionLifetimes;
   reviewSettingsSignal?: () => AbortSignal;
   config: SmartApproveConfig;
@@ -75,6 +78,8 @@ export interface ApprovalRequest {
   promptSubjectLabel: string;
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
+  /** Only a direct Bash command, never stdin, Eval or file evidence. */
+  semantic?: { scope: string; cwdUnchanged: () => boolean };
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
   grants: readonly GrantSubject[];
@@ -166,7 +171,10 @@ export class ApprovalFlow {
       const early = preflight();
       if (early) return early;
       const enabled = usesModel(config.llmAnalysis, plan());
-      const analysis = enabled ? await this.analyze(request, ctx, owner, signal) : null;
+      const semantic = enabled && remember && sessionId && ctx.hasUI && !request.manualReview &&
+        request.semantic && ctx.ui.select && ctx.ui.editor
+        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic.scope, config.model) : undefined;
+      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, semantic) : null;
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
 
       const current = plan();
@@ -176,8 +184,19 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        return this.askUser(request, analysis, decision, enabled, ctx, signal, note);
+        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, semantic);
       });
+      // A rule is a conditional human grant, not a way around the risk threshold.
+      // Accept only an ID sent for this call that is still live after inference.
+      if (semantic && decision?.verdict === "allow" && (semantic.rules.length || analysis?.matchedRuleId)) {
+        const id = analysis?.matchedRuleId;
+        if (!id || !sessionId || !ctx.hasUI || initialMode !== config.mode ||
+            !this.deps.rules?.matches(sessionId, semantic, id)) return prompt(t.ruleMismatch);
+        const invalid = this.validateApproval(request, sessionId);
+        if (invalid) return invalid;
+        logger.log(`${request.toolName}: matched session rule ${id}`);
+        return { allowed: true, source: "allowlist" };
+      }
       if (current.kind === "human") return prompt();
       if (!decision) {
         if (current.askOnMissing) return prompt();
@@ -215,6 +234,7 @@ export class ApprovalFlow {
     ctx: ExtensionCtx,
     owner: object,
     signal?: AbortSignal,
+    semantic?: SemanticReview,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
@@ -236,6 +256,7 @@ export class ApprovalFlow {
         config.model,
         signal,
         ctx,
+        semantic,
       );
     } catch (e) {
       logger.log(
@@ -281,6 +302,7 @@ export class ApprovalFlow {
     ctx: ExtensionCtx,
     signal?: AbortSignal,
     reviewNote?: string,
+    semantic?: SemanticReview,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
     const remember = config.rememberDecisions && request.grants.length > 0;
@@ -297,6 +319,9 @@ export class ApprovalFlow {
       remember,
       request.rememberScope,
       signal,
+      semantic && analysis?.proposedRule && (decision || analysis.recommend === "depends")
+        ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}`, text: analysis.proposedRule }
+        : undefined,
     );
     if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
     if (!outcome.ok) {
@@ -315,7 +340,12 @@ export class ApprovalFlow {
     const invalid = this.validateApproval(request, sessionId);
     if (invalid) return invalid;
     let remembered = outcome.remember;
-    if (remembered === "session") {
+    if (outcome.remember === "similar") {
+      if (!semantic || !sessionId || !ctx.hasUI || !this.deps.rules) return this.aborted();
+      const id = this.deps.rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule);
+      if (!id) remembered = "none";
+      ctx.ui.notify?.(id ? t.ruleSaved(id) : t.rulesFull, id ? "info" : "warning");
+    } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
       }
@@ -363,6 +393,7 @@ export class ApprovalFlow {
   }
 
   private validateApproval(request: ApprovalRequest, sessionId?: string): ApprovalOutcome | undefined {
+    if (request.semantic && !request.semantic.cwdUnchanged()) return this.changedTarget();
     if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
     if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
   }

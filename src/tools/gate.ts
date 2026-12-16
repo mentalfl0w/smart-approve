@@ -25,6 +25,7 @@ import type {
 import { describePath, type PathMatcher } from "../analysis/write-scope";
 import type { ApprovalDeps } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
+import { inspectCommand } from "../approval/semantic-scope";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
 
 export type {
@@ -128,6 +129,7 @@ export abstract class ToolGate {
     params: unknown,
     signal: AbortSignal | undefined,
     ctx: ExtensionCtx,
+    origin: "tool" | "proc" = "tool",
   ): Promise<GateAuthorization> {
     if (signal?.aborted || ctx.signal?.aborted) return { allowed: false, result: cancelledResult() };
     if (!(this.deps.isEnabled?.(ctx) ?? this.deps.config.enabled)) return { allowed: true };
@@ -140,15 +142,17 @@ export abstract class ToolGate {
     logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
-    const label = analysis.labels[0]?.[lang] || analysis.labels[0]?.en || "danger";
-    const subjectLabel = this.subjectDisplayLabel();
-
-    // Safe operations stay zero-interruption: no model call, no dialog.
     if (!analysis.behaviors.length && !analysis.requiresUserApproval) {
       return { allowed: true };
     }
 
     const writes = analysis.writes ?? [];
+    const named = typeof params === "object" && params !== null && "name" in params && !!params.name;
+    const inspection = origin === "tool" && this.toolName === "bash" && !named && !writes.length &&
+      !analysis.requiresUserApproval && analysis.memoryEligible !== false ? inspectCommand(subject) : undefined;
+    const danger = inspection?.critical ?? analysis;
+    const label = danger.labels[0]?.[lang] || danger.labels[0]?.en || "danger";
+    const subjectLabel = this.subjectDisplayLabel();
     const aliases = [...new Set(writes.filter(write => write.paths.length > 1).map(describePath))];
     const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
     const key = this.buildKey(subject, params);
@@ -162,11 +166,15 @@ export abstract class ToolGate {
         writes,
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
-        behaviorLabels: analysis.labels.map((item) => item[lang] || item.en),
+        semantic: inspection?.scope ? {
+          scope: inspection.scope,
+          cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
+        } : undefined,
+        behaviorLabels: danger.labels.map((item) => item[lang] || item.en),
         grants: analysis.memoryEligible === false ? [] : [scopedKey],
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
-        manualReview: analysis.requiresUserApproval ? "critical" : undefined,
+        manualReview: danger.requiresUserApproval ? "critical" : undefined,
       },
       ctx,
       signal,

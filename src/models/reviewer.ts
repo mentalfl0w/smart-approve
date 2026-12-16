@@ -1,4 +1,4 @@
-import type { ExtensionCtx, RiskAnalysis } from "../types";
+import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
 import type { I18n } from "../i18n";
 import type { LoggerLike } from "../runtime/logger";
 import { currentModel } from "./current-model";
@@ -45,6 +45,7 @@ export class ModelInvoker {
     model: string,
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
+    semantic?: SemanticReview,
   ): Promise<RiskAnalysis | null> {
     const registry = ctx?.modelRegistry;
     if (!registry || !ctx) return null;
@@ -62,8 +63,8 @@ export class ModelInvoker {
         const omp = await this.omp.tryAnalyze(registry, spec, input, t, requestSignal, live);
         if (omp.matched) return omp.analysis;
         if (requestSignal.aborted) return null;
-        const prompt = chatPrompt(input, t);
-        return completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader);
+        const prompt = chatPrompt(input, t, semantic);
+        return completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, semantic);
       });
     } catch {
       this.logger.log("Model review failed. No provider fallback was attempted.");
@@ -73,15 +74,20 @@ export class ModelInvoker {
 }
 
 /** Keep all user-controlled evidence inside one JSON value, separate from the verdict format. */
-function chatPrompt(input: NativeDecisionInput, t: I18n): string {
-  return [
-    t.promptIntro,
-    JSON.stringify(input),
+function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticReview): string {
+  const lines = [
+    semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
+    JSON.stringify(semantic ? { ...input, scope: semantic.scope, rules: semantic.rules } : input),
     t.promptOutput,
     '- risk: "low" | "medium" | "high"',
     `- recommend: ${t.promptRecommendDesc}`,
     `- summary: ${t.promptSummaryDesc}`,
     `- detail: ${t.promptDetailDesc}`,
-    t.promptOnlyJson,
-  ].join("\n");
+  ];
+  if (semantic) {
+    lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`);
+    if (semantic.rules.length) lines.push(`- matchedRuleId: ${t.promptMatchedRuleIdDesc}`);
+  }
+  lines.push(t.promptOnlyJson);
+  return lines.join("\n");
 }

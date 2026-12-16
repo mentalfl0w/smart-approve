@@ -26,7 +26,7 @@ export interface ExtensionAPI {
     handler: (event: ToolResultEvent, ctx: ExtensionCtx) => Promise<void | ToolResultEventPatch>,
   ): void;
   on(
-    event: "session_start" | "session_switch" | "session_shutdown",
+    event: "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
     handler: (event: unknown, ctx: ExtensionCtx) => void | Promise<void>,
   ): void;
   /** Register a slash command callable from the TUI/RPC host. */
@@ -180,6 +180,7 @@ export interface ExtensionCtx {
   };
   ui: {
     confirm: (title: string, body: string, options?: PermissionOptions) => Promise<boolean>;
+    editor?: (title: string, prefill?: string, options?: PermissionOptions) => Promise<string | undefined>;
     /** OMP native one-shot or session approvals. Other answers are untrusted. */
     approve?: (
       prompt: { full: string; compact: string; session?: string },
@@ -216,12 +217,19 @@ export interface ZodLike {
 
 // ── Domain value objects ─────────────────────────────────────────────
 
+export interface SemanticReview {
+  scope: string;
+  rules: readonly { id: string; text: string }[];
+}
+
 /** Model analysis result from the configured reviewer. */
 export interface RiskAnalysis {
   risk?: string;
   summary?: string;
   detail?: string;
   recommend?: string;
+  proposedRule?: string;
+  matchedRuleId?: string;
 }
 
 /** Static evidence for a tool call. Any behavior triggers review.

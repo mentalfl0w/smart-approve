@@ -21,6 +21,7 @@ import { ApprovalCommand } from "./runtime/command";
 import { SessionLifetimes, sessionIdOf } from "./runtime/session";
 import { ConfigStore, getConfigDir } from "./runtime/config";
 import { AllowList } from "./approval/allowlist";
+import { SemanticRules } from "./approval/semantic";
 import { SessionContextGatherer } from "./models/context";
 import { ModelInvoker } from "./models/reviewer";
 import { AutoDecisionPolicy } from "./approval/policy";
@@ -48,6 +49,7 @@ class SmartApprove {
   private readonly command: ApprovalCommand;
   private readonly configStore: ConfigStore;
   private readonly lifetimes = new SessionLifetimes();
+  private readonly rules = new SemanticRules();
   private readonly allowList: AllowList;
   private readonly files: FileToolGate;
   private readonly coverage: CoverageSummary;
@@ -69,8 +71,9 @@ class SmartApprove {
     this.modeManager = new ModeManager(this.configStore, this.logger, this.coverage);
     const lang = detectLang();
     const t = getI18n(lang);
-    this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t);
+    this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t, this.rules);
     const shared = {
+      rules: this.rules,
       isEnabled: (ctx: ExtensionCtx) => this.modeManager.enabled(sessionIdOf(ctx)),
       config: this.configStore.config,
       allowList: this.allowList,
@@ -93,7 +96,7 @@ class SmartApprove {
   private async beforeCall(event: ToolCallEvent, ctx: ExtensionCtx) {
     const { toolName, input } = event;
     const check = async (gate: ToolGate, params: unknown) => {
-      const result = await gate.authorize(params, ctx.signal, ctx);
+      const result = await gate.authorize(params, ctx.signal, ctx, event.toolName === "write" ? "proc" : "tool");
       if (!result.allowed) {
         return { block: true, reason: result.result.content[0]?.text || "Blocked by Smart Approve" };
       }
@@ -132,13 +135,15 @@ class SmartApprove {
       handler: (args: unknown, ctx: ExtensionCtx) => this.command.handle(args, ctx),
     });
 
-    this.pi.on("session_switch", (_event, ctx) => {
-      this.endSession(this.hostSessionId);
-      this.hostSessionId = sessionIdOf(ctx);
-      this.modeManager.start(this.hostSessionId);
-      ctx.ui.setStatus("smart-approve", undefined);
-      this.command.updateStatus(ctx);
-    });
+    for (const event of ["session_switch", "session_branch", "session_clear"] as const) {
+      this.pi.on(event, (_event, ctx) => {
+        this.endSession(this.hostSessionId);
+        this.hostSessionId = sessionIdOf(ctx);
+        this.modeManager.start(this.hostSessionId);
+        ctx.ui.setStatus("smart-approve", undefined);
+        this.command.updateStatus(ctx);
+      });
+    }
 
     this.pi.on("session_shutdown", (_event, ctx) => {
       const id = sessionIdOf(ctx) ?? this.hostSessionId;
@@ -151,6 +156,7 @@ class SmartApprove {
     this.lifetimes.end(id);
     this.modeManager.end(id);
     this.allowList.endSession(id);
+    this.rules.endSession(id);
     forgetSessionServices(id);
   }
 
