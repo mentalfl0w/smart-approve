@@ -50,12 +50,19 @@ export function readChatReply(reply: unknown, model: ChatModel, semantic?: Seman
     if (semantic) {
       const proposal = cleanRule(value.proposedRule);
       if (proposal) analysis.proposedRule = proposal;
-      // Keep the ID verbatim: only the approval flow can validate it against live rules.
-      const id = value.matchedRuleId;
-      if (semantic.rules.length && typeof id === "string" && id) {
-        const ids = value.operationRuleIds;
-        if (!semantic.operations || (Array.isArray(ids) && ids.length === semantic.operations.length &&
-            ids.every(item => item === id))) analysis.matchedRuleId = id;
+      if (semantic.rules.length) {
+        if (value.matchedRuleId != null) {
+          if (typeof value.matchedRuleId !== "string" || !value.matchedRuleId) return analysis;
+          analysis.matchedRuleId = value.matchedRuleId;
+        }
+        if (semantic.operations) {
+          const ids = value.operationRuleIds;
+          if (Array.isArray(ids) && ids.length === semantic.operations.length &&
+              ids.every(id => id === null || typeof id === "string")) {
+            analysis.operationRuleIds = ids;
+            analysis.combinedEffectsCovered = value.combinedEffectsCovered === true;
+          }
+        }
       }
     }
     return analysis;

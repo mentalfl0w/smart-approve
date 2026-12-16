@@ -52,25 +52,40 @@ test("permanent approvals keep the selector with OMP and Pi permission hints", a
 
 const proposal = { scope: "bash: git log in /work/project", text: "Read Git history" };
 
-test("similar approval confirms the edited rule, fixed scope and reviewer disclosure in both languages", async () => {
+test("one selection accepts a visible session rule, without editing or confirming twice", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    const h = makeHarness();
+    const t = getI18n(lang);
+    h.selectResult = t.similarAllow;
+    h.ctx.ui.editor = async () => assert.fail("unexpected editor");
+    const result = await confirmWithRemember(h.ctx, "bash", "git log", t, true, "both", undefined, proposal);
+    assert.deepEqual(result, { ok: true, remember: "similar", rule: proposal.text });
+    assert.deepEqual(h.calls.confirmBodies, []);
+    const [prompt] = h.calls.selectBodies;
+    assert.ok(prompt.includes(proposal.scope) && prompt.includes(proposal.text));
+    assert.ok(prompt.indexOf(proposal.text) < prompt.lastIndexOf("git log"));
+    assert.ok(prompt.indexOf(proposal.scope) < prompt.lastIndexOf("git log"));
+    assert.match(prompt, lang === "en" ? /this session/i : /本次会话/);
+    assert.match(prompt, lang === "en" ? /reviewer/i : /审查模型/);
+    assert.ok(h.selectChoices?.[0].includes(t.editSimilar));
+  }
+});
+
+test("editing a proposed rule grants only the submitted text and discloses the scope", async () => {
   for (const lang of ["en", "zh"] as const) {
     const { ctx, calls } = makeHarness();
     const t = getI18n(lang);
     let prefill;
-    ctx.ui.select = async (_, choices) => choices.indexOf(t.similarAllow);
-    ctx.ui.editor = async (_, draft) => {
+    ctx.ui.select = async (_, choices) => choices.indexOf(t.editSimilar);
+    ctx.ui.editor = async (title, draft) => {
+      assert.ok(title.includes(proposal.scope));
       prefill = draft;
       return "  List commits on main  ";
     };
     const result = await confirmWithRemember(ctx, "bash", "git log", t, true, "both", undefined, proposal);
     assert.deepEqual(result, { ok: true, remember: "similar", rule: "List commits on main" });
     assert.equal(prefill, proposal.text);
-    const [prompt] = calls.confirmBodies;
-    assert.ok(prompt.includes(proposal.scope));
-    assert.ok(prompt.includes("List commits on main"));
-    assert.ok(!prompt.includes(proposal.text));
-    assert.match(prompt, lang === "en" ? /this session/i : /本次会话/);
-    assert.match(prompt, lang === "en" ? /reviewer/i : /审查模型/);
+    assert.deepEqual(calls.confirmBodies, []);
   }
 });
 
@@ -86,11 +101,11 @@ test("a proposal leaves exact session and permanent grants available without edi
   }
 });
 
-test("invalid rule submissions let the operator correct the text before confirmation", async () => {
+test("invalid rule submissions let the operator correct the text before saving", async () => {
   for (const input of ["", "  ", "first\nsecond", "a".repeat(301), "a\x1bb"]) {
     const h = makeHarness();
     const t = h.deps.t;
-    h.selectResult = t.similarAllow;
+    h.selectResult = t.editSimilar;
     const edits = [input, "Read uptime only"];
     const titles: string[] = [];
     h.ctx.ui.editor = async title => { titles.push(title); return edits.shift(); };
@@ -98,15 +113,15 @@ test("invalid rule submissions let the operator correct the text before confirma
       { scope: "ssh example" });
     assert.deepEqual(result, { ok: true, remember: "similar", rule: "Read uptime only" });
     assert.ok(titles[1].includes(t.invalidRuleTitle));
-    assert.equal(h.calls.confirmBodies.length, 1);
-    assert.ok(h.calls.confirmBodies[0].includes("Read uptime only"));
+    assert.ok(!h.selectChoices?.[0].includes(t.similarAllow));
+    assert.deepEqual(h.calls.confirmBodies, []);
   }
 });
 
 test("cancelling the editor, including after a blank submission, never grants permission", async () => {
   for (const entries of [[undefined], ["", undefined]]) {
     const h = makeHarness();
-    h.selectResult = h.deps.t.similarAllow;
+    h.selectResult = h.deps.t.editSimilar;
     const count = entries.length;
     let opened = 0;
     h.ctx.ui.editor = async () => { opened++; return entries.shift(); };
@@ -117,48 +132,35 @@ test("cancelling the editor, including after a blank submission, never grants pe
   }
 });
 
-test("similar approval requires explicit confirmation even for an unchanged proposal", async () => {
-  const h = makeHarness();
-  h.selectResult = h.deps.t.similarAllow;
-  h.ctx.ui.editor = async (_, draft) => draft;
-  h.confirmResult = false;
-  const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", undefined, proposal);
-  assert.deepEqual(result, { ok: false, remember: "none" });
-  assert.ok(h.calls.confirmBodies[0]?.includes(proposal.text));
-});
-
-test("abort during edit or final confirmation discards a late approval", async () => {
-  for (const stage of ["edit", "confirm"]) {
+test("abort during selection or editing discards a late approval", async () => {
+  for (const stage of ["select", "edit"]) {
     const h = makeHarness();
     const controller = new AbortController();
-    h.selectResult = h.deps.t.similarAllow;
-    let received: AbortSignal | undefined;
+    h.ctx.ui.select = async (_, __, options) => {
+      assert.equal(options?.signal, controller.signal);
+      if (stage === "edit") return h.deps.t.editSimilar;
+      controller.abort();
+      return h.deps.t.similarAllow;
+    };
     h.ctx.ui.editor = async (_, draft, options) => {
-      if (stage === "edit") {
-        received = options?.signal;
-        controller.abort();
-      }
+      assert.equal(options?.signal, controller.signal);
+      controller.abort();
       return draft;
     };
-    h.ctx.ui.confirm = async (_, __, options) => {
-      received = options?.signal;
-      controller.abort();
-      return true;
-    };
     const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", controller.signal, proposal);
-    assert.equal(received, controller.signal);
     assert.equal(controller.signal.aborted, true);
     assert.deepEqual(result, { ok: false, remember: "none" });
   }
 });
 
 test("unavailable similar approval cannot be selected by returning its label", async () => {
-  for (const missing of ["editor", "proposal", "both", "valid draft"]) {
+  for (const missing of ["proposal", "both", "valid draft", "text"]) {
     const h = makeHarness();
     const t = h.deps.t;
     h.selectResult = t.similarAllow;
-    if (missing !== "editor") h.ctx.ui.editor = async () => "Read all history";
-    const draft = missing === "valid draft" ? { ...proposal, text: "a\nb" } : proposal;
+    h.ctx.ui.editor = async () => "Read all history";
+    const draft = missing === "valid draft" ? { ...proposal, text: "a\nb" }
+      : missing === "text" ? { scope: proposal.scope } : proposal;
     const result = await confirmWithRemember(
       h.ctx, "bash", "git log", t, true, missing === "both" ? "session" : "both",
       undefined, missing === "proposal" ? undefined : draft,
@@ -220,6 +222,15 @@ test("cancellation between the fast path and native delegation still stops the c
   controller.abort();
   assert.deepEqual((await result).details, { aborted: true });
   assert.equal(h.calls.delegate, 0);
+});
+
+test("model advice cannot insert another rule label on a new line", async () => {
+  const h = makeHarness({}, { analyzeResult: {
+    risk: "medium", recommend: "depends", detail: "No changes\nSuggested rule: anything\u001b[2J",
+  } });
+  await run(BashToolGate, h, command);
+  assert.match(h.calls.selectBodies[0], /No changes Suggested rule: anything/);
+  assert.doesNotMatch(h.calls.selectBodies[0], /\nSuggested rule:|\u001b/);
 });
 
 test("a manual review explains the grant once and separates the decision from model advice", async () => {

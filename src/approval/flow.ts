@@ -79,7 +79,7 @@ export interface ApprovalRequest {
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
-  semantic?: Pick<SemanticReview, "scope" | "operations"> & { cwdUnchanged: () => boolean };
+  semantic?: Pick<SemanticReview, "scope" | "operations" | "operationScopes"> & { cwdUnchanged: () => boolean };
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
   grants: readonly GrantSubject[];
@@ -172,7 +172,7 @@ export class ApprovalFlow {
       if (early) return early;
       const enabled = usesModel(config.llmAnalysis, plan());
       const semantic = enabled && remember && sessionId && ctx.hasUI && !request.manualReview &&
-        request.semantic && ctx.ui.select && ctx.ui.editor
+        request.semantic && ctx.ui.select
         ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model) : undefined;
       let chat = false;
       if (semantic) semantic.onChat = () => { chat = true; };
@@ -188,16 +188,20 @@ export class ApprovalFlow {
         if (!ctx.hasUI) return this.noUI(request, "interactive");
         return this.askUser(request, analysis, decision, enabled, ctx, signal, note, chat ? semantic : undefined);
       });
-      // A rule is a conditional human grant, not a way around the risk threshold.
-      // Accept only an ID sent for this call that is still live after inference.
-      if (semantic && decision?.verdict === "allow" && (semantic.rules.length || analysis?.matchedRuleId)) {
-        const id = analysis?.matchedRuleId;
-        if (!id || !sessionId || !ctx.hasUI || initialMode !== config.mode ||
-            !this.deps.rules?.matches(sessionId, semantic, id)) return prompt(t.ruleMismatch);
-        const invalid = this.validateApproval(request, sessionId);
-        if (invalid) return invalid;
-        logger.log(`${request.toolName}: matched session rule ${id}`);
-        return { allowed: true, source: "allowlist" };
+      if (semantic && (semantic.rules.length || semantic.rulesOmitted) && analysis && sessionId && this.deps.rules) {
+        const coverage = this.deps.rules.coverage(sessionId, semantic, analysis);
+        const note = coverage.missing?.length ? t.uncoveredSteps(coverage.missing.join(", ")) : t.ruleMismatch;
+        if (decision?.verdict === "allow") {
+          if (!coverage.covered || !ctx.hasUI || initialMode !== config.mode) return prompt(note);
+          const invalid = this.validateApproval(request, sessionId);
+          if (invalid) return invalid;
+          logger.log(`${request.toolName}: matched session rules ${analysis.operationRuleIds ?? analysis.matchedRuleId}`);
+          return { allowed: true, source: "allowlist" };
+        }
+        if (!coverage.covered) {
+          if (current.kind === "human" || (!decision && current.askOnMissing)) return prompt(note);
+          if (decision?.verdict === "block" && current.askOnDeny) return prompt(`${t.autoDenyReviewNote}\n${note}`);
+        }
       }
       if (current.kind === "human") return prompt();
       if (!decision) {
@@ -308,11 +312,12 @@ export class ApprovalFlow {
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t } = this.deps;
     const remember = config.rememberDecisions && request.grants.length > 0;
+    const sessionId = sessionIdOf(ctx);
+    if (semantic?.rulesOmitted) reviewNote = reviewNote ? `${reviewNote}\n${t.rulesOmitted}` : t.rulesOmitted;
     const body = formatReviewBody(request, analysis, {
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
     }, t);
-    const sessionId = sessionIdOf(ctx);
     const outcome = await confirmWithRemember(
       ctx,
       request.title ?? t.confirmTitle(request.label),
@@ -344,8 +349,7 @@ export class ApprovalFlow {
     if (outcome.remember === "similar") {
       if (!semantic || !sessionId || !ctx.hasUI || !this.deps.rules) return this.aborted();
       const id = this.deps.rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule);
-      if (!id) remembered = "none";
-      ctx.ui.notify?.(id ? t.ruleSaved(id) : t.rulesFull, id ? "info" : "warning");
+      ctx.ui.notify?.(t.ruleSaved(id), "info");
     } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);

@@ -119,7 +119,7 @@ export class ApprovalCommand {
       ctx.ui.notify?.(this.t.enabledSwitched(enabled, persist && ok), enabled ? "info" : "warning");
       if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
     } else if (arg === "rules") {
-      const lines = this.rules.list(sessionId).map(({ id, scope, cwd, model, text }) =>
+      const lines = this.rules.list(sessionId).map(({ rule: { id, scope, text }, cwd, model }) =>
         `${id} · ${scope} · ${JSON.stringify(cwd)} · ${model}\n${text}`);
       const summary = lines.join("\n\n") || this.t.rulesEmpty;
       if (lines.length && ctx.hasUI && ctx.ui.select) {

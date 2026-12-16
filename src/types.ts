@@ -220,7 +220,11 @@ export interface ZodLike {
 export interface SemanticReview {
   scope: string;
   operations?: readonly string[];
-  rules: readonly { id: string; text: string }[];
+  /** Absent when only a single rule for the complete workflow can apply. */
+  operationScopes?: readonly string[];
+  rules: readonly { readonly id: string; readonly text: string; readonly scope: string }[];
+  /** Even if no candidate fits, a model allow must not bypass the missing match. */
+  rulesOmitted?: boolean;
   /** Only chat reviewers can interpret an operator-written rule. */
   onChat?: () => void;
 }
@@ -233,6 +237,8 @@ export interface RiskAnalysis {
   recommend?: string;
   proposedRule?: string;
   matchedRuleId?: string;
+  operationRuleIds?: readonly (string | null)[];
+  combinedEffectsCovered?: boolean;
 }
 
 /** Static evidence for a tool call. Any behavior triggers review.

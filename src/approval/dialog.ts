@@ -34,10 +34,12 @@ export function formatReviewBody(
   if (!options.enabled) lines.push(t.decisionSourceAnalysisDisabled);
   else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
   else if (!request.manualReview) lines.push(t.modelAdvice);
-  if (analysis?.risk) lines.push(`${t.risk}: ${analysis.risk}`);
-  if (analysis?.recommend) lines.push(`${t.recommend}: ${analysis.recommend}`);
-  if (analysis?.summary) lines.push(`${t.summary}: ${analysis.summary}`);
-  if (analysis?.detail) lines.push(`${t.detail}: ${analysis.detail}`);
+  if (analysis) {
+    for (const key of ["risk", "recommend", "summary", "detail"] as const) {
+      const value = analysis[key];
+      if (value) lines.push(`${t[key]}: ${value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")}`);
+    }
+  }
   return [...lines, "", t.allowPrompt].join("\n");
 }
 
@@ -97,38 +99,39 @@ export async function confirmWithRemember(
   }
 
   const ruleScope = proposal?.scope;
-  const draft = scope === "both" && ui.editor && ruleScope?.trim()
+  const draft = scope === "both" && ruleScope?.trim()
     ? proposal?.text === undefined ? "" : cleanRule(proposal.text)
     : undefined;
   const choices = [t.onceAllow, t.sessionAllow];
   if (scope === "both") choices.push(t.permanentAllow);
-  if (draft !== undefined) choices.push(t.similarAllow);
+  let menu = full;
+  if (draft !== undefined && ruleScope && (draft || ui.editor)) {
+    if (draft) choices.push(t.similarAllow);
+    if (ui.editor) choices.push(t.editSimilar);
+    // OMP pages long approval bodies. Show the grant before untrusted command and model text.
+    menu = `${title}\n${draft ? t.rulePreview(draft) + "\n" : ""}${t.fixedScope(ruleScope)}\n${t.ruleDisclosure}\n\n${body}`;
+  }
   choices.push(t.deny);
-  const selected = await waitForDialog(signal, () => ui.select!(full, choices, {
+  const selected = await waitForDialog(signal, () => ui.select!(menu, choices, {
     signal, approval: true, blockedKind: "permission",
   }));
   const choice = typeof selected === "number" ? choices[selected] : selected;
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
   if (choice === t.sessionAllow) return { ok: true, remember: "session" };
   if (scope === "both" && choice === t.permanentAllow) return { ok: true, remember: "permanent" };
-  if (choice !== t.similarAllow || draft === undefined || !ruleScope) return denied;
+  if (draft === undefined || !ruleScope || !ctx.hasUI) return denied;
+  if (choice === t.similarAllow && draft) return { ok: true, remember: "similar", rule: draft };
+  if (choice !== t.editSimilar || !ui.editor) return denied;
 
-  let editorTitle = draft ? t.editRuleTitle : t.writeRuleTitle;
+  const editorTitle = `${t.editRuleTitle}\n${t.fixedScope(ruleScope)}\n${t.ruleDisclosure}`;
+  let titleText = editorTitle;
   let prefill = draft;
-  let rule: string | undefined;
-  while (!rule) {
-    const edited = await waitForDialog(signal, () =>
-      ui.editor!(`${editorTitle}\n${t.fixedScope(ruleScope)}`, prefill, { signal }));
+  for (;;) {
+    const edited = await waitForDialog(signal, () => ui.editor!(titleText, prefill, { signal }));
     if (typeof edited !== "string" || !ctx.hasUI) return denied;
-    rule = cleanRule(edited);
-    if (!rule) {
-      editorTitle = t.invalidRuleTitle;
-      prefill = edited.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
-    }
+    const rule = cleanRule(edited);
+    if (rule) return { ok: true, remember: "similar", rule };
+    titleText = `${t.invalidRuleTitle}\n${editorTitle}`;
+    prefill = edited.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
   }
-  const confirmation = t.confirmRuleBody(ruleScope, rule);
-  const confirmed = await waitForDialog(signal, () =>
-    ui.confirm(t.similarAllow, confirmation, { signal }),
-  );
-  return confirmed === true ? { ok: true, remember: "similar", rule } : denied;
 }

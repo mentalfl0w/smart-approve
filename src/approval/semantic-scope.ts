@@ -97,6 +97,7 @@ function staticRemoteList(source: string): string[] | undefined {
 interface Inspection {
   scope?: string;
   operations?: string[];
+  operationScopes?: string[];
   critical?: DangerAnalysis;
 }
 
@@ -136,6 +137,8 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
   if (!commands) return;
   const operations: string[] = [];
   let destination: string | undefined;
+  let local = false;
+  let changesDirectory = false;
   let eligible = true;
   for (const node of commands) {
     const name = node.name?.value ?? "assignment";
@@ -153,6 +156,8 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       else operations.push(name);
       continue;
     }
+    local = true;
+    if (executable === "cd") changesDirectory = true;
     operations.push(name);
     const args = node.args.map(arg => arg.type === "Word" ? arg.value : arg.text);
     if (executable === "find") {
@@ -180,10 +185,11 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     }
   }
   if (!eligible || operations.length > 64) return;
-  return {
-    scope: destination ?? operations[0],
-    operations: operations.length > 1 ? operations : undefined,
-  };
+  const scope = destination ?? operations[0];
+  if (operations.length === 1) return { scope };
+  // A change of directory or a local/remote boundary needs one workflow grant.
+  if (changesDirectory || (local && destination)) return { scope, operations };
+  return { scope, operations, operationScopes: destination ? operations.map(() => scope) : operations };
 }
 
 function inspectSsh(command: string): Inspection | undefined {
