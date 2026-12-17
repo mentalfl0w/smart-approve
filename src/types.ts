@@ -221,9 +221,10 @@ export interface ZodLike {
 export interface SemanticReview {
   scope: string;
   operations?: readonly string[];
+  prefixSteps?: number;
   /** Absent when only a single rule for the complete workflow can apply. */
   operationScopes?: readonly string[];
-  rules: readonly Rule[];
+  rules: readonly (Rule | { scope: string; anyOf: readonly Pick<Rule, "id" | "text">[] })[];
   /** Activity labels are grouping hints only, never rule IDs or authorization. */
   knownActivities?: readonly string[];
   /** Relative to the host project; only supplied when evaluating durable grants. */
@@ -242,6 +243,7 @@ export interface RiskAnalysis {
   recommend?: string;
   proposedRule?: string;
   activity?: string;
+  equivalentActivities?: readonly string[];
   matchedRuleId?: string;
   operationRuleIds?: readonly (string | null)[];
   combinedEffectsCovered?: boolean;

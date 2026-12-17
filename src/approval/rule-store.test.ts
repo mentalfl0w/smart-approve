@@ -98,16 +98,19 @@ test("an ID alone cannot authorize use, revocation or replacement after a manual
   assert.throws(() => first.recordUse([{ ...second.list()[0], level: "session" }]));
 });
 
-test("duplicate grants and conflicting edits leave both originals intact without conflating scopes", t => {
+test("repeated saves reuse the live ID and statistics, without conflating scopes or replacing a conflicting edit", t => {
   const { first, second } = profile(t);
   const a = first.save("project", source);
   const b = second.save("project", { ...source, rule: { ...source.rule, text: "List services" } });
   const c = first.save("project", { ...source, project: "/workspace/two" });
   const d = second.save("project", { ...source, model: "@tiny" });
   const e = first.save("project", { ...source, rule: { ...source.rule, scope: "ssh alice@host" } });
-  assert.throws(() => second.save("project", { ...source, rule: { ...source.rule, text: ` ${source.rule.text}` } }));
+  first.recordUse([a]);
+  const duplicate = second.save("project", { ...source, rule: { ...source.rule, text: ` ${source.rule.text}` } });
+  assert.equal(duplicate.rule.id, a.rule.id);
+  assert.equal(duplicate.uses, 1);
   assert.throws(() => second.save("project", a, b));
-  assert.deepEqual(first.list(), [a, b, c, d, e]);
+  assert.deepEqual(first.list(), [duplicate, b, c, d, e]);
 });
 
 test("invalid new permissions cannot replace a valid record", t => {

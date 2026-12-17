@@ -170,6 +170,7 @@ export abstract class ToolGate {
           scope: inspection.scope,
           operations: inspection.operations,
           operationScopes: inspection.operationScopes,
+          prefixSteps: inspection.prefixSteps,
           sessionOnly: inspection.sessionOnly,
           cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         } : undefined,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RuleHistory, validActivity } from "./rule-history";
+import { readFamily, RuleHistory, validActivity } from "./rule-history";
 import type { Activity } from "./rule-types";
 
 const input: Activity = {
@@ -42,6 +42,111 @@ test("project history needs three matching approvals and two sessions, including
   assert.deepEqual(suggestions("/other"), []);
   record("/other", "fourth");
   assert.equal(suggestions("/other")[0].count, 4);
+});
+
+test("legacy read/inspect counters share one offer without rewriting history on lookup", t => {
+  const { history, file, suggestions } = fixture(t);
+  const read = { ...input, activity: "read-pipeline-job-logs" };
+  const inspect = { ...input, activity: "inspect-pipeline-job-logs" };
+  history.record(read, "first");
+  history.record(read, "first");
+  history.record({ ...input, activity: "inspect-pipeline-logs" }, "second");
+  history.record({ ...input, activity: "view-pipeline-job-logs" }, "second");
+  // Recreate a v1 file written before the two verbs shared a bucket.
+  const before = readFileSync(file, "utf8").replace("view-pipeline-job-logs", inspect.activity);
+  writeFileSync(file, before);
+  const [offer] = suggestions();
+  assert.deepEqual(suggestions(), [{ ...read, key: offer.key, level: "project", count: 3, sessions: 2, projects: 1 }]);
+  assert.deepEqual(history.activities(scope, model), [read.activity, "inspect-pipeline-logs"]);
+  assert.deepEqual(history.suggestion(inspect), offer);
+  assert.equal(readFileSync(file, "utf8"), before);
+  assert.equal(history.record(inspect, "second"), read.activity);
+  assert.equal(new RuleHistory(file).suggestion(read)?.count, 4);
+  assert.throws(() => history.dismiss(offer, "never"));
+});
+
+test("confirmed synonyms pool each project and session once, including future approvals under old labels", t => {
+  const { history, file, record, suggestions } = fixture(t);
+  const view = { ...input, activity: "view-service-output" };
+  const inspect = { ...input, activity: "inspect-service-logs" };
+  record(project, "one", "one");
+  history.record(view, "one");
+  const label = history.record(inspect, "one", [view.activity, input.activity, view.activity]);
+  assert.deepEqual(suggestions(), []); // four approvals, still only one session
+  const reopened = new RuleHistory(file);
+  assert.equal(reopened.record(input, "two"), label);
+  assert.deepEqual(reopened.activities(scope, model), [label]);
+  assert.equal(reopened.suggestion(view)?.count, 5);
+  assert.deepEqual(reopened.suggestion(inspect), reopened.suggestion(input));
+  // Another session may have reviewed an old hint just before the merge.
+  reopened.record({ ...input, activity: "show-service-output", project: "/b" }, "two", [input.activity]);
+  assert.equal(reopened.suggestion({ ...input, project: "/b" }), undefined);
+  reopened.record({ ...inspect, project: "/c" }, "three");
+  const [offer] = suggestions("/b");
+  assert.deepEqual(suggestions("/b"), [{ ...input, key: offer.key, project: "/b", activity: label,
+    level: "global", count: 7, sessions: 3, projects: 3 }]);
+});
+
+test("only exact known read labels in this scope and model can be claimed", t => {
+  const { history, file, record, suggestions } = fixture(t);
+  const write = { ...input, activity: "delete-container-logs" };
+  const other = { ...input, activity: "view-service-logs" };
+  record(project, "one", "two");
+  for (const variant of [{ scope: "ssh other" }, { model: "@tiny" }]) {
+    history.record({ ...other, ...variant }, "one");
+    history.record({ ...input, ...variant }, "two");
+  }
+  history.record(write, "three", [input.activity]);
+  history.record(input, "three", [write.activity, other.activity, "read-secret", "read-unknown", "read /tmp/x"]);
+  assert.equal(readFamily(write.activity), undefined);
+  assert.equal(readFamily("read-secret"), undefined);
+  assert.equal(suggestions()[0].count, 3);
+  assert.equal(history.suggestion(write), undefined);
+  assert.equal(history.suggestion(other), undefined);
+  assert.deepEqual(history.activities("ssh other", model), [input.activity, other.activity]);
+  assert.deepEqual(history.activities(scope, "@tiny"), [input.activity, other.activity]);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /read-secret|read-unknown|read \/tmp/);
+  history.record(other, "four", ["read-container-log", "read-container-logs-extra"]);
+  assert.equal(suggestions()[0].count, 3);
+});
+
+test("pooling keeps the later snooze and never revives a permanent global refusal", t => {
+  const { history, record, suggestions, advance } = fixture(t);
+  const view = { ...input, activity: "view-service-output" };
+  record(project, "one", "two", "three");
+  for (const session of ["one", "two", "three"]) history.record(view, session);
+  history.dismiss(suggestions()[0], "later");
+  advance(100);
+  history.dismiss(suggestions()[0], "later");
+  const merged = history.record(input, "four", [view.activity]);
+  assert.deepEqual(suggestions(), []);
+  record("/b", "one");
+  record("/c", "two");
+  advance(month - 1);
+  assert.deepEqual(suggestions(), []);
+  assert.equal(suggestions("/b")[0].level, "global");
+  advance(1);
+  history.dismiss(suggestions()[0], "never");
+  const show = { ...input, activity: "show-service-logs" };
+  for (const session of ["one", "two", "three"]) history.record(show, session);
+  history.dismiss(suggestions()[0], "later");
+  history.record(show, "four", [merged]);
+  advance(2 * month);
+  assert.deepEqual(suggestions("/b"), []);
+  assert.deepEqual(suggestions(), []);
+});
+
+test("a project grant survives a merge but still allows promotion across projects", t => {
+  const { history, record, suggestions } = fixture(t);
+  record(project, "one", "two", "three");
+  history.dismiss(suggestions()[0], "accepted");
+  const view = { ...input, activity: "view-service-output" };
+  history.record(view, "one");
+  history.record(view, "four", [input.activity]);
+  assert.deepEqual(suggestions(), []);
+  record("/b", "one");
+  record("/c", "two");
+  assert.equal(suggestions()[0].level, "global");
 });
 
 test("global needs five approvals across three projects and only appears in related projects", t => {
@@ -224,6 +329,8 @@ test("malformed data, unexpected keys and competing writers never get overwritte
   rmSync(`${file}.lock`);
   for (const raw of ["{", "null", "{}", before.replace("{", '{"__proto__":{},'),
     before.replace(input.activity, "read-secret"), before.replace(scope, "ssh host id"),
+    ...["delete-logs", "read-secret", "inspect-container-logs"].map(alias =>
+      before.replace('"projects":', `"aliases":["${alias}"],"projects":`)),
     before.replace(/"[a-f0-9]{64}"/, '"constructor"'),
     before.replace(/("[a-f0-9]{64}":\s*)1/, "$10"), before.replace(/("[a-f0-9]{64}":\s*)1/, "$1-5")]) {
     writeFileSync(file, raw);

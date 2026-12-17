@@ -1,6 +1,6 @@
 import { waitForDialog } from "../approval/dialog";
 import { DIALOG, inReviewTurn } from "../approval/queue";
-import { cleanRule, type ManagedRule, type Suggestion } from "../approval/rule-types";
+import { cleanRule, ruleFamilies, type ManagedRule, type Suggestion } from "../approval/rule-types";
 import { projectRoot, type SemanticRules } from "../approval/semantic";
 import type { I18n } from "../i18n";
 import type { ExtensionCtx } from "../types";
@@ -106,7 +106,14 @@ export async function handleRuleCommand(
     await inReviewTurn(lifetime, DIALOG, signal, async () => {
       if (!current()) return;
       if (action === "rules") {
-        const lines = rules.managed(sessionId, project).map(entry => describe(t, entry));
+        const lines = ruleFamilies(rules.managed(sessionId, project)).map(group => {
+          const [first] = group;
+          if (group.length === 1) return describe(t, first);
+          const where = location(t, first.level, first.project, first.cwd);
+          const clauses = group.map(({ rule, uses, lastUsed }) =>
+            `${rule.id} · ${rule.text}\n  ${t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString())}`);
+          return `${first.family} · ${first.rule.scope} · ${where}\n${t.ruleModel(first.model)}\n${clauses.join("\n")}`;
+        });
         const summary = lines.join("\n\n") || t.rulesEmpty;
         if (lines.length && ctx.hasUI && ctx.ui.select) await choose(summary, [t.ruleClose]);
         else ctx.ui.notify?.(summary, "info");

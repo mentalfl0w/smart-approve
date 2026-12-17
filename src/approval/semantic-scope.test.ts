@@ -23,6 +23,47 @@ test("simple commands share a scope only for the same executable", () => {
   assert.equal(semanticScope("docker ps --all"), "docker");
 });
 
+test("static shell setup selects the first real executable without rebinding any step", () => {
+  for (const flags of ["-e", "-eu", "-eo pipefail", "-euo pipefail", "-o pipefail"]) {
+    const result = inspectCommand(`set ${flags}; echo 'MR; status && details'\nglab mr list | head`);
+    assert.equal(result?.scope, "glab", flags);
+    assert.equal(result?.prefixSteps, 2);
+    assert.deepEqual(result?.operations, ["set", "echo", "glab", "head"]);
+    assert.deepEqual(result?.operationScopes, ["set", "echo", "glab", "head"]);
+  }
+  assert.equal(semanticScope('echo "Checking API" && /usr/bin/curl -I https://example.invalid'), "/usr/bin/curl");
+  assert.equal(semanticScope("echo status; git status; echo done"), "git");
+  assert.equal(semanticScope("set -e; echo done"), "set");
+  assert.equal(inspectCommand("set -e; echo done")?.prefixSteps, undefined);
+});
+
+test("nonliteral or operational shell steps are never treated as setup", () => {
+  for (const line of [
+    "set -- other", "set -x", "set -e extra", "set '-eo pipefail'", "set -o $option",
+    "echo -n label", "echo $HOME", 'echo "$(id)"', "echo `id`", "echo *.txt", "echo ~/file",
+    "echo {a,b}", "echo label > out", "FOO=1 echo label", "/bin/echo label", "echo label | cat",
+    "echo label || pwd", "echo label & pwd", "(echo label; pwd)",
+  ]) {
+    const result = inspectCommand(`${line}; git status`);
+    assert.equal(result?.prefixSteps, undefined, line);
+    assert.notEqual(result?.scope, "git", line);
+  }
+  assert.equal(semanticScope("set -e; exec git status"), undefined);
+  assert.equal(semanticScope('set -e; echo "$branch"; git status'), "echo");
+  assert.equal(semanticScope("set -e; echo stage | cat; git status"), "echo");
+});
+
+test("setup preserves risk checks, directory restrictions and the SSH destination", () => {
+  assert.ok(inspectCommand("set -e; echo stage; systemctl reboot")?.critical?.requiresUserApproval);
+  assert.equal(inspectCommand("set -e; cd sub && git status")?.sessionOnly, true);
+  const remote = inspectCommand("set -e; echo stage; ssh -p 2222 host 'uptime; pwd'");
+  assert.equal(remote?.scope, "ssh -p 2222 host");
+  assert.deepEqual(remote?.operations, ["set", "echo", "uptime", "pwd"]);
+  assert.equal(remote?.operationScopes, undefined);
+  assert.equal(remote?.prefixSteps, undefined);
+  assert.equal(semanticScope("set -e; ssh host uptime; ssh other uptime"), undefined);
+});
+
 test("SSH scopes bind the literal destination and connection options, not the reviewed action", () => {
   assert.equal(semanticScope("ssh host uptime"), "ssh host");
   assert.equal(semanticScope("ssh user@host 'docker ps'"), "ssh user@host");

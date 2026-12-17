@@ -96,6 +96,8 @@ function staticRemoteList(source: string): string[] | undefined {
 
 interface Inspection {
   scope?: string;
+  /** Leading local steps skipped only when choosing the primary scope. */
+  prefixSteps?: number;
   operations?: string[];
   operationScopes?: string[];
   sessionOnly?: boolean;
@@ -130,6 +132,33 @@ function invocations(source: string): Command[] | undefined {
     return;
   }
   if (complete && commands.length) return commands;
+}
+
+function staticSetup(node: Command): boolean {
+  const [first, second] = node.suffix;
+  if (node.prefix.length || first?.type !== "Word") return false;
+  if (node.name?.text === "set") {
+    return node.suffix.length === 1 ? /^-eu?$/.test(first.text)
+      : node.suffix.length === 2 && /^-(?:e|eu)?o$/.test(first.text)
+        && second.type === "Word" && second.text === "pipefail";
+  }
+  if (node.name?.text !== "echo" || /^-[neE]+$/.test(first.value)) return false;
+  return node.suffix.every(arg => arg.type === "Word" &&
+    /^(?:[\w@%+:,./-]+|'[^'\\\r\n]+'|"[^"$`\\\r\n]+")$/.test(arg.text));
+}
+
+// Check only the gaps between AST nodes. Operators inside a quoted label
+// are data, while pipelines, wrappers and nested commands stop the prefix.
+function setupLength(source: string, commands: Command[]): number {
+  if (!/^[ \t\n]*$/.test(source.slice(0, commands[0].pos))) return 0;
+  for (let i = 0; i < commands.length; i++) {
+    const node = commands[i];
+    if (!staticSetup(node)) return i;
+    const next = commands[i + 1];
+    if (!next) return 0;
+    if (!/^[ \t]*(?:;|&&|\n)[ \t\n]*$/.test(source.slice(node.end, next.pos))) return i;
+  }
+  return 0;
 }
 
 /** A scope only selects candidates. Mandatory checks run before model matching. */
@@ -191,11 +220,15 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     }
   }
   if (!eligible || operations.length > 64) return;
-  const scope = destination ?? operations[0];
-  if (operations.length === 1) return { scope };
+  if (operations.length === 1) return { scope: destination ?? operations[0] };
+  const prefixSteps = destination ? 0 : setupLength(command, commands);
+  const scope = destination ?? operations[prefixSteps];
+  const result: Inspection = { scope, operations };
+  if (prefixSteps) result.prefixSteps = prefixSteps;
   // A change of directory or a local/remote boundary needs one workflow grant.
-  if (changesDirectory || (local && destination)) return { scope, operations, sessionOnly };
-  return { scope, operations, operationScopes: destination ? operations.map(() => scope) : operations };
+  if (changesDirectory || (local && destination)) result.sessionOnly = sessionOnly;
+  else result.operationScopes = destination ? operations.map(() => scope) : operations;
+  return result;
 }
 
 function sshTargetEnd(words: string[]): number | undefined {

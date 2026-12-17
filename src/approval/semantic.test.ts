@@ -400,7 +400,7 @@ test("an older rule that fits gets priority over extra rules for an already repr
   memory.add("s", "/work", "logs", "chat", "b".repeat(300));
   for (const scope of operations.slice(1)) memory.add("s", "/work", scope, "chat", '"'.repeat(260));
   const review = memory.review("s", "/work", { scope: "logs", operations, operationScopes: operations }, "chat");
-  assert.ok(review.rules.some(rule => rule.id === fallback));
+  assert.ok(review.rules.some(rule => "id" in rule && rule.id === fallback));
   assert.deepEqual(new Set(review.rules.map(rule => rule.scope)), new Set(operations));
   assert.ok(JSON.stringify(review.rules).length <= 4096);
 });
@@ -427,6 +427,144 @@ test("a matching rule fits at 4096 JSON characters, but at 4097 auto mode must a
       }
     });
   }
+});
+
+test("a diagnostic preamble reuses the program grant but cannot mask a new operation", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home, "interactive");
+    const request = "curl https://example.invalid/health";
+    h.ctx.ui.editor = async () => "Inspect service readiness";
+    await h.run(request);
+    const prefixed = `set -eo pipefail; echo 'Health'; ${request}`;
+    h.setReview(async () => ({ ...chain, operationRuleIds: ["r1", "r1", "r1"] }));
+    await h.run(prefixed);
+    const evidence = JSON.parse(h.prompts.at(-1)!.split("\n")[1]);
+    assert.equal(evidence.scope, "curl");
+    assert.equal(evidence.prefixSteps, 2);
+    assert.deepEqual(evidence.operations, ["set", "echo", "curl"]);
+    assert.deepEqual(h.host.delegated, [{ command: request }, { command: prefixed }]);
+    assert.equal(h.choices.length, 1);
+    h.setReview(async () => ({ ...chain, operationRuleIds: ["r1", null, "r1"] }));
+    assert.equal((await h.run(prefixed)).isError, true);
+    assert.equal((await h.run(`${prefixed}; sudo id`)).isError, true);
+    assert.equal(h.host.delegated.length, 2);
+  });
+});
+
+test("an old set grant is only a candidate for an explicitly matched complete workflow", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const root = fs.realpathSync(home);
+    const memory = new SemanticRules(path.join(home, ".omp/agent"));
+    memory.add("old", root, "set", "@tiny", "Check service readiness", root);
+    const old = memory.managed("old", root)[0];
+    const id = memory.promote(old, "project", old.rule.text, "old").rule.id;
+    const command = "set -eo pipefail; curl https://example.invalid/health";
+    h.ctx.ui.select = async () => t.deny;
+    h.setReview(async () => chain);
+    assert.equal((await h.run(command)).isError, true);
+    h.setReview(async () => ({ ...chain, operationRuleIds: [id, id] }));
+    assert.equal((await h.run(command)).isError, true);
+    h.setReview(async () => ({ ...chain, matchedRuleId: id, operationRuleIds: [id, id] }));
+    await h.run(command);
+    assert.deepEqual(h.host.delegated, [{ command }]);
+    await h.manage("interactive");
+    assert.equal((await h.run("curl https://example.invalid/health")).isError, true);
+    assert.ok(!h.prompts.at(-1)!.includes(old.rule.text));
+  });
+});
+
+test("similar read grants form one group without a merge dialog or an umbrella permission", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home, "interactive");
+    const menus: string[][] = [];
+    const select = h.ctx.ui.select!;
+    h.ctx.ui.select = async (_, labels) => {
+      menus.push(labels);
+      return menus.length <= 3 ? t.similarAllow : t.deny;
+    };
+    const first = { risk: "medium", recommend: "depends", activity: "inspect-pipeline-job-logs",
+      proposedRule: "Read build logs for project A only" };
+    const second = { ...first, activity: "read-pipeline-job-logs", proposedRule: "Read test logs for project A only" };
+    h.setReview(async () => first);
+    await h.run("ssh admin@server01 'cat build.log'");
+    await h.run("ssh admin@server01 'cat build.log'");
+    h.setReview(async () => second);
+    await h.run("ssh admin@server01 'cat test.log'");
+    h.setReview(async () => ({ ...chain, operationRuleIds: ["r1", "r2"] }));
+    await h.run("ssh admin@server01 'cat build.log; cat test.log'");
+    assert.equal(h.prompts.length, 4);
+    assert.equal(menus.length, 3);
+    const evidence = JSON.parse(h.prompts.at(-1)!.split("\n")[1]);
+    assert.deepEqual(evidence.rules, [{ scope: "ssh admin@server01", anyOf: [
+      { id: "r1", text: first.proposedRule }, { id: "r2", text: second.proposedRule },
+    ] }]);
+    h.ctx.ui.select = select;
+    const listed = await h.manage("rules");
+    assert.equal(listed.split("ssh admin@server01").length, 2);
+    assert.ok(listed.includes("r1") && listed.includes("r2") && !listed.includes("r3"));
+    h.ctx.ui.select = async () => t.deny;
+    h.setReview(async () => ({ ...match, matchedRuleId: "read-pipeline-job-logs" }));
+    assert.equal((await h.run("ssh admin@server01 'cat deploy.log'")).isError, true);
+    await h.manage("revoke r1");
+    h.setReview(async () => match);
+    assert.equal((await h.run("ssh admin@server01 'cat build.log'")).isError, true);
+    h.setReview(async () => ({ ...match, matchedRuleId: "r2" }));
+    await h.run("ssh admin@server01 'cat test.log'");
+    assert.equal(h.host.delegated.length, 5);
+  });
+});
+
+test("packing charges a long scope once and a duplicate session edit leaves a single revocable grant", () => {
+  const memory = new SemanticRules("/work");
+  const scope = `ssh ${"a".repeat(2200)}`;
+  const first = memory.add("s", "/work", scope, "@tiny", "Read build logs", undefined, "read-job-logs");
+  const second = memory.add("s", "/work", scope, "@tiny", "Read test logs", undefined, "inspect-job-logs");
+  const review = memory.review("s", "/work", { scope }, "@tiny");
+  assert.ok(JSON.stringify(review.rules).length <= 4096);
+  assert.deepEqual(review.rules, [{ scope, anyOf: [
+    { id: first, text: "Read build logs" }, { id: second, text: "Read test logs" },
+  ] }]);
+  const old = review.candidates.find(entry => entry.rule.id === second)!;
+  assert.equal(memory.edit(old, "Read build logs", "s").rule.id, first);
+  assert.equal(memory.coverage("s", review, { matchedRuleId: second }).covered, false);
+  assert.ok(memory.revoke("s", first));
+  assert.deepEqual(memory.review("s", "/work", { scope }, "@tiny").rules, []);
+});
+
+test("read groups survive promotion and restart without mixing levels, hosts, directories or writes", async () => {
+  await withTemporaryHome(async home => {
+    const dir = path.join(home, ".omp/agent");
+    const root = fs.realpathSync(home);
+    const rules = new SemanticRules(dir);
+    const scope = "ssh admin@server01";
+    const model = "@tiny";
+    const save = (text: string, level: "project" | "global") => {
+      const id = rules.add("first", root, scope, model, text, root, "inspect-job-logs");
+      const entry = rules.managed("first", root).find(item => item.rule.id === id)!;
+      return rules.promote(entry, level, text, "first").rule.id;
+    };
+    const build = save("Read build logs", "project");
+    const deploy = save("Read deploy logs", "project");
+    const global = save("Read test logs", "global");
+    const next = new SemanticRules(dir);
+    next.add("second", root, scope, model, "Read release logs", root, "read-job-logs");
+    next.add("second", dir, scope, model, "Read other logs", root, "inspect-job-logs");
+    next.add("second", root, "ssh admin@server02", model, "Read elsewhere", root, "inspect-job-logs");
+    next.add("second", root, scope, "@current", "Another reviewer", root, "inspect-job-logs");
+    next.add("second", root, scope, model, "Change jobs", root, "update-jobs");
+    next.add("second", root, scope, model, "Delete jobs", root, "update-jobs");
+    const review = next.review("second", root, { scope }, model, root);
+    const grouped = review.rules.filter(item => "anyOf" in item);
+    assert.deepEqual(grouped, [{ scope, anyOf: [
+      { id: build, text: "Read build logs" }, { id: deploy, text: "Read deploy logs" },
+    ] }]);
+    assert.equal(review.rules.length, 5);
+    assert.ok(review.rules.some(item => "id" in item && item.id === global));
+    assert.equal(next.review("other", dir, { scope }, model, dir).rules.length, 1);
+    assert.ok(next.revoke("second", build, root));
+    assert.ok(next.review("second", root, { scope }, model, root).rules.every(item => !("anyOf" in item)));
+  });
 });
 
 test("history never stores an activity copied verbatim from a command or argument", async () => {

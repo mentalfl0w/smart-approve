@@ -14,6 +14,8 @@ export interface Rule {
 
 export interface ManagedRule {
   rule: Rule;
+  /** A read-only family is a display and packing hint, never a grant. */
+  family?: string;
   level: "session" | PersistentLevel;
   model: string;
   /** Canonical project root, absent for global rules and out-of-project calls. */
@@ -22,6 +24,22 @@ export interface ManagedRule {
   cwd?: string;
   uses: number;
   lastUsed?: number;
+}
+
+/** Grouping changes presentation, not the identity or lifetime of any permission. */
+export function familyKey({ family, project, cwd, level, model, rule }: ManagedRule): string {
+  return family ? JSON.stringify([level, project, cwd, model, rule.scope, family]) : rule.id;
+}
+
+export function ruleFamilies(entries: readonly ManagedRule[]): ManagedRule[][] {
+  const families = new Map<string, ManagedRule[]>();
+  for (const entry of entries) {
+    const key = familyKey(entry);
+    const members = families.get(key);
+    if (members) members.push(entry);
+    else families.set(key, [entry]);
+  }
+  return [...families.values()];
 }
 
 export interface Suggestion {

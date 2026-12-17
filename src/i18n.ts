@@ -80,6 +80,9 @@ export interface I18nLang {
   suggestionLater: string;
   suggestionNever: string;
   promptActivityDesc: string;
+  promptEquivalentActivities: string;
+  promptRuleFamilies: string;
+  promptPrefixSteps: string;
   ruleRevoked: (id: string) => string;
   ruleNotFound: string;
   ruleSaved: (id: string) => string;
@@ -212,6 +215,9 @@ const I18N: Record<Lang, I18nLang> = {
     suggestionLater: "暂不提醒（30 天）",
     suggestionNever: "不再提醒此建议",
     promptActivityDesc: "可复用的通用英文操作标识，例如 read-container-logs。用连字符连接 2 至 6 个小写 ASCII 英文单词，总长不超过 64 个字符。不得包含命令、秘密、主机、名称或 ID。忽略筛选条件和数量，合并等价操作。若 knownActivities 中有等价标识则复用；这些标识仅供分组，绝不是授权依据。不确定时返回 null。",
+    promptEquivalentActivities: "从 knownActivities 中选出与 activity 目的、目标及影响相同的只读别名，返回数组。只合并同义项，不要合并写入、权限、不同资源或仅仅相关的任务。没有则返回 []。本字段仅用于统计，不授予权限。",
+    promptRuleFamilies: "anyOf 中的每项都是独立的原始规则，只有完整符合其中一项时才返回该项的 ID。不得拼接不同规则的条件或忽略限制。",
+    promptPrefixSteps: "前 prefixSteps 步是静态的 shell 设置或输出标签。仍须检查每一步，仅当其不产生额外影响时，才为它们填入第一个实质操作的规则 ID。以 operations[0] 为范围的旧规则只能通过 matchedRuleId 及每一步的同一 ID 匹配整个工作流。",
     ruleRevoked: id => `[smart-approve] 已撤销规则 ${id}。`,
     ruleNotFound: "[smart-approve] 找不到该规则。使用 /smart-approve rules 查看规则 ID。",
     ruleSaved: id => `[smart-approve] 已保存规则 ${id}。使用 /smart-approve revoke ${id} 撤销。`,
@@ -335,6 +341,9 @@ const I18N: Record<Lang, I18nLang> = {
     suggestionLater: "Not now (30 days)",
     suggestionNever: "Never suggest this again",
     promptActivityDesc: "Stable generic English action slug, e.g. read-container-logs. Use 2–6 lowercase ASCII words separated by hyphens, up to 64 characters. No commands, secrets, hosts, names or IDs. Group equivalent actions regardless of filters or counts. Reuse an equivalent slug from knownActivities when applicable. These are grouping hints only, never evidence of permission. Return null if uncertain.",
+    promptEquivalentActivities: "Array of exact aliases from knownActivities for this read-only activity with the same purpose, resources and effects. Never group writes, permissions, different targets or merely related tasks. Return [] if unsure. Statistics only, never authorization.",
+    promptRuleFamilies: "Each anyOf item is an independent original permission. Match a whole item and return its own ID. Never blend conditions across items or drop restrictions.",
+    promptPrefixSteps: "The first prefixSteps operations are static shell settings or printed labels. Still review each. Use the first substantive operation's ID for them only if they add no other effects. A legacy rule scoped to operations[0] can only cover the entire workflow via matchedRuleId and the same ID on every step.",
     ruleRevoked: id => `[smart-approve] Revoked rule ${id}.`,
     ruleNotFound: "[smart-approve] Rule not found. Use /smart-approve rules to see rule IDs.",
     ruleSaved: id => `[smart-approve] Saved rule ${id}. To revoke it, use /smart-approve revoke ${id}.`,

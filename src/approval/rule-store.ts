@@ -3,6 +3,7 @@ import { validSelector } from "../runtime/config";
 import { readJson, updateJson } from "../runtime/json-file";
 import { cleanRule, type ManagedRule, type PersistentLevel } from "./rule-types";
 import { validScope } from "./semantic-scope";
+import { readFamily } from "./rule-history";
 
 interface RuleFile {
   version: 1;
@@ -11,7 +12,7 @@ interface RuleFile {
 }
 
 const FILE_FIELDS = ["version", "nextId", "rules"];
-const ENTRY_FIELDS = ["level", "project", "model", "rule", "uses", "lastUsed"];
+const ENTRY_FIELDS = ["level", "project", "model", "rule", "uses", "lastUsed", "family"];
 const RULE_FIELDS = ["id", "scope", "text"];
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 
@@ -29,6 +30,7 @@ function validEntry(value: unknown): value is ManagedRule {
   if (!hasOnly(value, ENTRY_FIELDS)) return false;
   const { level, project, model, rule, uses, lastUsed } = value;
   if (!hasOnly(rule, RULE_FIELDS)) return false;
+  if (value.family !== undefined && (typeof value.family !== "string" || readFamily(value.family) !== value.family)) return false;
   // The host canonicalizes roots. Do not resolve links again: other projects may be offline.
   if (level === "project") {
     if (typeof project !== "string" || UNSAFE.test(project) ||
@@ -83,7 +85,7 @@ export class PersistentRules {
   }
 
   save(
-    level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule">, replace?: ManagedRule,
+    level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule" | "family">, replace?: ManagedRule,
   ): ManagedRule {
     let saved!: ManagedRule;
     updateJson(this.file, raw => {
@@ -94,10 +96,18 @@ export class PersistentRules {
       if (!text) throw new Error("Invalid persistent rule text");
       saved = {
         level, model: source.model, ...(level === "project" ? { project: source.project } : {}),
-        rule: { id: `${level[0]}${data.nextId++}`, scope: source.rule.scope, text }, uses: 0,
+        ...(source.family ? { family: source.family } : {}),
+        rule: { id: `${level[0]}${data.nextId}`, scope: source.rule.scope, text }, uses: 0,
       };
       if (!validEntry(saved)) throw new Error("Invalid persistent rule");
-      if (data.rules.some(entry => sameGrant(entry, saved))) throw new Error("Duplicate persistent rule");
+      const duplicate = data.rules.find(entry => sameGrant(entry, saved));
+      if (duplicate) {
+        if (replace) throw new Error("Conflicting rule edit");
+        if (saved.family) duplicate.family ??= saved.family;
+        saved = duplicate;
+        return data;
+      }
+      data.nextId++;
       data.rules.push(saved);
       return data;
     });
@@ -112,7 +122,7 @@ export class PersistentRules {
     });
   }
 
-  recordUse(expected: readonly ManagedRule[]): void {
+  recordUse(expected: readonly ManagedRule[], family?: string): void {
     if (!expected.length) return;
     updateJson(this.file, raw => {
       const data = ruleFile(raw);
@@ -121,6 +131,7 @@ export class PersistentRules {
       for (const match of expected) used.add(data.rules[currentIndex(data.rules, match)]);
       const now = Date.now();
       for (const entry of used) {
+        if (family && used.size === 1 && readFamily(family) === family) entry.family ??= family;
         if (entry.uses === Number.MAX_SAFE_INTEGER) throw new Error("Persistent rule use count exhausted");
         entry.uses++;
         entry.lastUsed = now;

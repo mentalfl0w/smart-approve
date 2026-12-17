@@ -232,6 +232,12 @@ Matching intent is a model judgment, not a sandbox. Review the suggested scope c
 
 This option needs a public session ID, decision memory, a chat reviewer and a UI with selection. Hosts without an editor can accept a suggested rule but cannot edit or write one. For SSH, use a literal destination rather than `"$HOST"`. A single-quoted remote command list such as `ssh admin@server01 'docker ps && docker logs nginx | tail -20'` or a quoted heredoc sent to `'bash -se'` can qualify when every remote command is static. Unresolved working directories, ambiguous launchers, multiple SSH destinations and incomplete parses do not qualify. Mandatory reviews, Eval, named services, service input, direct file operations and headless calls cannot use these rules. Ordinary exact grants are unchanged.
 
+#### Automatic rule grouping
+
+Smart Approve reuses the ID of an identical rule saved again in the same scope. Similar read permissions appear together in `/smart-approve rules` and in the existing chat review, with no merge prompt or additional model call. Each alternative keeps its exact wording, usage and ID. A group for reading build logs and test logs does not authorize deployment logs. You can still edit or revoke one alternative independently. Grouping never promotes a session rule to Project or Global.
+
+A leading `set -eo pipefail;` or a static `echo 'Status';` label no longer makes the whole task a `set` or `echo` rule. The first substantive command supplies the scope. The reviewer still checks every step and the combined effects, including the preamble. Redirects, substitutions and pipelines are not treated as harmless labels. Old `set` rules are not reassigned to other programs.
+
 #### Saving a rule across sessions
 
 Use `/smart-approve rules` to see each rule's ID, scope, reviewer, match count and last use. `/smart-approve promote r1` works without waiting for a suggestion. Choose the scope, review the text and confirm. This replaces the original rule. Use the new ID for edits and revocation.
@@ -247,6 +253,8 @@ Project and global rules are considered only for commands working inside the ses
 #### Suggestions from manual approvals
 
 The chat reviewer labels recurring activities, for example `read-container-logs`, during the existing review. Only explicit human approvals of eligible Bash calls with a valid label count. Automatic decisions, remembered matches, denials and cancellations do not count. Similarity is a suggestion, never a permission.
+
+Equivalent read labels such as `inspect-pipeline-job-logs` and `read-pipeline-job-logs` share counts within the same scope and reviewer. The reviewer can also identify equivalent read labels already known to that scope. Merging preserves distinct sessions, projects and suppression choices. Labels are not permissions.
 
 - **Project:** at least 3 approvals in 2 or more sessions in one project.
 - **Global:** at least 5 approvals across 3 or more projects for the same activity, scope and model. You can still choose just this project.
