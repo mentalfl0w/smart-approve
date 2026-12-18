@@ -166,7 +166,8 @@ export abstract class ToolGate {
         writes,
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
-        semantic: origin === "tool" && !named && !writes.length && inspection?.scope ? {
+        semantic: origin === "tool" && !named && !writes.length && inspection?.scope && inspection.form ? {
+          form: inspection.form, operationForms: inspection.operationForms,
           scope: inspection.scope,
           operations: inspection.operations,
           operationScopes: inspection.operationScopes,

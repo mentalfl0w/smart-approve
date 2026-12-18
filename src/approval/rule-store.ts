@@ -1,3 +1,4 @@
+import { validForms } from "./command-form";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, normalize, resolve, sep } from "node:path";
 import { validSelector } from "../runtime/config";
@@ -15,7 +16,7 @@ interface RuleFile {
 }
 
 const FILE_FIELDS = ["version", "nextId", "rules", "consumed"];
-const ENTRY_FIELDS = ["level", "project", "model", "rule", "uses", "lastUsed", "family", "directory", "generation"];
+const ENTRY_FIELDS = ["level", "project", "model", "rule", "uses", "lastUsed", "family", "directory", "generation", "forms"];
 const RULE_FIELDS = ["id", "scope", "text"];
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 
@@ -35,6 +36,7 @@ function validEntry(value: unknown): value is ManagedRule {
   if (!hasOnly(rule, RULE_FIELDS)) return false;
   if (value.family !== undefined && (typeof value.family !== "string" || readFamily(value.family) !== value.family)) return false;
   const { directory, generation } = value;
+  if (value.forms !== undefined && (!generation || !validForms(value.forms))) return false;
   if ((directory === undefined) !== (generation === undefined)) return false;
   if (directory !== undefined && (typeof directory !== "string" || !directory || UNSAFE.test(directory) ||
       isAbsolute(directory) || normalize(directory) !== directory || directory === ".." ||
@@ -72,7 +74,7 @@ function ruleFile(raw: unknown): RuleFile {
       throw new Error("Invalid persistent rule ID");
     }
     previous = serial;
-    const key = JSON.stringify([entry.project, entry.directory, entry.model, scope, text]);
+    const key = JSON.stringify([entry.project, entry.directory, entry.model, scope, text, entry.forms]);
     if (grants.has(key)) throw new Error("Duplicate persistent rule");
     grants.add(key);
   }
@@ -81,7 +83,7 @@ function ruleFile(raw: unknown): RuleFile {
 
 function sameGrant(a: ManagedRule, b: ManagedRule): boolean {
   return a.directory === b.directory && a.level === b.level && a.project === b.project && a.model === b.model &&
-    a.rule.scope === b.rule.scope && a.rule.text === b.rule.text;
+    a.rule.scope === b.rule.scope && a.rule.text === b.rule.text && JSON.stringify(a.forms) === JSON.stringify(b.forms);
 }
 
 function currentIndex(rules: ManagedRule[], expected: ManagedRule): number {
@@ -107,7 +109,7 @@ export class PersistentRules {
   }
 
   save(
-    level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule" | "family" | "directory">,
+    level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule" | "family" | "directory" | "forms">,
     replace?: ManagedRule, offer?: { key: string; current: () => boolean },
   ): ManagedRule {
     let saved!: ManagedRule;
@@ -122,12 +124,13 @@ export class PersistentRules {
       const text = cleanRule(source.rule.text);
       if (!text) throw new Error("Invalid persistent rule text");
       saved = {
+        forms: source.forms,
         generation: randomUUID(), directory: source.directory ?? ".",
         level, model: source.model, ...(level === "project" ? { project: source.project } : {}),
         ...(source.family ? { family: source.family } : {}),
         rule: { id: `${level[0]}${data.nextId}`, scope: source.rule.scope, text }, uses: 0,
       };
-      if (!validEntry(saved)) throw new Error("Invalid persistent rule");
+      if (!saved.forms || !validEntry(saved)) throw new Error("Invalid persistent rule");
       const duplicate = data.rules.find(entry => sameGrant(entry, saved));
       if (duplicate) {
         if (replace) throw new Error("Conflicting rule edit");

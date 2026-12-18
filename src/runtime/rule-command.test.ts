@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { inspectCommand } from "../approval/semantic-scope";
 import { SemanticRules } from "../approval/semantic";
 import { getI18n, type Lang } from "../i18n";
 import { makeContext, withTemporaryHome } from "../testing/host";
@@ -11,7 +12,9 @@ import { ModeManager } from "./mode-manager";
 import { reviewSuggestion } from "./rule-command";
 import { SessionLifetimes } from "./session";
 
-const scope = "ssh -p 2222 admin@server01";
+const example = "ssh -p 2222 admin@server01 'docker ps'";
+const scope = "ssh -p 2222 admin@server01 :: docker";
+const form = inspectCommand(example)!.form!;
 const original = "Inspect container status and logs";
 const narrower = "Read container logs only";
 
@@ -31,7 +34,7 @@ function setup(home: string, lang: Lang = "en") {
   const model = config.config.model;
   const run = (args: string) => command.handle(args, ctx);
   const managed = () => rules.managed("s", project);
-  const add = () => rules.add("s", project, scope, model, original, project);
+  const add = () => rules.add("s", project, scope, model, original, form, project);
   const record = (activity = "read-container-logs", selector = model) => {
     for (const session of ["s", "s", "other"]) {
       rules.record({ activity, scope, project, model: selector }, session);
@@ -163,7 +166,11 @@ test("suggestions list filters by reviewer, never prefills an activity as author
       return menus.length === 1 ? labels.findIndex(label => label.includes("read-container-logs")) : h.t.ruleProject;
     };
     let prefill: string | undefined;
-    h.ctx.ui.editor = async (_, draft) => { prefill = draft; return narrower; };
+    h.ctx.ui.editor = async (title, draft) => {
+      if (title === h.t.ruleExample) return example;
+      prefill = draft;
+      return narrower;
+    };
     h.ctx.ui.confirm = async () => true;
     await h.run("suggestions");
     const list = menus[0].join("\n");
@@ -187,7 +194,7 @@ test("reviewing a cross-project suggestion allows a narrower project grant and p
     h.ctx.ui.select = async (_, choices) => { options = choices; return h.t.ruleProject; };
     h.ctx.ui.editor = async (_, draft) => draft === original ? narrower : undefined;
     h.ctx.ui.confirm = async () => true;
-    const answer = await reviewSuggestion(h.ctx, h.t, h.rules, suggestion, undefined, original);
+    const answer = await reviewSuggestion(h.ctx, h.t, h.rules, suggestion, undefined, original, { form, command: example });
     assert.equal(answer, undefined);
     assert.ok(options.includes(h.t.ruleGlobal) && options.includes(h.t.ruleProject));
     assert.deepEqual(h.managed().map(entry => entry.rule.text), [narrower]);

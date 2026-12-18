@@ -79,7 +79,8 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
     semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
     JSON.stringify(semantic
       ? { ...input, scope: semantic.scope, rules: semantic.rules, operations: semantic.operations,
-          operationScopes: semantic.operationScopes, knownActivities: semantic.knownActivities,
+          operationScopes: semantic.operationScopes, operationRuleCandidates: semantic.operationRuleCandidates,
+          knownActivities: semantic.knownActivities,
           workingDirectory: semantic.workingDirectory, prefixSteps: semantic.prefixSteps }
       : input),
     t.promptOutput,

@@ -1,3 +1,5 @@
+import type { CommandForm } from "./command-form";
+
 export type PersistentLevel = "project" | "global";
 
 export function cleanRule(value: unknown): string | undefined {
@@ -14,6 +16,8 @@ export interface Rule {
 
 export interface ManagedRule {
   rule: Rule;
+  /** Absent only on inactive legacy records. Never sent to the model. */
+  forms?: readonly CommandForm[];
   /** A read-only family is a display and packing hint, never a grant. */
   family?: string;
   level: "session" | PersistentLevel;

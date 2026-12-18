@@ -1,3 +1,4 @@
+import { commandForm, journalFilter, type CommandForm } from "./command-form";
 import { forEachChild, parse, type Command, type SyntaxNode } from "unbash";
 import { shellWords, simpleCommand } from "../analysis/shell/syntax";
 import { analyzeCommand } from "../analysis/shell/analyze";
@@ -81,8 +82,10 @@ function staticRemoteList(source: string, destination: string): Inspection | und
         if (part.type === "Pipeline" && part.prefixes.length) return;
         for (const node of part.type === "Pipeline" ? part.commands : [part]) {
           if (node.type !== "Command") return;
-          const words = staticWords(source.slice(node.pos, node.end));
-          if (!words || !directCommand(words) || STATE_CHANGES[program(words[0])] === true) return;
+          const step = source.slice(node.pos, node.end);
+          const words = staticWords(step);
+          if (!words || STATE_CHANGES[program(words[0])] === true) return;
+          if (!directCommand(words) && !journalFilter.test(step)) return;
           if (words[0] === "set" && !/^set -(?:e|eu|euo pipefail|o pipefail)$/.test(words.join(" "))) return;
           commands.push(node);
         }
@@ -94,14 +97,16 @@ function staticRemoteList(source: string, destination: string): Inspection | und
   }
 }
 
-interface Inspection {
-  scope?: string;
-  /** Static labels/settings that must match the first substantive step. */
+export interface CommandEvidence {
+  scope: string;
+  form: CommandForm;
+  operationForms?: readonly CommandForm[];
+  operations?: readonly string[];
+  operationScopes?: readonly string[];
   prefixSteps?: number;
-  operations?: string[];
-  operationScopes?: string[];
-  critical?: DangerAnalysis;
 }
+
+type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis };
 
 /** Parse the local command once. The full source, not these labels, is the
  * evidence. Scan nested commands for mandatory risks even when reuse is disabled. */
@@ -184,14 +189,18 @@ function shape(source: string, commands: Command[], destination?: string): Inspe
   const key = (name: string) => destination ? `${destination} :: ${name}` : name;
   const scope = key(operations.map((name, i) => i ? `${separators[i - 1]} ${name}` : name).join(" "));
   if (!validScope(scope)) return;
-  if (operations.length === 1) return { scope };
-  const result: Inspection = { scope, operations };
+  const steps = commands.map(node => source.slice(node.pos, node.end));
+  const form = commandForm(scope, steps);
+  if (operations.length === 1) return { scope, form };
+  const result: Inspection = { scope, operations, form };
   if (prefixSteps) result.prefixSteps = prefixSteps;
   // Only flat lists may combine independent grants. A pipeline, conditional
   // or state change needs a single grant for the complete ordered workflow.
   if (separators.every(op => op === ";") &&
       operations.slice(prefixSteps).every(name => !["cd", "set"].includes(program(name)))) {
     result.operationScopes = operations.map((name, i) => key(i < prefixSteps ? operations[prefixSteps] : name));
+    result.operationForms = result.operationScopes.map((stepScope, i) =>
+      commandForm(stepScope, [steps[Math.max(i, prefixSteps)]]));
   }
   return result;
 }

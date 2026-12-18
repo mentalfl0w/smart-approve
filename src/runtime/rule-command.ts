@@ -1,3 +1,5 @@
+import { describeForms, type CommandForm } from "../approval/command-form";
+import { inspectCommand } from "../approval/semantic-scope";
 import { relative } from "node:path";
 import { waitForDialog } from "../approval/dialog";
 import { DIALOG, inReviewTurn } from "../approval/queue";
@@ -18,8 +20,9 @@ function location(t: I18n, level: ManagedRule["level"], project?: string, cwd?: 
 
 function describe(t: I18n, entry: ManagedRule): string {
   const { rule, level, project, cwd, model, uses, lastUsed } = entry;
+  const forms = entry.forms ? describeForms(t, entry.forms) : t.ruleLegacy;
   const stats = t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString());
-  return `${rule.id} · ${rule.scope} · ${location(t, level, project, cwd, entry.directory)}\n${t.ruleModel(model)} · ${stats}\n${rule.text}`;
+  return `${rule.id} · ${rule.scope} · ${location(t, level, project, cwd, entry.directory)}\n${t.ruleModel(model)} · ${stats}\n${forms}\n${rule.text}`;
 }
 
 /** Capture identity before queueing. A dialog answer is only valid in its original session and project. */
@@ -65,7 +68,7 @@ function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined
 /** Already inside a review turn. Managing a future rule never answers the caller's approval prompt. */
 export async function reviewSuggestion(
   ctx: ExtensionCtx, t: I18n, rules: SemanticRules, suggestion: Suggestion,
-  signal: AbortSignal | undefined, draft?: string,
+  signal: AbortSignal | undefined, draft?: string, example?: { form: CommandForm; command: string },
 ): Promise<void> {
   try {
     const { project, active, choose, confirm } = ruleDialogs(ctx, t, signal);
@@ -74,7 +77,7 @@ export async function reviewSuggestion(
     if (suggestion.level === "global") choices.push(t.ruleGlobal);
     choices.push(t.suggestionLater, t.suggestionNever);
     const title = [t.reviewSuggestion, t.suggestionHint(suggestion), t.ruleModel(suggestion.model),
-      location(t, "project", project)].join("\n");
+      location(t, "project", project, undefined, ".")].join("\n");
     const answer = await choose(title, choices);
     if (!answer || !active()) return;
     if (answer === t.suggestionLater || answer === t.suggestionNever) {
@@ -82,10 +85,23 @@ export async function reviewSuggestion(
       return;
     }
     const level = answer === t.ruleProject ? "project" : "global";
-    const details = `${location(t, level, project, undefined, ".")} · ${t.ruleModel(suggestion.model)}\n${t.fixedScope(suggestion.scope)}`;
+    // History intentionally stores no command. Never turn an activity label into a wildcard.
+    if (!example) {
+      const editor = ctx.ui.editor;
+      if (!editor) return ctx.ui.notify?.(t.ruleExample, "warning");
+      const command = await waitForDialog(signal, () => editor(t.ruleExample, "", { signal }));
+      if (!command || !active()) return;
+      const inspection = inspectCommand(command, project, project);
+      if (inspection?.scope !== suggestion.scope || !inspection.form || inspection.operations?.includes("cd")) {
+        return ctx.ui.notify?.(t.ruleExample, "warning");
+      }
+      example = { command, form: inspection.form };
+    }
+    const details = [location(t, level, project, undefined, "."), t.ruleModel(suggestion.model),
+      t.fixedScope(suggestion.scope), describeForms(t, [example.form]), JSON.stringify(example.command)].join("\n");
     const text = await confirm(details, draft?.trim() === suggestion.activity ? undefined : draft);
     if (!text || !active()) return;
-    const saved = rules.accept(suggestion, level, text, () => ctx.ui.notify?.(t.ruleHistoryWarning, "warning"));
+    const saved = rules.accept(suggestion, level, text, example.form, () => ctx.ui.notify?.(t.ruleHistoryWarning, "warning"));
     ctx.ui.notify?.(t.ruleSaved(saved.rule.id), "info");
   } catch {
     ctx.ui.notify?.(t.ruleStorageError, "warning");
@@ -113,8 +129,8 @@ export async function handleRuleCommand(
           const [first] = group;
           if (group.length === 1) return describe(t, first);
           const where = location(t, first.level, first.project, first.cwd, first.directory);
-          const clauses = group.map(({ rule, uses, lastUsed }) =>
-            `${rule.id} · ${rule.text}\n  ${t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString())}`);
+          const clauses = group.map(({ rule, uses, lastUsed, forms }) =>
+            `${rule.id} · ${rule.text}\n  ${forms ? describeForms(t, forms) : t.ruleLegacy}\n  ${t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString())}`);
           return `${first.family} · ${first.rule.scope} · ${where}\n${t.ruleModel(first.model)}\n${clauses.join("\n")}`;
         });
         const summary = lines.join("\n\n") || t.rulesEmpty;
@@ -133,7 +149,7 @@ export async function handleRuleCommand(
       }
       const source = rules.managed(sessionId, project).find(entry => entry.rule.id === id);
       if (!source) return ctx.ui.notify?.(t.ruleNotFound, "warning");
-      if (source.level !== "session" && !source.generation) return ctx.ui.notify?.(t.ruleLegacy, "warning");
+      if (!source.forms || (source.level !== "session" && !source.generation)) return ctx.ui.notify?.(t.ruleLegacy, "warning");
       let level = source.level;
       if (action === "promote") {
         if (level === "global") return ctx.ui.notify?.(t.ruleAlreadyGlobal, "info");
@@ -148,7 +164,7 @@ export async function handleRuleCommand(
       }
       const directory = source.cwd && project ? relative(project, source.cwd) || "." : source.directory;
       const target = location(t, level, project, source.cwd, directory);
-      const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}`;
+      const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}\n${describeForms(t, source.forms)}`;
       const text = await confirm(details, source.rule.text, action === "edit");
       if (!text || !active()) return;
       const saved = action === "promote" && level !== "session"

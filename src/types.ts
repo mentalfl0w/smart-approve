@@ -224,6 +224,8 @@ export interface SemanticReview {
   prefixSteps?: number;
   /** Absent when only a single rule for the complete workflow can apply. */
   operationScopes?: readonly string[];
+  /** Eligible public IDs per position, after filtering and prompt packing. */
+  operationRuleCandidates?: readonly (readonly string[])[];
   rules: readonly (Rule | { scope: string; anyOf: readonly Pick<Rule, "id" | "text">[] })[];
   /** Activity labels are grouping hints only, never rule IDs or authorization. */
   knownActivities?: readonly string[];

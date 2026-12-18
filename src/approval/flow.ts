@@ -12,6 +12,8 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
+import type { CommandEvidence } from "./semantic-scope";
+import { describeForms } from "./command-form";
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
@@ -80,7 +82,7 @@ export interface ApprovalRequest {
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
-  semantic?: Pick<SemanticReview, "scope" | "operations" | "operationScopes" | "prefixSteps">;
+  semantic?: CommandEvidence;
   cwdUnchanged?: () => boolean;
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
@@ -329,13 +331,14 @@ export class ApprovalFlow {
       ? { scope: semantic.scope, project: semantic.project, model: config.model, activity: analysis.activity }
       : undefined;
     let suggestion;
-    if (rules && activity) {
+    if (rules && activity && semantic) {
       try {
         const item = rules.suggestion(activity);
         if (item) {
           suggestion = {
             hint: t.suggestionHint(item),
-            review: () => reviewSuggestion(ctx, t, rules, item, signal, analysis?.proposedRule),
+            review: () => reviewSuggestion(ctx, t, rules, item, signal, analysis?.proposedRule,
+              { form: semantic.form, command: request.displaySubject }),
           };
         }
       } catch {
@@ -347,6 +350,17 @@ export class ApprovalFlow {
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
     }, t);
+    let extension: string | undefined;
+    if (semantic?.extension) {
+      const { source, previous } = semantic.extension;
+      const { id, text, scope } = source.rule;
+      const level = { session: t.ruleSession, project: t.ruleProject, global: t.ruleGlobal }[source.level];
+      const change = previous?.limit && semantic.form.limit
+        ? t.extendLimit(id, previous.limit.option, previous.limit.max, semantic.form.limit.max)
+        : t.appendForm(id);
+      extension = [change, `${level} · ${scope} · cwd = ${JSON.stringify(source.directory ?? request.cwd)}`,
+        describeForms(t, [semantic.form]), t.rulePreview(text), t.extensionDisclosure].join("\n");
+    }
     const outcome = await confirmWithRemember(
       ctx,
       request.title ?? t.confirmTitle(request.label),
@@ -355,7 +369,8 @@ export class ApprovalFlow {
       remember,
       request.rememberScope,
       signal,
-      semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}`, text: analysis?.proposedRule }
+      semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
+        text: analysis?.proposedRule, extension }
         : undefined,
       suggestion,
     );
@@ -376,6 +391,16 @@ export class ApprovalFlow {
     const invalid = this.validateApproval(request, sessionId);
     if (invalid) return invalid;
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
+    if (outcome.remember === "extend") {
+      if (!rules || !semantic?.extension || !sessionId || !ctx.hasUI || config.mode !== "interactive") return this.aborted();
+      try {
+        const saved = rules.extend(semantic, sessionId);
+        ctx.ui.notify?.(t.ruleSaved(saved.rule.id), "info");
+      } catch {
+        ctx.ui.notify?.(t.ruleStorageError, "warning");
+        return this.revokedGrant();
+      }
+    }
     let label = activity?.activity;
     if (activity && sessionId && ctx.hasUI && rules) {
       try {
@@ -387,7 +412,7 @@ export class ApprovalFlow {
     let remembered = outcome.remember;
     if (outcome.remember === "similar") {
       if (!semantic || !sessionId || !ctx.hasUI || !this.deps.rules) return this.aborted();
-      this.deps.rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, semantic.project,
+      this.deps.rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, semantic.form, semantic.project,
         outcome.rule === analysis?.proposedRule ? label : undefined);
     } else if (remembered === "session") {
       for (const subject of request.grants) {

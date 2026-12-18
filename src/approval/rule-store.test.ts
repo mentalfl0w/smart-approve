@@ -16,7 +16,7 @@ function profile(t: { after: (fn: () => void) => void }) {
 const source: ManagedRule = {
   level: "session", project: "/workspace/one", cwd: "/workspace/one/private", model: "@current",
   rule: { id: "p99", scope: "ssh -p 2222 alice@host", text: "Inspect service status" },
-  uses: 12, lastUsed: 123,
+  forms: [{ key: "f".repeat(64) }], uses: 12, lastUsed: 123,
 };
 
 test("missing profiles stay absent on read; durable records omit session details and retain exact targets", t => {
@@ -33,9 +33,9 @@ test("missing profiles stay absent on read; durable records omit session details
   assert.match(global.rule.id, /^g[1-9]\d*$/);
   assert.notEqual(global.rule.id, "g99");
   assert.deepEqual(new PersistentRules(file).list(), [
-    { level: "project", model: "@current", project: "/workspace/one", uses: 0, directory: ".", generation: project.generation,
+    { level: "project", model: "@current", project: "/workspace/one", uses: 0, directory: ".", generation: project.generation, forms: source.forms,
       rule: { id: project.rule.id, scope: "ssh -p 2222 alice@host", text: "Inspect service status" } },
-    { level: "global", model: "provider/org/id", uses: 0, directory: ".", generation: global.generation,
+    { level: "global", model: "provider/org/id", uses: 0, directory: ".", generation: global.generation, forms: source.forms,
       rule: { id: global.rule.id, scope: "/usr/bin/git", text: "Read history" } },
   ]);
 });
@@ -117,7 +117,7 @@ test("invalid new permissions cannot replace a valid record", t => {
   const { first, second } = profile(t);
   const original = first.save("project", source);
   for (const bad of [
-    { project: undefined }, { project: "relative" }, { project: "/repo/../other" }, { project: "/bad\u0000root" },
+    { forms: undefined }, { forms: [] }, { project: undefined }, { project: "relative" }, { project: "/repo/../other" }, { project: "/bad\u0000root" },
     { model: "" }, { model: "not a selector" }, { model: "provider/\u202eid" },
     ...["", " ", "a\nb", "\u202ehidden", "x".repeat(301)].map(text => ({ rule: { ...source.rule, text } })),
     ...["", "*", "git log", "ssh", "ssh $host", "ssh -p 65536 host", "ssh host id"]
@@ -208,4 +208,22 @@ test("durable directory constraints are canonical, distinct and checked again on
   }
   assert.throws(() => second.recordUse([root, { ...nested, directory: "." }]));
   assert.deepEqual(first.list(), [root, nested]);
+});
+
+test("form edits invalidate stale matches even when the generation and text are unchanged", t => {
+  const { first, second, file } = profile(t);
+  const form = { key: "a".repeat(64), limit: { option: "--tail" as const, max: 20 } };
+  const saved = first.save("project", { ...source, forms: [form] });
+  const stored = JSON.parse(readFileSync(file, "utf8"));
+  const replace = (forms: unknown) => writeFileSync(file, JSON.stringify({ ...stored, rules: [{ ...saved, forms }] }));
+  for (const forms of [[], {}, [form, form], [{ key: "short" }], [{ ...form, keyword: true }],
+    [{ ...form, limit: { option: "--unknown", max: 50 } }], [{ ...form, limit: { ...form.limit, max: -1 } }]]) {
+    replace(forms);
+    assert.throws(() => second.list());
+  }
+  replace([{ ...form, limit: { ...form.limit, max: 10 } }]);
+  assert.throws(() => first.recordUse([saved]));
+  assert.throws(() => first.revoke(saved));
+  assert.throws(() => first.save("global", saved, saved));
+  assert.equal(second.list()[0].uses, 0);
 });

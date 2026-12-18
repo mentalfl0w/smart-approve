@@ -65,6 +65,7 @@ export async function waitForDialog<T>(
 
 type Answer =
   | { ok: boolean; remember: RememberChoice }
+  | { ok: true; remember: "extend" }
   | { ok: true; remember: "similar"; rule: string };
 const denied: Answer = { ok: false, remember: "none" };
 
@@ -78,7 +79,7 @@ export async function confirmWithRemember(
   rememberDecisions: boolean,
   scope: "session" | "both",
   signal?: AbortSignal,
-  proposal?: { scope: string; text?: string },
+  proposal?: { scope: string; text?: string; extension?: string },
   suggestion?: { hint: string; review: () => Promise<void> },
 ): Promise<Answer> {
   const { ui } = ctx;
@@ -112,6 +113,10 @@ export async function confirmWithRemember(
     // OMP pages long approval bodies. Show the grant before untrusted command and model text.
     menu = `${title}\n${draft ? t.rulePreview(draft) + "\n" : ""}${t.fixedScope(ruleScope)}\n${t.ruleDisclosure}\n\n${body}`;
   }
+  if (proposal?.extension && scope === "both") {
+    choices.push(t.extendRule);
+    menu = `${proposal.extension}\n\n${menu}`;
+  }
   choices.push(t.deny);
   const select = async (prompt: string, labels: string[]) => {
     const selected = await waitForDialog(signal, () => ui.select!(prompt, labels, {
@@ -121,7 +126,7 @@ export async function confirmWithRemember(
   };
   let choice: string | undefined;
   if (suggestion) {
-    choice = await select(`${title}\n${suggestion.hint}\n${menu.slice(title.length)}`, [...choices, t.reviewSuggestion]);
+    choice = await select(`${suggestion.hint}\n${menu}`, [...choices, t.reviewSuggestion]);
     if (choice === t.reviewSuggestion) {
       if (!ctx.hasUI || signal?.aborted) return denied;
       await suggestion.review();
@@ -131,6 +136,10 @@ export async function confirmWithRemember(
     }
   } else {
     choice = await select(menu, choices);
+  }
+  if (choice === t.extendRule && scope === "both" && proposal?.extension) {
+    const ok = await waitForDialog(signal, () => ui.confirm(t.extendRule, `${proposal.extension}\n\n${full}`, { signal }));
+    return ok === true && ctx.hasUI && !signal?.aborted ? { ok: true, remember: "extend" } : denied;
   }
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
   if (choice === t.sessionAllow) return { ok: true, remember: "session" };
