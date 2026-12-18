@@ -1,6 +1,6 @@
 # smart-approve
 
-Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine calls pass through without a prompt. Interactive mode asks you to decide. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
+Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine calls pass through without a prompt. Interactive mode asks you to decide unless a confirmed grant applies. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
 
 ## Quick start
 
@@ -44,18 +44,18 @@ In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart 
 
 ## Modes and runtime switching
 
-A pending review can use an automatic verdict only if it starts and finishes in `auto`. If either check sees `interactive`, the operator decides. Without an available UI, that call is blocked.
+An automatic verdict can decide a call only when the review starts and finishes in `auto`. Interactive mode can reuse a confirmed [semantic rule](#allow-similar-for-this-session) after a low-risk chat review. Switching modes during a review requires a human decision unless an exact grant applies.
 
 | Mode | Dangerous operations |
 |---|---|
-| `interactive` (default) | Model analysis is shown in a dialog; you choose allow once / allow for this session / always allow (when available) / deny. A missing verdict is shown in the dialog; the decision still belongs to you |
+| `interactive` (default) | You decide unless an exact grant applies or a low-risk chat review matches confirmed rules. A missing verdict requires a human decision. |
 | `auto` | A valid model verdict decides ordinary flagged operations by default. Set `autoAskOnDeny: true` to ask you when it would block. Critical operations and missing verdicts still ask when a UI is available |
 
 For direct writes to protected files, a path alone cannot authorize a change. An existing human grant still applies. Otherwise the default is to ask you or block without a UI. [Sharing the proposed change](#4-protected-paths-and-eval-file-writes) makes ordinary protected writes eligible for automatic decisions.
 
-Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments always require your confirmation in every mode. Recursive deletes inside the project, `/etc/passwd` reads, high-risk executables (`curl`, `ssh`, …), interpreter inline code, and ordinary `chmod`/`chown` are reviewable: the model verdict applies in auto mode, and interactive mode still asks.
+Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. Only an explicit exact grant can satisfy that requirement without a new prompt. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
 
-Headless/subagent sessions have no human to ask. Interactive mode blocks reviewable operations. Auto mode uses valid model verdicts for ordinary flagged operations only when `autoInHeadless` is enabled; with no valid verdict — or when `autoInHeadless` is disabled — the operation is blocked. Critical operations always block in a headless session, because no one can confirm them.
+Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
 Use the host's command menu for argument completion. Mode, model and analysis changes persist in the active profile. Changing the reviewer or analysis policy cancels pending reviews. Saving a model selector does not contact the provider or verify its availability. A failed save leaves the previous reviewer and analysis setting active.
 
@@ -222,21 +222,21 @@ The approval menu shows the suggested activity and its fixed scope. For example,
 
 There is no rule count limit per session. Each review sends at most 4,096 characters of JSON for the list of matching candidates. Smart Approve prioritizes the latest rule for each relevant scope, then fills the remaining space with recent rules. It never cuts off part of a rule. Only rules sent for that review can authorize it. Omitted rules stay available through `/smart-approve rules` and can be revoked normally.
 
-For `ssh admin@server01 'docker logs nginx'`, the reviewer must identify a live rule covering the operation **and** return an allow verdict below the risk threshold. This can spare a prompt even in interactive mode. If candidates were supplied but a positive verdict has no valid match, you decide. High risk, a denial or an unavailable verdict never gains permission from a rule. There is no second model call.
+Only **interactive** mode uses semantic rules. On a later call, the chat reviewer must return low risk, recommend approval and identify a confirmed rule that covers the requested effects. Missing, uncertain or inconsistent answers return to you. Auto uses its existing risk policy and receives neither rule candidates nor activity history. No second model call is required.
 
-A Bash call can use one rule for the entire workflow or different rules for individual steps. For example, `ssh admin@server01 'docker ps; journalctl -n 50'` can use separate rules for container status and system logs on that host. Each step must match a live rule, including repeated programs, loop iterations and possible branches. The reviewer must also confirm that the rules cover the **combined effects**: permission to read data and permission to make a request do not by themselves authorize sending that data. The menu identifies unmatched steps when the reviewer supplies step-by-step results. The host executes the original command as a whole, never just the approved parts.
+The program checks the executable, operation order and shell operators. SSH scopes include the literal destination, optional `-p` and `-l` arguments and the remote programs. For example, `ssh admin@server01 'docker ps; journalctl -n 50'` can use a matching workflow rule or separate Docker and journalctl rules for that connection. Swapping those IDs fails. Only flat lists separated by semicolons or newlines can combine independent grants. Pipelines and conditional operations require a single matching workflow rule.
 
-Rules are local to the session, working directory and configured model selector. A local rule binds the executable for that step, or the first executable for a whole workflow. SSH instead binds the literal destination and optional `-p` and `-l` arguments, not the resolved server identity. Chains that change directory or mix local and remote commands need a single workflow rule. Other SSH options get ordinary review without a rule. For supported literal remote commands, mandatory risks such as reboot still require human review. Local workspace and temp exemptions do not apply to remote recursive deletions.
+The reviewer checks arguments, intent, individual steps and **combined effects**. It must identify every step in order, including repeats. A whole workflow match requires the same ID for every step. Separate permissions to read and send data do not by themselves grant permission to send what was read.
 
-Matching intent is a model judgment, not a sandbox. Review the suggested scope carefully. Switching, branching, clearing or ending a session discards its session rules, not rules you explicitly saved for a project or globally.
+The model can misinterpret arguments or be influenced by untrusted content, even when the executable matches. SSH aliases and executable names can resolve differently over time. Use narrow rules and keep exact approval for sensitive work. Switching, branching, clearing or ending a session discards its session rules. Project and global rules remain until revoked.
 
-This option needs a public session ID, decision memory, a chat reviewer and a UI with selection. Hosts without an editor can accept a suggested rule but cannot edit or write one. For SSH, use a literal destination rather than `"$HOST"`. A single-quoted remote command list such as `ssh admin@server01 'docker ps && docker logs nginx | tail -20'` or a quoted heredoc sent to `'bash -se'` can qualify when every remote command is static. Unresolved working directories, ambiguous launchers, multiple SSH destinations and incomplete parses do not qualify. Mandatory reviews, Eval, named services, service input, direct file operations and headless calls cannot use these rules. Ordinary exact grants are unchanged.
+This feature needs a public session ID, decision memory, a chat reviewer and a UI with selection. Hosts without an editor can accept a suggested rule. Only directly reviewed Bash calls qualify. Loops, redirects, heredocs, substitutions, mixed local and remote calls, unresolved directories and unsupported SSH options fall back to ordinary review. Mandatory reviews, Eval, named services, service input and protected file operations cannot use semantic rules.
 
 #### Automatic rule grouping
 
 Smart Approve reuses the ID of an identical rule saved again in the same scope. Similar read permissions appear together in `/smart-approve rules` and in the existing chat review, with no merge prompt or additional model call. Each alternative keeps its exact wording, usage and ID. A group for reading build logs and test logs does not authorize deployment logs. You can still edit or revoke one alternative independently. Grouping never promotes a session rule to Project or Global.
 
-A leading `set -eo pipefail;` or a static `echo 'Status';` label no longer makes the whole task a `set` or `echo` rule. The first substantive command supplies the scope. The reviewer still checks every step and the combined effects, including the preamble. Redirects, substitutions and pipelines are not treated as harmless labels. Old `set` rules are not reassigned to other programs.
+A static local preamble such as `set -eo pipefail; echo 'Status';` remains visible in the workflow. For a flat list, the reviewer may use the first substantive step’s ID for those labels and settings only if they add no other effects. A standalone `set` grant cannot cover a workflow.
 
 #### Saving a rule across sessions
 
@@ -245,14 +245,14 @@ Use `/smart-approve rules` to see each rule's ID, scope, reviewer, match count a
 | Level | Where it applies |
 |---|---|
 | Session (`r…`) | This session and effective command directory |
-| Project (`p…`) | Sessions opened at the same canonical workspace directory |
-| Global (`g…`) | All projects in the active host profile |
+| Project (`p…`) | Same canonical workspace root and same relative working directory |
+| Global (`g…`) | Same relative working directory in any project in the active profile |
 
-Project and global rules are considered only for commands working inside the session workspace. The reviewer sees the workspace-relative directory when checking these grants. A leading `cd dir && …` can qualify; later directory changes are session-only and do not train suggestions. Both levels retain the model selector and executable or literal SSH connection. Global does **not** mean all servers. Every reuse still needs a positive model review, including the combined-effects check for command chains. Editing or promoting a rule assigns a fresh ID and resets its usage. Revoking a rule in another running host also invalidates pending matches.
+Promotion retains the configured model selector, command structure and workspace-relative directory. A rule saved in `test` cannot match in `production` or even `test/child`. A leading `cd dir && …` can qualify. Later directory changes cannot. Edits and promotions use fresh IDs. The program rechecks the effective directory and every matched grant after review. A concurrent edit or revocation invalidates the pending match. Older development rules missing a directory binding remain visible for revocation and require fresh authorization.
 
 #### Suggestions from manual approvals
 
-The chat reviewer labels recurring activities, for example `read-container-logs`, during the existing review. Only explicit human approvals of eligible Bash calls with a valid label count. Automatic decisions, remembered matches, denials and cancellations do not count. Similarity is a suggestion, never a permission.
+The chat reviewer labels recurring activities such as `read-container-logs` during the existing review. Only explicit human approvals of eligible interactive Bash calls at the workspace root with a valid label count. Automatic decisions, remembered matches, denials and cancellations do not count. Subdirectory rules can still be promoted manually.
 
 Equivalent read labels such as `inspect-pipeline-job-logs` and `read-pipeline-job-logs` share counts within the same scope and reviewer. The reviewer can also identify equivalent read labels already known to that scope. Merging preserves distinct sessions, projects and suppression choices. Labels are not permissions.
 
@@ -261,7 +261,7 @@ Equivalent read labels such as `inspect-pipeline-job-logs` and `read-pipeline-jo
 
 Use `/smart-approve suggestions` or review the suggestion in the next matching approval menu. **Not now** snoozes it for 30 days. **Never suggest this again** suppresses it indefinitely. Saving a rule always needs confirmation and does not approve the pending command. From the suggestions list, supply the text yourself: no command or draft is kept in the history.
 
-The active profile stores approved rules and usage in `smart-approve-rules.json`. `smart-approve-history.json` contains activity labels, executable or literal SSH scopes (which can include a username and host), model selectors, suppression settings and counts keyed by hashes of workspace paths and session IDs. Up to eight recent labels for the same scope and model help group similar actions. The reviewer does not receive the usage counts or project history. Turn off `rememberDecisions` to stop learning and reusing rules. With all hosts closed, deleting the history file resets suggestions without revoking confirmed rules.
+The active profile stores confirmed rules, usage and hashes of accepted suggestions in `smart-approve-rules.json`. A stale open dialog cannot reuse an accepted suggestion after revocation, even if the history update failed. `smart-approve-history.json` stores activity labels, executable and SSH scopes (including usernames and hosts), selectors, suppression settings and counts keyed by hashes of workspace paths and session IDs. Up to eight labels from the current project, scope and model can help the reviewer group related actions. Usage counts and project history stay local. Turn off `rememberDecisions` to stop learning and reusing rules. Deleting history while hosts are closed clears the activity counts and suppression settings, leaving confirmed rules and accepted suggestion hashes intact.
 
 ### 6. Critical behaviors that always require your confirmation
 

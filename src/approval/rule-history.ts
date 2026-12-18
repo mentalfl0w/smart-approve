@@ -229,12 +229,13 @@ export class RuleHistory {
     return group && eligible(group, project, hash(project), this.now());
   }
 
-  activities(scope: string, model: string): string[] {
+  activities(scope: string, model: string, project?: string): string[] {
     const { groups } = historyFile(readJson(this.file));
     const labels: string[] = [];
+    const projectId = project && hash(project);
     for (let i = groups.length - 1; i >= 0 && labels.length < 8; i--) {
       const group = groups[i];
-      if (group.scope === scope && group.model === model) labels.push(group.activity);
+      if (group.scope === scope && group.model === model && (!projectId || group.projects[projectId])) labels.push(group.activity);
     }
     return labels;
   }

@@ -22,13 +22,17 @@ export interface ManagedRule {
   project?: string;
   /** Effective command directory for session rules only. */
   cwd?: string;
+  /** Exact workspace-relative directory, also retained across global promotion. */
+  directory?: string;
+  /** Immutable identity even if a profile is deleted and numbering restarts. */
+  generation?: string;
   uses: number;
   lastUsed?: number;
 }
 
 /** Grouping changes presentation, not the identity or lifetime of any permission. */
-export function familyKey({ family, project, cwd, level, model, rule }: ManagedRule): string {
-  return family ? JSON.stringify([level, project, cwd, model, rule.scope, family]) : rule.id;
+export function familyKey({ family, project, cwd, level, model, directory, rule }: ManagedRule): string {
+  return family ? JSON.stringify([level, project, cwd, directory, model, rule.scope, family]) : rule.id;
 }
 
 export function ruleFamilies(entries: readonly ManagedRule[]): ManagedRule[][] {

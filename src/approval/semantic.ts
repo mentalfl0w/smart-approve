@@ -65,7 +65,6 @@ function selectRules(review: RuleReview, entries: ManagedRule[]): void {
 
   // First give each executable a chance, then fill the budget with recent rules.
   const scopes = review.operationScopes && new Set(review.operationScopes);
-  const originalScope = review.prefixSteps ? review.operations?.[0] : undefined;
   let reserved: Map<string, Rule> | undefined;
   if (scopes && scopes.size > 1) {
     reserved = new Map();
@@ -80,13 +79,6 @@ function selectRules(review: RuleReview, entries: ManagedRule[]): void {
     const key = entry.rule.scope;
     if (reserved?.get(key) === entry.rule) continue;
     if ((key === review.scope || scopes?.has(key)) && !include(entry)) review.rulesOmitted = true;
-  }
-  // Keep old set/echo grants available only for the original whole workflow,
-  // without displacing grants for the actual task.
-  if (originalScope && originalScope !== review.scope && !scopes?.has(originalScope)) {
-    for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i].rule.scope === originalScope && !include(entries[i])) review.rulesOmitted = true;
-    }
   }
   for (const item of packed.values()) if ("anyOf" in item) item.anyOf.reverse();
   review.rules = Array.from(packed.values()).reverse();
@@ -117,8 +109,6 @@ export class SemanticRules {
     { scope, operations, operationScopes, prefixSteps }: Pick<SemanticReview, "scope" | "operations" | "operationScopes" | "prefixSteps">,
     model: string, root?: string,
   ): RuleReview {
-    // A literal preamble participates in review under the task's scope, not an unrelated set/echo grant.
-    if (prefixSteps && operationScopes) operationScopes = operationScopes.map((key, i) => i < prefixSteps ? scope : key);
     const review: RuleReview = { scope, rules: [], candidates: [], operations, operationScopes, prefixSteps };
     const entries: ManagedRule[] = [];
     if (root) {
@@ -126,16 +116,25 @@ export class SemanticRules {
       if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
         review.project = root;
         try {
-          for (const entry of this.saved(root)) if (entry.model === model) entries.push(entry);
-          if (validScope(scope)) review.knownActivities = this.history.activities(scope, model);
+          for (const entry of this.saved(root)) {
+            // Pre-integration grants did not preserve the directory or workflow.
+            if (entry.model === model && entry.generation && entry.directory === (relative || ".")) entries.push(entry);
+          }
         } catch {
-          // A broken store must not turn a missing candidate into an unconditional auto allow.
+          // Do not use partial grants from an unreadable profile.
           review.storageError = true;
+        }
+        if (!relative && validScope(scope)) {
+          try {
+            review.knownActivities = this.history.activities(scope, model, root);
+          } catch {
+            // Suggestions are optional. A broken history cannot invalidate confirmed grants.
+          }
         }
       }
     }
     for (const entry of this.sessions.get(sessionId) ?? []) {
-      if (entry.cwd === cwd && entry.model === model) entries.push(entry);
+      if (entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
     }
     selectRules(review, entries);
     if (review.project && review.candidates.some(entry => entry.level !== "session")) {
@@ -159,7 +158,7 @@ export class SemanticRules {
     if (!ids || ids.length !== operations.length) return { covered: false, matches };
     const workflow = analysis.matchedRuleId;
     const firstTask = review.prefixSteps ?? 0;
-    const workflowMatch = workflow && (match(workflow, scope) || (firstTask > 0 && match(workflow, operations[0])));
+    const workflowMatch = workflow && match(workflow, scope);
     const missing: string[] = [];
     for (const [i, id] of ids.entries()) {
       const covered = (i >= firstTask || id === ids[firstTask]) &&
@@ -219,11 +218,13 @@ export class SemanticRules {
         session[index] = edited;
         return edited;
       }
-      const saved = this.store.save(level, { ...source, rule, family });
+      if (!source.project || !source.cwd) throw new Error("Unbound session grant");
+      const directory = path.relative(source.project, source.cwd) || ".";
+      const saved = this.store.save(level, { ...source, rule, family, directory });
       session.splice(index, 1);
       return saved;
     }
-    if (level === "session") throw new Error("Invalid persistent rule");
+    if (level === "session" || !source.generation) throw new Error("Invalid persistent rule");
     return this.store.save(level, { ...source, rule, family }, source);
   }
 
@@ -256,20 +257,22 @@ export class SemanticRules {
   }
 
   suggestion(input: Activity): Suggestion | undefined {
-    return this.history.suggestion(input);
+    const item = this.history.suggestion(input);
+    return item && this.store.unconsumed([item])[0];
   }
 
   suggestions(project: string, model: string): Suggestion[] {
-    return this.history.suggestions(project, model);
+    return this.store.unconsumed(this.history.suggestions(project, model));
   }
 
   accept(suggestion: Suggestion, level: PersistentLevel, text: string, onHistoryError: () => void): ManagedRule {
     const { project, model } = suggestion;
-    const current = this.suggestions(project, model).find(item => item.key === suggestion.key);
+    const lookup = () => this.history.suggestions(project, model).find(item => item.key === suggestion.key);
+    const current = lookup();
     if (!current || (level === "global" && current.level !== "global")) throw new Error("Stale suggestion");
     const saved = this.store.save(level, {
       project, model, family: readFamily(current.activity), rule: { id: "", scope: current.scope, text },
-    });
+    }, undefined, { key: current.key, current: () => !!lookup() });
     try {
       this.history.dismiss(current, "accepted", level);
     } catch {

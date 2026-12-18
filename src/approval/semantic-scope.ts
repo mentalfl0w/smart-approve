@@ -68,9 +68,9 @@ const STATE_CHANGES: Record<string, true> = {
   local: true, readonly: true, bind: true, let: true,
 };
 
-function staticRemoteList(source: string): string[] | undefined {
+function staticRemoteList(source: string, destination: string): Inspection | undefined {
   if (/[^\w@%+:,./= '"\t\n;&|-]/.test(source)) return;
-  const operations: string[] = [];
+  const commands: Command[] = [];
   try {
     const script = parse(source);
     if (script.errors?.length || !script.commands.length) return;
@@ -84,11 +84,11 @@ function staticRemoteList(source: string): string[] | undefined {
           const words = staticWords(source.slice(node.pos, node.end));
           if (!words || !directCommand(words) || STATE_CHANGES[program(words[0])] === true) return;
           if (words[0] === "set" && !/^set -(?:e|eu|euo pipefail|o pipefail)$/.test(words.join(" "))) return;
-          operations.push(words[0]);
+          commands.push(node);
         }
       }
     }
-    return operations;
+    return shape(source, commands, destination);
   } catch {
     return;
   }
@@ -96,16 +96,15 @@ function staticRemoteList(source: string): string[] | undefined {
 
 interface Inspection {
   scope?: string;
-  /** Leading local steps skipped only when choosing the primary scope. */
+  /** Static labels/settings that must match the first substantive step. */
   prefixSteps?: number;
   operations?: string[];
   operationScopes?: string[];
-  sessionOnly?: boolean;
   critical?: DangerAnalysis;
 }
 
 /** Parse the local command once. The full source, not these labels, is the
- * evidence. Repeated executables and commands inside loops retain their slots. */
+ * evidence. Scan nested commands for mandatory risks even when reuse is disabled. */
 function invocations(source: string): Command[] | undefined {
   if (!source.trim() || source.length > 128_000) return;
   const commands: Command[] = [];
@@ -161,15 +160,47 @@ function setupLength(source: string, commands: Command[]): number {
   return 0;
 }
 
+// Render a canonical key from executable names and the actual gaps between AST
+// nodes. The grammar excludes spaces and operators in names. Never store args.
+function shape(source: string, commands: Command[], destination?: string): Inspection | undefined {
+  if (!commands.length || commands.length > 64 || source.slice(0, commands[0].pos).trim() ||
+      !/^\s*;?\s*$/.test(source.slice(commands.at(-1)!.end))) return;
+  const operations: string[] = [];
+  const separators: string[] = [];
+  for (const [i, node] of commands.entries()) {
+    if (!node.name || node.prefix.length || node.suffix.some(arg => arg.type !== "Word" ||
+        /^~|[$`\\{}]/.test(arg.text) || arg.parts?.some(part => part.type === "Glob"))) return;
+    if (i) {
+      const gap = source.slice(commands[i - 1].end, node.pos);
+      const op = gap.trim() || (gap.includes("\n") ? ";" : "");
+      if (![";", "&&", "||", "|"].includes(op)) return;
+      separators.push(op);
+    }
+    operations.push(node.name.text);
+  }
+  // If cd fails, a subsequent list or fallback could still run in the original directory.
+  if (operations[0] === "cd" && separators.some(op => op !== "&&" && op !== "|")) return;
+  const prefixSteps = destination ? 0 : setupLength(source, commands);
+  const key = (name: string) => destination ? `${destination} :: ${name}` : name;
+  const scope = key(operations.map((name, i) => i ? `${separators[i - 1]} ${name}` : name).join(" "));
+  if (!validScope(scope)) return;
+  if (operations.length === 1) return { scope };
+  const result: Inspection = { scope, operations };
+  if (prefixSteps) result.prefixSteps = prefixSteps;
+  // Only flat lists may combine independent grants. A pipeline, conditional
+  // or state change needs a single grant for the complete ordered workflow.
+  if (separators.every(op => op === ";") &&
+      operations.slice(prefixSteps).every(name => !["cd", "set"].includes(program(name)))) {
+    result.operationScopes = operations.map((name, i) => key(i < prefixSteps ? operations[prefixSteps] : name));
+  }
+  return result;
+}
+
 /** A scope only selects candidates. Mandatory checks run before model matching. */
 export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection | undefined {
   const commands = invocations(command);
   if (!commands) return;
-  const operations: string[] = [];
-  let destination: string | undefined;
-  let local = false;
-  let changesDirectory = false;
-  let sessionOnly = false;
+  let remote: Inspection | undefined;
   let eligible = true;
   for (const node of commands) {
     const name = node.name?.value ?? "assignment";
@@ -180,20 +211,14 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     if (executable === "ssh") {
       const ssh = inspectSsh(source);
       if (ssh?.critical) return ssh;
-      if (!ssh?.scope || (destination && destination !== ssh.scope)) eligible = false;
-      else destination = ssh.scope;
-      if (last?.type === "HereDoc" && commands.length !== 1) eligible = false;
-      if (ssh?.operations) operations.push(...ssh.operations);
-      else operations.push(name);
+      // Mixed local/remote chains have two execution contexts. Still scan
+      // the remaining commands for mandatory operations before declining reuse.
+      if (!ssh?.scope || commands.length !== 1 || last?.type === "HereDoc") eligible = false;
+      remote = ssh;
       continue;
     }
-    local = true;
-    if (executable === "cd") {
-      changesDirectory = true;
-      // Only a leading, conditional cd is reflected in the revalidated effective cwd.
-      if (node !== commands[0] || !/^\s*cd\s+/.test(command) || !/^\s*&&/.test(command.slice(end))) sessionOnly = true;
-    }
-    operations.push(name);
+    if (executable === "cd" && (node !== commands[0] || !/^\s*cd\s+/.test(command) ||
+        !/^\s*&&/.test(command.slice(end)))) eligible = false;
     const args = node.args.map(arg => arg.type === "Word" ? arg.value : arg.text);
     if (executable === "find") {
       for (const nested of findExecCommands(args)) {
@@ -212,23 +237,20 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       const risk = analyzeCommand(text, cwd, sessionRoot);
       if (risk.requiresUserApproval) return { critical: risk };
     }
-    if (executable === "systemctl" && args.some(arg => /[$`]/.test(arg))) eligible = false;
+    if (/^(?:python|pypy|node|ksh)[\d.]*$/.test(executable)) eligible = false;
+    if (executable === "set" && !staticSetup(node)) eligible = false;
     if (node.name && (!/^(?:\/(?:[\w.+-]+\/)*)?\w[\w.+-]*$/.test(node.name.text) ||
         WRAPPERS[executable] === true || (STATE_CHANGES[executable] === true && executable !== "cd"))) {
       // A computed launcher or an opaque wrapper could change the SSH destination.
       eligible = false;
     }
   }
-  if (!eligible || operations.length > 64) return;
-  if (operations.length === 1) return { scope: destination ?? operations[0] };
-  const prefixSteps = destination ? 0 : setupLength(command, commands);
-  const scope = destination ?? operations[prefixSteps];
-  const result: Inspection = { scope, operations };
-  if (prefixSteps) result.prefixSteps = prefixSteps;
-  // A change of directory or a local/remote boundary needs one workflow grant.
-  if (changesDirectory || (local && destination)) result.sessionOnly = sessionOnly;
-  else result.operationScopes = destination ? operations.map(() => scope) : operations;
-  return result;
+  if (!eligible) return;
+  if (remote) {
+    if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return;
+    return remote;
+  }
+  return shape(command, commands);
 }
 
 function sshTargetEnd(words: string[]): number | undefined {
@@ -255,12 +277,21 @@ function sshTargetEnd(words: string[]): number | undefined {
 /** Stored scopes never include a remote payload or local arguments. */
 export function validScope(value: unknown): value is string {
   if (typeof value !== "string" || !value) return false;
-  const words = staticWords(value);
-  if (!words || words.join(" ") !== value) return false;
-  if (program(words[0]) === "ssh") return sshTargetEnd(words) === words.length;
-  const executable = program(words[0]);
-  return words.length === 1 && WRAPPERS[executable] !== true &&
-    (STATE_CHANGES[executable] !== true || executable === "cd");
+  const parts = value.split(" :: ");
+  if (parts.length > 2) return false;
+  const words = staticWords(parts[0]);
+  if (words && words.join(" ") === parts[0] && program(words[0]) === "ssh") {
+    if (sshTargetEnd(words) !== words.length) return false;
+    if (parts.length === 1) return true; // Legacy host-only scopes remain listable/revocable.
+  } else if (parts.length !== 1) return false;
+  const tokens = parts.at(-1)!.split(" ");
+  return tokens.length <= 127 && tokens.length % 2 === 1 && tokens.every((word, i) => {
+    if (i % 2) return [";", "&&", "||", "|"].includes(word);
+    if (!/^(?:\/(?:[\w.+-]+\/)*)?\w[\w.+-]*$/.test(word)) return false;
+    const executable = program(word);
+    return WRAPPERS[executable] !== true &&
+      (STATE_CHANGES[executable] !== true || executable === "cd");
+  });
 }
 
 function inspectSsh(command: string): Inspection | undefined {
@@ -279,7 +310,5 @@ function inspectSsh(command: string): Inspection | undefined {
   const risk = analyzeCommand(source, "/", "", "remote");
   if (risk.requiresUserApproval) return { critical: risk };
   const scope = words.slice(0, i).join(" ");
-  if (remote) return directCommand(remote) ? { scope } : undefined;
-  const operations = staticRemoteList(source);
-  if (operations) return { scope, operations };
+  return staticRemoteList(source, scope);
 }

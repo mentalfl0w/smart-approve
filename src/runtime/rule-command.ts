@@ -1,3 +1,4 @@
+import { relative } from "node:path";
 import { waitForDialog } from "../approval/dialog";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { cleanRule, ruleFamilies, type ManagedRule, type Suggestion } from "../approval/rule-types";
@@ -7,16 +8,18 @@ import type { ExtensionCtx } from "../types";
 import type { ConfigStore } from "./config";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 
-function location(t: I18n, level: ManagedRule["level"], project?: string, cwd?: string): string {
-  if (level === "global") return t.ruleGlobal;
+function location(t: I18n, level: ManagedRule["level"], project?: string, cwd?: string, directory?: string): string {
+  if (level !== "session" && !directory) return t.ruleLegacy;
+  const suffix = level === "session" ? "" : ` · cwd = ${JSON.stringify(directory)}`;
+  if (level === "global") return t.ruleGlobal + suffix;
   const path = level === "project" ? project : cwd;
-  return `${level === "project" ? t.ruleProject : t.ruleSession} · ${JSON.stringify(path)}`;
+  return `${level === "project" ? t.ruleProject : t.ruleSession} · ${JSON.stringify(path)}${suffix}`;
 }
 
 function describe(t: I18n, entry: ManagedRule): string {
   const { rule, level, project, cwd, model, uses, lastUsed } = entry;
   const stats = t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString());
-  return `${rule.id} · ${rule.scope} · ${location(t, level, project, cwd)}\n${t.ruleModel(model)} · ${stats}\n${rule.text}`;
+  return `${rule.id} · ${rule.scope} · ${location(t, level, project, cwd, entry.directory)}\n${t.ruleModel(model)} · ${stats}\n${rule.text}`;
 }
 
 /** Capture identity before queueing. A dialog answer is only valid in its original session and project. */
@@ -79,7 +82,7 @@ export async function reviewSuggestion(
       return;
     }
     const level = answer === t.ruleProject ? "project" : "global";
-    const details = `${location(t, level, project)} · ${t.ruleModel(suggestion.model)}\n${t.fixedScope(suggestion.scope)}`;
+    const details = `${location(t, level, project, undefined, ".")} · ${t.ruleModel(suggestion.model)}\n${t.fixedScope(suggestion.scope)}`;
     const text = await confirm(details, draft?.trim() === suggestion.activity ? undefined : draft);
     if (!text || !active()) return;
     const saved = rules.accept(suggestion, level, text, () => ctx.ui.notify?.(t.ruleHistoryWarning, "warning"));
@@ -109,7 +112,7 @@ export async function handleRuleCommand(
         const lines = ruleFamilies(rules.managed(sessionId, project)).map(group => {
           const [first] = group;
           if (group.length === 1) return describe(t, first);
-          const where = location(t, first.level, first.project, first.cwd);
+          const where = location(t, first.level, first.project, first.cwd, first.directory);
           const clauses = group.map(({ rule, uses, lastUsed }) =>
             `${rule.id} · ${rule.text}\n  ${t.ruleStats(uses, lastUsed === undefined ? undefined : new Date(lastUsed).toISOString())}`);
           return `${first.family} · ${first.rule.scope} · ${where}\n${t.ruleModel(first.model)}\n${clauses.join("\n")}`;
@@ -130,6 +133,7 @@ export async function handleRuleCommand(
       }
       const source = rules.managed(sessionId, project).find(entry => entry.rule.id === id);
       if (!source) return ctx.ui.notify?.(t.ruleNotFound, "warning");
+      if (source.level !== "session" && !source.generation) return ctx.ui.notify?.(t.ruleLegacy, "warning");
       let level = source.level;
       if (action === "promote") {
         if (level === "global") return ctx.ui.notify?.(t.ruleAlreadyGlobal, "info");
@@ -142,7 +146,8 @@ export async function handleRuleCommand(
         if (!choice || !active()) return;
         level = choice === t.ruleProject ? "project" : "global";
       }
-      const target = location(t, level, project, source.cwd);
+      const directory = source.cwd && project ? relative(project, source.cwd) || "." : source.directory;
+      const target = location(t, level, project, source.cwd, directory);
       const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}`;
       const text = await confirm(details, source.rule.text, action === "edit");
       if (!text || !active()) return;

@@ -80,9 +80,8 @@ export interface ApprovalRequest {
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
-  semantic?: Pick<SemanticReview, "scope" | "operations" | "operationScopes" | "prefixSteps"> & {
-    sessionOnly?: boolean; cwdUnchanged: () => boolean;
-  };
+  semantic?: Pick<SemanticReview, "scope" | "operations" | "operationScopes" | "prefixSteps">;
+  cwdUnchanged?: () => boolean;
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
   grants: readonly GrantSubject[];
@@ -159,7 +158,8 @@ export class ApprovalFlow {
     // can spare the next caller its own review.
     const preflight = (): ApprovalOutcome | undefined => {
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
-      if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
+      const invalid = this.validateTargets(request);
+      if (invalid) return invalid;
       const pending = this.pendingGrants(request, sessionId);
       if (pending === undefined) return this.revokedGrant();
       if (remember && pending.length === 0) {
@@ -174,10 +174,10 @@ export class ApprovalFlow {
       const early = preflight();
       if (early) return early;
       const enabled = usesModel(config.llmAnalysis, plan());
-      const semantic = enabled && remember && sessionId && ctx.hasUI && !request.manualReview &&
-        request.semantic && ctx.ui.select
-        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model,
-          request.semantic.sessionOnly ? undefined : projectRoot(ctx)) : undefined;
+      // Auto already has its own risk policy. Do not send grants or history to that reviewer.
+      const semantic = initialMode === "interactive" && config.mode === initialMode && enabled && remember &&
+        sessionId && ctx.hasUI && !request.manualReview && request.semantic && ctx.ui.select
+        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model, projectRoot(ctx)) : undefined;
       let chat = false;
       if (semantic) semantic.onChat = () => { chat = true; };
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, semantic) : null;
@@ -193,31 +193,27 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, chat ? semantic : undefined);
+        const offer = chat && !semantic?.storageError && initialMode === config.mode ? semantic : undefined;
+        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, offer);
       });
-      if (semantic?.storageError && (current.kind === "human" || decision?.verdict !== "block" || current.askOnDeny)) {
-        return prompt(t.ruleStorageError);
-      }
+      if (semantic?.storageError) return prompt(t.ruleStorageError);
       if (semantic && (semantic.rules.length || semantic.rulesOmitted) && analysis && sessionId && this.deps.rules) {
         const coverage = this.deps.rules.coverage(sessionId, semantic, analysis);
-        const note = coverage.missing?.length ? t.uncoveredSteps(coverage.missing.join(", ")) : t.ruleMismatch;
-        if (decision?.verdict === "allow") {
-          if (!coverage.covered || !ctx.hasUI || initialMode !== config.mode) return prompt(note);
-          const invalid = this.validateApproval(request, sessionId);
-          if (invalid) return invalid;
-          if (semantic.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
-          try {
-            this.deps.rules.use(coverage.matches, analysis.activity);
-          } catch {
-            return prompt(t.ruleStorageError);
-          }
-          logger.log(`${request.toolName}: matched rules ${analysis.operationRuleIds ?? analysis.matchedRuleId}`);
-          return { allowed: true, source: "allowlist" };
-        }
         if (!coverage.covered) {
-          if (current.kind === "human" || (!decision && current.askOnMissing)) return prompt(note);
-          if (decision?.verdict === "block" && current.askOnDeny) return prompt(`${t.autoDenyReviewNote}\n${note}`);
+          return prompt(coverage.missing?.length ? t.uncoveredSteps(coverage.missing.join(", ")) : t.ruleMismatch);
         }
+        if (!chat || analysis.risk !== "low" || analysis.recommend !== "allow" || decision?.verdict !== "allow" ||
+            !ctx.hasUI || initialMode !== config.mode) return prompt();
+        const invalid = this.validateApproval(request, sessionId);
+        if (invalid) return invalid;
+        if (semantic.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
+        try {
+          this.deps.rules.use(coverage.matches, analysis.activity);
+        } catch {
+          return prompt(t.ruleStorageError);
+        }
+        logger.log(`${request.toolName}: matched rules ${analysis.operationRuleIds ?? analysis.matchedRuleId}`);
+        return { allowed: true, source: "allowlist" };
       }
       if (current.kind === "human") return prompt();
       if (!decision) {
@@ -329,7 +325,7 @@ export class ApprovalFlow {
     const { config, allowList, logger, t, rules } = this.deps;
     const remember = config.rememberDecisions && request.grants.length > 0;
     const sessionId = sessionIdOf(ctx);
-    const activity = semantic?.project && !semantic.storageError && analysis?.activity
+    const activity = semantic?.project && semantic.project === request.cwd && !semantic.storageError && analysis?.activity
       ? { scope: semantic.scope, project: semantic.project, model: config.model, activity: analysis.activity }
       : undefined;
     let suggestion;
@@ -440,9 +436,14 @@ export class ApprovalFlow {
     return pending;
   }
 
-  private validateApproval(request: ApprovalRequest, sessionId?: string): ApprovalOutcome | undefined {
-    if (request.semantic && !request.semantic.cwdUnchanged()) return this.changedTarget();
+  private validateTargets(request: ApprovalRequest): ApprovalOutcome | undefined {
+    if (request.cwdUnchanged && !request.cwdUnchanged()) return this.changedTarget();
     if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
+  }
+
+  private validateApproval(request: ApprovalRequest, sessionId?: string): ApprovalOutcome | undefined {
+    const invalid = this.validateTargets(request);
+    if (invalid) return invalid;
     if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
   }
 

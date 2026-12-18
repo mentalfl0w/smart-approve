@@ -23,17 +23,17 @@ test("simple commands share a scope only for the same executable", () => {
   assert.equal(semanticScope("docker ps --all"), "docker");
 });
 
-test("static shell setup selects the first real executable without rebinding any step", () => {
+test("static setup stays in the workflow key and cannot turn a pipeline into a list", () => {
   for (const flags of ["-e", "-eu", "-eo pipefail", "-euo pipefail", "-o pipefail"]) {
     const result = inspectCommand(`set ${flags}; echo 'MR; status && details'\nglab mr list | head`);
-    assert.equal(result?.scope, "glab", flags);
+    assert.equal(result?.scope, "set ; echo ; glab | head", flags);
     assert.equal(result?.prefixSteps, 2);
     assert.deepEqual(result?.operations, ["set", "echo", "glab", "head"]);
-    assert.deepEqual(result?.operationScopes, ["set", "echo", "glab", "head"]);
+    assert.equal(result?.operationScopes, undefined);
   }
-  assert.equal(semanticScope('echo "Checking API" && /usr/bin/curl -I https://example.invalid'), "/usr/bin/curl");
-  assert.equal(semanticScope("echo status; git status; echo done"), "git");
-  assert.equal(semanticScope("set -e; echo done"), "set");
+  assert.equal(semanticScope('echo "Checking API" && /usr/bin/curl -I https://example.invalid'), "echo && /usr/bin/curl");
+  assert.equal(semanticScope("echo status; git status; echo done"), "echo ; git ; echo");
+  assert.equal(semanticScope("set -e; echo done"), "set ; echo");
   assert.equal(inspectCommand("set -e; echo done")?.prefixSteps, undefined);
 });
 
@@ -49,39 +49,40 @@ test("nonliteral or operational shell steps are never treated as setup", () => {
     assert.notEqual(result?.scope, "git", line);
   }
   assert.equal(semanticScope("set -e; exec git status"), undefined);
-  assert.equal(semanticScope('set -e; echo "$branch"; git status'), "echo");
-  assert.equal(semanticScope("set -e; echo stage | cat; git status"), "echo");
+  assert.equal(semanticScope('set -e; echo "$branch"; git status'), undefined);
+  assert.equal(semanticScope("set -e; echo stage | cat; git status"), "set ; echo | cat ; git");
 });
 
 test("setup preserves risk checks, directory restrictions and the SSH destination", () => {
   assert.ok(inspectCommand("set -e; echo stage; systemctl reboot")?.critical?.requiresUserApproval);
-  assert.equal(inspectCommand("set -e; cd sub && git status")?.sessionOnly, true);
-  const remote = inspectCommand("set -e; echo stage; ssh -p 2222 host 'uptime; pwd'");
-  assert.equal(remote?.scope, "ssh -p 2222 host");
-  assert.deepEqual(remote?.operations, ["set", "echo", "uptime", "pwd"]);
-  assert.equal(remote?.operationScopes, undefined);
-  assert.equal(remote?.prefixSteps, undefined);
+  assert.equal(semanticScope("set -e; cd sub && git status"), undefined);
+  assert.equal(semanticScope("cd sub && curl report"), "cd && curl");
+  assert.equal(semanticScope("cd sub && curl report; wget log"), undefined);
+  assert.equal(semanticScope("cd sub && curl report || wget log"), undefined);
+  assert.equal(inspectCommand("echo label && curl report")?.operationScopes, undefined);
+  assert.equal(semanticScope("set -e; echo stage; ssh -p 2222 host 'uptime; pwd'"), undefined);
   assert.equal(semanticScope("set -e; ssh host uptime; ssh other uptime"), undefined);
 });
 
-test("SSH scopes bind the literal destination and connection options, not the reviewed action", () => {
-  assert.equal(semanticScope("ssh host uptime"), "ssh host");
-  assert.equal(semanticScope("ssh user@host 'docker ps'"), "ssh user@host");
-  assert.equal(semanticScope('ssh user@host "docker logs app"'), "ssh user@host");
+test("SSH scopes bind the literal destination and connection options and remote executable", () => {
+  assert.equal(semanticScope("ssh host uptime"), "ssh host :: uptime");
+  assert.equal(semanticScope("ssh user@host 'docker ps'"), "ssh user@host :: docker");
+  assert.equal(semanticScope('ssh user@host "docker logs app"'), "ssh user@host :: docker");
   for (const connection of [
     "ssh admin@host", "ssh user@other", "ssh -p 2222 user@host", "ssh -p 22 user@host",
     "ssh -l alice -p 2222 host", "ssh -l bob -p 2222 host", "ssh -p2222 -lalice host",
     "/usr/bin/ssh user@host",
   ]) {
-    assert.equal(semanticScope(`${connection} docker ps`), connection);
+    assert.equal(semanticScope(`${connection} docker ps`), `${connection} :: docker`);
   }
 });
 
 test("only a literal SSH destination and statically inspectable remote series share a scope", () => {
   for (const source of ["uptime; pwd", "uptime && pwd", "docker ps | head", "uptime\npwd"]) {
-    assert.equal(semanticScope(`ssh host '${source}'`), "ssh host");
-    assert.equal(semanticScope(`ssh host 'bash -se' <<'END'\n${source}\nEND`), "ssh host");
-    assert.equal(semanticScope(source), source.startsWith("docker") ? "docker" : "uptime");
+    const key = source.replace("docker ps", "docker").replace(/; |\n/, " ; ");
+    assert.equal(semanticScope(`ssh host '${source}'`), `ssh host :: ${key}`);
+    assert.equal(semanticScope(`ssh host 'bash -se' <<'END'\n${source}\nEND`), undefined);
+    assert.equal(semanticScope(source), key);
   }
   for (const source of [
     "ssh host 'uptime; sudo id'", "ssh host 'uptime && ssh other id'", "ssh host 'echo ok; bash -c id'",
@@ -95,16 +96,16 @@ test("only a literal SSH destination and statically inspectable remote series sh
   ]) assert.equal(semanticScope(source), undefined, source);
 });
 
-test("local review preserves pipelines, loops, redirects and command substitutions", () => {
-  assert.deepEqual(inspectCommand("curl 'https://example.invalid/a?b=2' | jq '.items[]' > out")?.operations,
-    ["curl", "jq"]);
-  assert.deepEqual(inspectCommand('for f in a b; do echo "$(git show "$f")" | grep value; done')?.operations,
-    ["echo", "git", "grep"]);
-  assert.deepEqual(inspectCommand("ssh host 'uptime; pwd' && id")?.operations, ["uptime", "pwd", "id"]);
+test("redirects, loops, substitutions and mixed execution contexts require a fresh decision", () => {
+  for (const command of [
+    "curl 'https://example.invalid/a?b=2' | jq '.items[]' > out",
+    'for f in a b; do echo "$(git show "$f")" | grep value; done',
+    "python3 -c 'print(1)'", "node -e '1'", "set -x; curl report",
+    "ssh host 'uptime; pwd' && id", "ssh host uptime | grep up", "cat ~/notes", "echo {a,b}",
+  ]) assert.equal(semanticScope(command), undefined, command);
   assert.equal(semanticScope("jq .; find . -exec ssh other uptime +"), undefined);
   assert.equal(semanticScope('jq .; systemctl "$action"'), undefined);
   assert.equal(semanticScope("jq .; env ssh other uptime"), undefined);
-  assert.notEqual(semanticScope("ssh host uptime | grep up"), semanticScope("ssh other uptime | grep up"));
   assert.equal(semanticScope("ssh host uptime; ssh other uptime"), undefined);
   assert.equal(semanticScope('echo ok; ssh "$HOST" id'), undefined);
   assert.ok(inspectCommand("echo ok; ssh host 'systemctl reboot'")?.critical?.requiresUserApproval);

@@ -33,9 +33,9 @@ test("missing profiles stay absent on read; durable records omit session details
   assert.match(global.rule.id, /^g[1-9]\d*$/);
   assert.notEqual(global.rule.id, "g99");
   assert.deepEqual(new PersistentRules(file).list(), [
-    { level: "project", model: "@current", project: "/workspace/one", uses: 0,
+    { level: "project", model: "@current", project: "/workspace/one", uses: 0, directory: ".", generation: project.generation,
       rule: { id: project.rule.id, scope: "ssh -p 2222 alice@host", text: "Inspect service status" } },
-    { level: "global", model: "provider/org/id", uses: 0,
+    { level: "global", model: "provider/org/id", uses: 0, directory: ".", generation: global.generation,
       rule: { id: global.rule.id, scope: "/usr/bin/git", text: "Read history" } },
   ]);
 });
@@ -183,4 +183,29 @@ test("a competing writer blocks all mutations without consuming its lock or chan
   rmSync(`${file}.lock`);
   second.recordUse([a]);
   assert.equal(first.list()[0].uses, 1);
+});
+
+test("recreating the profile cannot revive an in-flight grant even when its public ID repeats", t => {
+  const { first, second, file } = profile(t);
+  const stale = first.save("project", source);
+  rmSync(file);
+  const replacement = second.save("project", source);
+  assert.equal(stale.rule.id, replacement.rule.id);
+  assert.ok(replacement.generation && replacement.generation !== stale.generation);
+  assert.throws(() => first.recordUse([stale]));
+  assert.throws(() => first.revoke(stale));
+  assert.throws(() => first.save("global", source, stale));
+  assert.deepEqual(second.list(), [replacement]);
+});
+
+test("durable directory constraints are canonical, distinct and checked again on use", t => {
+  const { first, second } = profile(t);
+  const root = first.save("project", source);
+  const nested = first.save("project", { ...source, directory: "test" });
+  assert.notEqual(nested.rule.id, root.rule.id);
+  for (const directory of ["", "..", "../outside", "/absolute", "a/../b", "a/", "./a", "a\nb"]) {
+    assert.throws(() => first.save("project", { ...source, directory }));
+  }
+  assert.throws(() => second.recordUse([root, { ...nested, directory: "." }]));
+  assert.deepEqual(first.list(), [root, nested]);
 });

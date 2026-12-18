@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { isAbsolute, normalize, resolve, sep } from "node:path";
 import { validSelector } from "../runtime/config";
 import { readJson, updateJson } from "../runtime/json-file";
 import { cleanRule, type ManagedRule, type PersistentLevel } from "./rule-types";
@@ -9,10 +10,12 @@ interface RuleFile {
   version: 1;
   nextId: number;
   rules: ManagedRule[];
+  /** Consuming an offer and adding its grant commit in the same atomic rename. */
+  consumed?: string[];
 }
 
-const FILE_FIELDS = ["version", "nextId", "rules"];
-const ENTRY_FIELDS = ["level", "project", "model", "rule", "uses", "lastUsed", "family"];
+const FILE_FIELDS = ["version", "nextId", "rules", "consumed"];
+const ENTRY_FIELDS = ["level", "project", "model", "rule", "uses", "lastUsed", "family", "directory", "generation"];
 const RULE_FIELDS = ["id", "scope", "text"];
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 
@@ -31,6 +34,13 @@ function validEntry(value: unknown): value is ManagedRule {
   const { level, project, model, rule, uses, lastUsed } = value;
   if (!hasOnly(rule, RULE_FIELDS)) return false;
   if (value.family !== undefined && (typeof value.family !== "string" || readFamily(value.family) !== value.family)) return false;
+  const { directory, generation } = value;
+  if ((directory === undefined) !== (generation === undefined)) return false;
+  if (directory !== undefined && (typeof directory !== "string" || !directory || UNSAFE.test(directory) ||
+      isAbsolute(directory) || normalize(directory) !== directory || directory === ".." ||
+      directory.startsWith(`..${sep}`) || directory.endsWith(sep))) return false;
+  if (generation !== undefined && (typeof generation !== "string" ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(generation))) return false;
   // The host canonicalizes roots. Do not resolve links again: other projects may be offline.
   if (level === "project") {
     if (typeof project !== "string" || UNSAFE.test(project) ||
@@ -48,6 +58,10 @@ function ruleFile(raw: unknown): RuleFile {
   if (!hasOnly(raw, FILE_FIELDS) || raw.version !== 1 || !counter(raw.nextId) || !raw.nextId || !Array.isArray(raw.rules)) {
     throw new Error("Invalid persistent rule file");
   }
+  if (raw.consumed !== undefined && (!Array.isArray(raw.consumed) ||
+      !raw.consumed.every(key => typeof key === "string" && /^[a-f0-9]{64}$/.test(key)))) {
+    throw new Error("Invalid consumed suggestions");
+  }
   let previous = 0;
   const grants = new Set<string>();
   for (const entry of raw.rules) {
@@ -58,26 +72,34 @@ function ruleFile(raw: unknown): RuleFile {
       throw new Error("Invalid persistent rule ID");
     }
     previous = serial;
-    const key = JSON.stringify([entry.project, entry.model, scope, text]);
+    const key = JSON.stringify([entry.project, entry.directory, entry.model, scope, text]);
     if (grants.has(key)) throw new Error("Duplicate persistent rule");
     grants.add(key);
   }
-  return { version: 1, nextId: raw.nextId, rules: raw.rules };
+  return { version: 1, nextId: raw.nextId, rules: raw.rules, consumed: raw.consumed };
 }
 
 function sameGrant(a: ManagedRule, b: ManagedRule): boolean {
-  return a.level === b.level && a.project === b.project && a.model === b.model &&
+  return a.directory === b.directory && a.level === b.level && a.project === b.project && a.model === b.model &&
     a.rule.scope === b.rule.scope && a.rule.text === b.rule.text;
 }
 
 function currentIndex(rules: ManagedRule[], expected: ManagedRule): number {
   const index = rules.findIndex(entry => entry.rule.id === expected.rule.id);
-  if (index < 0 || !sameGrant(rules[index], expected)) throw new Error("Persistent rule changed or revoked");
+  if (index < 0 || rules[index].generation !== expected.generation || !sameGrant(rules[index], expected)) {
+    throw new Error("Persistent rule changed or revoked");
+  }
   return index;
 }
 
 export class PersistentRules {
   constructor(private readonly file: string) {}
+
+  unconsumed<T extends { key: string }>(items: T[]): T[] {
+    if (!items.length) return [];
+    const consumed = new Set(ruleFile(readJson(this.file)).consumed);
+    return items.filter(item => !consumed.has(item.key));
+  }
 
   /** All durable grants in creation order. An edit is a new grant. */
   list(): ManagedRule[] {
@@ -85,16 +107,22 @@ export class PersistentRules {
   }
 
   save(
-    level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule" | "family">, replace?: ManagedRule,
+    level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule" | "family" | "directory">,
+    replace?: ManagedRule, offer?: { key: string; current: () => boolean },
   ): ManagedRule {
     let saved!: ManagedRule;
     updateJson(this.file, raw => {
       const data = ruleFile(raw);
+      if (offer) {
+        if (data.consumed?.includes(offer.key) || !offer.current()) throw new Error("Stale suggestion");
+        (data.consumed ??= []).push(offer.key);
+      }
       if (replace !== undefined) data.rules.splice(currentIndex(data.rules, replace), 1);
       if (data.nextId === Number.MAX_SAFE_INTEGER) throw new Error("Persistent rule IDs exhausted");
       const text = cleanRule(source.rule.text);
       if (!text) throw new Error("Invalid persistent rule text");
       saved = {
+        generation: randomUUID(), directory: source.directory ?? ".",
         level, model: source.model, ...(level === "project" ? { project: source.project } : {}),
         ...(source.family ? { family: source.family } : {}),
         rule: { id: `${level[0]}${data.nextId}`, scope: source.rule.scope, text }, uses: 0,
