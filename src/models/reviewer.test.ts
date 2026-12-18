@@ -523,15 +523,14 @@ test("a first session review can propose a rule even when authorization is missi
   assert.doesNotMatch(prompt, /matchedRuleId/);
 });
 
-test("only known read activities can be proposed as aliases; labels alone grant nothing", () => {
+test("model-supplied aliases are ignored and activity labels alone grant nothing", () => {
   const model = currentChatModel();
-  const hints = { ...semantic, knownActivities: ["inspect-job-logs", "delete-job", "read-reports"] };
   const response = { ...approved, activity: "read-job-output",
     equivalentActivities: ["inspect-job-logs", "delete-job", "invented-label", "inspect-job-logs", 4] };
-  const parsed = readChatReply(reply(response), model, hints);
-  assert.deepEqual(parsed?.equivalentActivities, ["inspect-job-logs"]);
+  const parsed = readChatReply(reply(response), model, semantic);
+  assert.ok(parsed && !("equivalentActivities" in parsed));
   assert.equal(parsed?.matchedRuleId, undefined);
-  assert.equal(readChatReply(reply({ ...response, activity: "delete-job" }), model, hints)?.equivalentActivities, undefined);
+  assert.equal(parsed.activity, "read-job-output");
 });
 
 test("chat ignores unsolicited session fields, rejects malformed proposals and never coerces a rule ID", () => {

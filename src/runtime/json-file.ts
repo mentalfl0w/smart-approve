@@ -11,6 +11,9 @@ export function readJson(file: string): unknown {
   }
 }
 
+/** Validate a snapshot under the same exclusive lock without replacing it. */
+export const CHECK_ONLY = Symbol("check only");
+
 /** The staging file doubles as an exclusive writer lock. Read after acquiring it
  *  so two host sessions cannot silently replace each other's updates. */
 export function updateJson(file: string, update: (previous: unknown) => unknown): void {
@@ -23,17 +26,19 @@ export function updateJson(file: string, update: (previous: unknown) => unknown)
   }
   const staging = `${target}.lock`;
   const fd = fs.openSync(staging, "wx", 0o600);
+  let committed = false;
   try {
     try {
       const next = update(readJson(target));
+      if (next === CHECK_ONLY) return;
       fs.writeFileSync(fd, JSON.stringify(next, null, 2), "utf8");
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
     fs.renameSync(staging, target);
-  } catch (error) {
-    fs.rmSync(staging, { force: true });
-    throw error;
+    committed = true;
+  } finally {
+    if (!committed) fs.rmSync(staging, { force: true });
   }
 }

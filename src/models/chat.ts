@@ -1,7 +1,7 @@
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
 import { cleanRule } from "../approval/rule-types";
-import { readFamily, validActivity } from "../approval/rule-history";
+import { validActivity } from "../approval/rule-history";
 import { sessionIdOf } from "../runtime/session";
 
 type ChatModel = Model<Api>;
@@ -49,15 +49,7 @@ export function readChatReply(reply: unknown, model: ChatModel, semantic?: Seman
     }
     if (!analysis.risk && !analysis.recommend) return null;
     if (semantic) {
-      if (validActivity(value.activity)) {
-        analysis.activity = value.activity;
-        const aliases = value.equivalentActivities;
-        if (readFamily(value.activity) && Array.isArray(aliases) && semantic.knownActivities?.length) {
-          const known = semantic.knownActivities.filter(label =>
-            label !== value.activity && readFamily(label) && aliases.includes(label));
-          if (known.length) analysis.equivalentActivities = known;
-        }
-      }
+      if (validActivity(value.activity)) analysis.activity = value.activity;
       const proposal = cleanRule(value.proposedRule);
       if (proposal) analysis.proposedRule = proposal;
       if (semantic.rules.length) {

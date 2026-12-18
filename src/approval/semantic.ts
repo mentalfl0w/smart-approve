@@ -3,9 +3,9 @@ import * as path from "node:path";
 import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
 import { readFamily, RuleHistory } from "./rule-history";
 import { PersistentRules } from "./rule-store";
-import { cleanRule, familyKey, type Activity, type ManagedRule, type PersistentLevel, type Rule, type Suggestion } from "./rule-types";
+import { cleanRule, type Activity, type ManagedRule, type PersistentLevel, type Suggestion } from "./rule-types";
 import { covers, type CommandForm } from "./command-form";
-import { validScope, type CommandEvidence } from "./semantic-scope";
+import type { CommandEvidence } from "./semantic-scope";
 
 const RULE_JSON_BUDGET = 4096;
 
@@ -23,8 +23,19 @@ export interface RuleReview extends SemanticReview {
   project?: string;
   candidates: ManagedRule[];
   form: CommandForm;
-  extension?: { source: ManagedRule; previous?: CommandForm };
+  operationScopes?: readonly string[];
+  extension?: ReturnType<typeof increase>;
   storageError?: boolean;
+}
+
+// Only a larger bound for the very same operation may replace a grant.
+// Legacy bundles remain usable and revocable, never expanded as a unit.
+function increase(source: ManagedRule, form: CommandForm) {
+  const previous = source.forms?.[0];
+  if (source.forms?.length === 1 && previous?.key === form.key && previous.limit &&
+      form.limit?.option === previous.limit.option && previous.limit.max < form.limit.max) {
+    return { source, option: form.limit.option, from: previous.limit.max, to: form.limit.max };
+  }
 }
 
 interface Coverage {
@@ -34,63 +45,56 @@ interface Coverage {
 }
 
 /** Only public rule fields enter the request. Context, usage and project paths stay local. */
-function selectRules(review: RuleReview, entries: ManagedRule[]): void {
-  type Alternative = Pick<Rule, "id" | "text">;
-  const packed = new Map<string, Rule | { scope: string; anyOf: Alternative[] }>();
-  let remaining = RULE_JSON_BUDGET - 2;
-  const include = (entry: ManagedRule): boolean => {
-    const key = familyKey(entry);
-    const previous = packed.get(key);
-    if (previous) {
-      const { id, text, scope } = entry.rule;
-      const clause = { id, text };
-      if ("anyOf" in previous) {
-        const cost = JSON.stringify(clause).length + 1;
-        if (cost > remaining) return false;
-        previous.anyOf.push(clause);
-        remaining -= cost;
-      } else {
-        const bundle = { scope, anyOf: [{ id: previous.id, text: previous.text }, clause] };
-        const cost = JSON.stringify(bundle).length - JSON.stringify(previous).length;
-        if (cost > remaining) return false;
-        packed.set(key, bundle);
-        remaining -= cost;
+function selectRules(review: RuleReview, entries: ManagedRule[], evidence: CommandEvidence): void {
+  const { scope, form, operations, operationScopes, operationForms } = evidence;
+  const steps = operationScopes && operationForms?.length === operations?.length ? operationForms : undefined;
+  const slots = steps?.map((): string[] => []) ?? [];
+  const candidates: { entry: ManagedRule; positions: number[] }[] = [];
+  const extensions: NonNullable<RuleReview["extension"]>[] = [];
+  // Each position must match one complete form from one grant.
+  for (const entry of entries.reverse()) {
+    const { forms, rule } = entry;
+    if (!forms) continue;
+    if (rule.scope === scope) {
+      if (covers(forms, form)) candidates.push({ entry, positions: [] });
+      else {
+        const change = increase(entry, form);
+        if (change) extensions.push(change);
       }
-    } else {
-      const cost = JSON.stringify(entry.rule).length + (packed.size ? 1 : 0);
-      if (cost > remaining) return false;
-      packed.set(key, entry.rule);
-      remaining -= cost;
+    } else if (steps && operationScopes) {
+      const positions: number[] = [];
+      steps.forEach((step, i) => {
+        if (rule.scope === operationScopes[i] && covers(forms, step)) positions.push(i);
+      });
+      if (positions.length) candidates.push({ entry, positions });
     }
-    review.candidates.push(entry);
-    return true;
-  };
+  }
+  if (extensions.length === 1 && candidates.every(c => c.positions.length > 0)) review.extension = extensions[0];
 
-  // Reserve space per operation, even when several steps use the same executable.
-  const reserved = new Set<ManagedRule>();
-  const slots = review.operationRuleCandidates;
-  if (slots) {
-    const missing = slots.map(ids => new Set(ids));
-    for (const entry of entries) {
-      const id = entry.rule.id;
-      if (!missing.some(slot => slot.has(id)) || !include(entry)) continue;
-      reserved.add(entry);
-      for (const slot of missing) if (slot.has(id)) slot.clear();
+  // Reserve coverage before filling spare space. Charge IDs at every occurrence.
+  let remaining = RULE_JSON_BUDGET - 2 - (steps ? JSON.stringify(slots).length : 0);
+  for (const reserve of steps ? [true, false] : [false]) {
+    for (const { entry, positions } of candidates) {
+      if (reserve && positions.every(i => slots[i].length)) continue;
+      if (!reserve && review.candidates.includes(entry)) continue;
+      const { id } = entry.rule;
+      const cost = JSON.stringify(entry.rule).length + (review.candidates.length ? 1 : 0)
+        + positions.reduce((size, i) => size + id.length + (slots[i].length ? 3 : 2), 0);
+      if (cost > remaining) continue;
+      remaining -= cost;
+      review.candidates.push(entry);
+      for (const i of positions) slots[i].push(id);
     }
   }
-  for (const entry of entries) {
-    if (!reserved.has(entry) && !include(entry)) review.rulesOmitted = true;
-  }
-  if (slots) {
-    const sent = new Set(review.candidates.map(e => e.rule.id));
-    review.operationRuleCandidates = slots.map(ids => ids.filter(id => sent.has(id)));
-  }
-  for (const item of packed.values()) if ("anyOf" in item) item.anyOf.reverse();
-  review.rules = Array.from(packed.values()).reverse();
+  if (review.candidates.length < candidates.length) review.rulesOmitted = true;
+  if (steps) review.operationRuleCandidates = slots;
+  review.rules = review.candidates.map(entry => entry.rule).reverse();
 }
 
 export class SemanticRules {
   private readonly sessions = new Map<string, ManagedRule[]>();
+  // Display-only counters belong to this instance. No grant file write on a hit.
+  private readonly usage = new Map<string, { uses: number; lastUsed: number }>();
   private nextId = 1;
   private readonly store: PersistentRules;
   private readonly history: RuleHistory;
@@ -105,7 +109,9 @@ export class SemanticRules {
   }
 
   managed(sessionId: string | undefined, project: string | undefined): ManagedRule[] {
-    const saved = this.saved(project);
+    const saved = this.saved(project).map(({ lastUsed: _, ...entry }) => ({
+      ...entry, uses: 0, ...(entry.generation ? this.usage.get(entry.generation) : undefined),
+    }));
     return sessionId ? [...this.sessions.get(sessionId) ?? [], ...saved] : saved;
   }
 
@@ -114,7 +120,7 @@ export class SemanticRules {
     evidence: CommandEvidence,
     model: string, root?: string,
   ): RuleReview {
-    const { scope, form, operations, operationScopes, operationForms, prefixSteps } = evidence;
+    const { scope, form, operations, operationScopes, prefixSteps } = evidence;
     const review: RuleReview = { scope, form, rules: [], candidates: [], operations, operationScopes, prefixSteps };
     const entries: ManagedRule[] = [];
     if (root) {
@@ -130,47 +136,12 @@ export class SemanticRules {
           // Do not use partial grants from an unreadable profile.
           review.storageError = true;
         }
-        if (!relative && validScope(scope)) {
-          try {
-            review.knownActivities = this.history.activities(scope, model, root);
-          } catch {
-            // Suggestions are optional. A broken history cannot invalidate confirmed grants.
-          }
-        }
       }
     }
     for (const entry of this.sessions.get(sessionId) ?? []) {
       if (entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
     }
-    const eligible = new Set<ManagedRule>();
-    const extensions: ManagedRule[] = [];
-    // Resolve each complete form against one grant. Never mix fixed arguments from one
-    // grant with a numeric bound from another, or use an unbound legacy entry.
-    for (const entry of entries) {
-      if (entry.rule.scope !== scope || !entry.forms) continue;
-      if (covers(entry.forms, form)) eligible.add(entry);
-      else extensions.push(entry);
-    }
-    if (!eligible.size) {
-      const same = extensions.filter(entry => entry.forms?.some(item => item.key === form.key));
-      const choices = same.length ? same : extensions;
-      if (choices.length === 1) {
-        const source = choices[0];
-        review.extension = { source, previous: source.forms?.find(item => item.key === form.key) };
-      }
-    }
-    if (operationScopes && operationForms && operationForms.length === operations?.length) {
-      review.operationRuleCandidates = operationForms.map((step, i) => {
-        const ids: string[] = [];
-        for (const entry of entries) {
-          if (entry.rule.scope !== operationScopes[i] || !entry.forms || !covers(entry.forms, step)) continue;
-          eligible.add(entry);
-          ids.push(entry.rule.id);
-        }
-        return ids;
-      });
-    }
-    selectRules(review, entries.filter(entry => eligible.has(entry)).reverse());
+    selectRules(review, entries, evidence);
     if (review.project && review.candidates.some(entry => entry.level !== "session")) {
       review.workingDirectory = path.relative(review.project, cwd) || ".";
     }
@@ -203,17 +174,19 @@ export class SemanticRules {
     return { covered: !missing.length && analysis.combinedEffectsCovered === true, missing, matches };
   }
 
-  /** Commit usage only after the policy, target and every step passed. The store
-   * rechecks durable grants under the writer lock after the model returns. */
-  use(matches: readonly ManagedRule[], activity?: string): void {
-    const family = activity && matches.length === 1 ? readFamily(activity) : undefined;
+  /** Recheck all durable matches under the writer lock before counting any hit. */
+  use(matches: readonly ManagedRule[]): void {
     const durable = matches.filter(entry => entry.level !== "session");
-    if (durable.length) this.store.recordUse(durable, family);
-    for (const entry of matches) {
-      if (entry.level !== "session") continue;
-      if (family) entry.family ??= family;
-      entry.uses++;
-      entry.lastUsed = Date.now();
+    this.store.verify(durable);
+    const now = Date.now();
+    for (const entry of new Set(matches)) {
+      if (entry.level === "session") {
+        entry.uses++;
+        entry.lastUsed = now;
+      } else if (entry.generation) {
+        const uses = this.usage.get(entry.generation)?.uses ?? 0;
+        this.usage.set(entry.generation, { uses: uses + 1, lastUsed: now });
+      }
     }
   }
 
@@ -232,11 +205,11 @@ export class SemanticRules {
     return rule.id;
   }
 
-  extend(review: RuleReview, sessionId: string): ManagedRule {
+  extend(review: RuleReview, sessionId: string, text: string): ManagedRule {
     const source = review.extension?.source;
-    if (!source?.forms || source.rule.scope !== review.scope) throw new Error("No extension available");
-    const retained = source.forms.filter(item => item.key !== review.form.key);
-    return this.save(source, source.level, source.rule.text, sessionId, [...retained, review.form]);
+    const { form } = review;
+    if (!source || source.rule.scope !== review.scope || !increase(source, form)) throw new Error("No limit increase");
+    return this.save(source, source.level, text, sessionId, [form]);
   }
 
   private save(source: ManagedRule, level: ManagedRule["level"], text: string, sessionId: string,
@@ -268,7 +241,9 @@ export class SemanticRules {
       return saved;
     }
     if (level === "session" || !source.generation) throw new Error("Invalid persistent rule");
-    return this.store.save(level, { ...source, forms, rule, family }, source);
+    const saved = this.store.save(level, { ...source, forms, rule, family }, source);
+    this.usage.delete(source.generation);
+    return saved;
   }
 
   promote(source: ManagedRule, level: PersistentLevel, text: string, sessionId: string): ManagedRule {
@@ -292,11 +267,12 @@ export class SemanticRules {
     const entry = this.saved(project).find(item => item.rule.id === id);
     if (!entry) return false;
     this.store.revoke(entry);
+    if (entry.generation) this.usage.delete(entry.generation);
     return true;
   }
 
-  record(input: Activity, sessionId: string, aliases?: readonly string[]): string | undefined {
-    if (validScope(input.scope)) return this.history.record(input, sessionId, aliases);
+  record(input: Activity, sessionId: string): void {
+    this.history.record(input, sessionId);
   }
 
   suggestion(input: Activity): Suggestion | undefined {
@@ -315,7 +291,7 @@ export class SemanticRules {
     if (!current || (level === "global" && current.level !== "global")) throw new Error("Stale suggestion");
     const saved = this.store.save(level, {
       project, model, forms: [form], family: readFamily(current.activity), rule: { id: "", scope: current.scope, text },
-    }, undefined, { key: current.key, current: () => !!lookup() });
+    }, undefined, { item: current, current: () => !!lookup() });
     try {
       this.history.dismiss(current, "accepted", level);
     } catch {

@@ -51,7 +51,7 @@ interface Project {
 
 interface Group extends Omit<Activity, "project"> {
   projects: Record<string, Project>;
-  // Only observed slugs with a different family need to survive a merge.
+  // Preserve existing v1 aliases. New labels are never linked by the model.
   aliases?: string[];
   hiddenUntil?: Suppression;
 }
@@ -104,7 +104,6 @@ function preserveSuppression(target: { hiddenUntil?: Suppression }, until?: Supp
 
 function merge(target: Group, source: Group): void {
   preserveSuppression(target, source.hiddenUntil);
-  if (!matches(target, source.activity)) (target.aliases ??= []).push(source.activity);
   if (source.aliases) for (const label of source.aliases) (target.aliases ??= []).push(label);
   for (const [id, project] of Object.entries(source.projects)) {
     const local = target.projects[id];
@@ -180,10 +179,18 @@ function eligible(group: Group, project: string, projectId: string, now: number)
   return { ...snapshot, key: hash(JSON.stringify([snapshot, group.hiddenUntil, local.hiddenUntil])) };
 }
 
+// A global offer may be open in several projects. Consuming it globally must
+// invalidate every copy, even if dismissing it in the history file fails.
+export function offerKey(item: Suggestion, level: PersistentLevel): string {
+  if (level === "project") return item.key;
+  const { scope, model, activity, count, sessions, projects } = item;
+  return hash(JSON.stringify(["global", scope, model, activity, count, sessions, projects]));
+}
+
 export class RuleHistory {
   constructor(private readonly file: string, private readonly now: () => number = Date.now) {}
 
-  record(input: Activity, sessionId: string, equivalentActivities?: readonly string[]): string {
+  record(input: Activity, sessionId: string): string {
     const { project, scope, model, activity } = input;
     if (!validProject(project) || !validScope(scope) || likelyCredential(scope) || !validModel(model) ||
         !validActivity(activity) || typeof sessionId !== "string" || !sessionId.trim()) {
@@ -192,24 +199,11 @@ export class RuleHistory {
     const projectId = hash(project);
     const session = hash(sessionId);
     const family = readFamily(activity);
-    const confirmed = family && Array.isArray(equivalentActivities) ? equivalentActivities : undefined;
     let canonical = activity;
     updateJson(this.file, raw => {
       const data = historyFile(raw);
-      let group: Group | undefined;
-      for (let i = data.groups.length - 1; i >= 0; i--) {
-        const candidate = data.groups[i];
-        if (candidate.scope !== scope || candidate.model !== model) continue;
-        if (!matches(candidate, activity, family)) {
-          if (!confirmed || !readFamily(candidate.activity)) continue;
-          if (!confirmed.includes(candidate.activity) && !candidate.aliases?.some(label => confirmed.includes(label))) continue;
-        }
-        data.groups.splice(i, 1);
-        if (group) merge(group, candidate);
-        else group = candidate;
-      }
-      group ??= { scope, model, activity, projects: {} };
-      if (!matches(group, activity, family)) (group.aliases ??= []).push(activity);
+      const index = data.groups.findIndex(g => g.scope === scope && g.model === model && matches(g, activity, family));
+      const group: Group = index < 0 ? { scope, model, activity, projects: {} } : data.groups.splice(index, 1)[0];
       canonical = group.activity;
       const local: Project = group.projects[projectId] ??= { sessions: {} };
       local.sessions[session] = (local.sessions[session] ?? 0) + 1;
@@ -227,17 +221,6 @@ export class RuleHistory {
     const family = readFamily(activity);
     const group = groups.find(g => g.scope === scope && g.model === model && matches(g, activity, family));
     return group && eligible(group, project, hash(project), this.now());
-  }
-
-  activities(scope: string, model: string, project?: string): string[] {
-    const { groups } = historyFile(readJson(this.file));
-    const labels: string[] = [];
-    const projectId = project && hash(project);
-    for (let i = groups.length - 1; i >= 0 && labels.length < 8; i--) {
-      const group = groups[i];
-      if (group.scope === scope && group.model === model && (!projectId || group.projects[projectId])) labels.push(group.activity);
-    }
-    return labels;
   }
 
   suggestions(project: string, model: string): Suggestion[] {

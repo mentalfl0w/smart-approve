@@ -79,8 +79,7 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
     semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
     JSON.stringify(semantic
       ? { ...input, scope: semantic.scope, rules: semantic.rules, operations: semantic.operations,
-          operationScopes: semantic.operationScopes, operationRuleCandidates: semantic.operationRuleCandidates,
-          knownActivities: semantic.knownActivities,
+          operationRuleCandidates: semantic.operationRuleCandidates,
           workingDirectory: semantic.workingDirectory, prefixSteps: semantic.prefixSteps }
       : input),
     t.promptOutput,
@@ -91,9 +90,7 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
   ];
   if (semantic) {
     lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`, `- activity: ${t.promptActivityDesc}`);
-    if (semantic.knownActivities?.length) lines.push(`- equivalentActivities: ${t.promptEquivalentActivities}`);
     if (semantic.rules.length) {
-      if (semantic.rules.some(rule => "anyOf" in rule)) lines.push(t.promptRuleFamilies);
       if (semantic.prefixSteps) lines.push(t.promptPrefixSteps);
       lines.push(`- matchedRuleId: ${t.promptMatchedRuleIdDesc}`);
       if (semantic.operations) {

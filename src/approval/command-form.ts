@@ -5,6 +5,8 @@ import type { I18n } from "../i18n";
  * Only one explicitly recognized argument may vary per alternative. */
 export type CommandForm = {
   readonly key: string;
+  /** Optional local display only. Never copy arbitrary arguments or URLs here. */
+  readonly target?: string;
   readonly keyword?: true;
   readonly limit?: { readonly option: "--tail" | "--max-time" | "--lines"; readonly max: number };
 };
@@ -12,6 +14,11 @@ export type CommandForm = {
 // This filter is a data argument, even when its value happens to be "timeout" or "ssh".
 // Keep the service and line count fixed and exclude every regex metacharacter.
 export const journalFilter = /^journalctl -u ([A-Za-z0-9_][A-Za-z0-9_.-]*) --grep [A-Za-z][A-Za-z0-9]{0,31} -n ([1-9]\d{0,5})$/;
+
+function displayName(value: string): string | undefined {
+  if (!/^\w[\w.-]{0,62}$/.test(value) || /token|secret|password|credential|^(?:sk-|gh[pousr]_|github_pat_|akia)/i.test(value)) return;
+  return value;
+}
 
 function variable(command: string) {
   // Match the entire invocation. Unknown, repeated and conflicting flags stay fixed.
@@ -33,7 +40,8 @@ export function commandForm(scope: string, commands: readonly string[]): Command
   const slot = index < 0 || parts.slice(index + 1).some(Boolean) ? undefined : parts[index];
   const fixed = commands.map((cmd, i) => slot && i === index ? [slot.option, slot.fixed] : cmd);
   const key = createHash("sha256").update(JSON.stringify([scope, fixed])).digest("hex");
-  if (slot?.option === "--grep") return { key, keyword: true };
+  if (slot?.option === "--grep") return { key, keyword: true, target: displayName(slot.fixed[0]) };
+  if (slot?.option === "--tail") return { key, limit: { option: slot.option, max: slot.max }, target: displayName(slot.fixed) };
   return slot ? { key, limit: { option: slot.option, max: slot.max } } : { key };
 }
 
@@ -43,7 +51,9 @@ export function validForms(value: unknown): value is CommandForm[] {
   for (const form of value) {
     if (!form || Array.isArray(form) || typeof form !== "object" || typeof form.key !== "string" ||
         !/^[a-f0-9]{64}$/.test(form.key) || keys.has(form.key) ||
-        Object.keys(form).some(k => k !== "key" && k !== "limit" && k !== "keyword")) return false;
+        Object.keys(form).some(k => k !== "key" && k !== "limit" && k !== "keyword" && k !== "target")) return false;
+    if (form.target !== undefined && (typeof form.target !== "string" || displayName(form.target) !== form.target ||
+        (!form.keyword && form.limit?.option !== "--tail"))) return false;
     keys.add(form.key);
     if (form.keyword !== undefined && (form.keyword !== true || form.limit !== undefined)) return false;
     const limit = form.limit;
@@ -59,6 +69,8 @@ export function covers(forms: readonly CommandForm[], request: CommandForm): boo
 }
 
 export function describeForms(t: I18n, forms: readonly CommandForm[]): string {
-  return forms.map(({ key, limit, keyword }) =>
-    `#${key.slice(0, 10)} ${keyword ? t.formKeyword : limit ? t.formRange(limit.option, limit.max) : t.formFixed}`).join("\n");
+  return forms.map(({ key, limit, keyword, target }) => {
+    const operation = target ? (keyword ? "journalctl -u " : "docker logs ") + target : "#" + key.slice(0, 10);
+    return operation + " · " + (keyword ? t.formKeyword : limit ? t.formRange(limit.option, limit.max) : t.formFixed);
+  }).join("\n");
 }

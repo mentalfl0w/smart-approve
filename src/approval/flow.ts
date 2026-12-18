@@ -210,7 +210,7 @@ export class ApprovalFlow {
         if (invalid) return invalid;
         if (semantic.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
         try {
-          this.deps.rules.use(coverage.matches, analysis.activity);
+          this.deps.rules.use(coverage.matches);
         } catch {
           return prompt(t.ruleStorageError);
         }
@@ -350,16 +350,18 @@ export class ApprovalFlow {
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
     }, t);
-    let extension: string | undefined;
+    let extension;
     if (semantic?.extension) {
-      const { source, previous } = semantic.extension;
+      const { source, option, from, to } = semantic.extension;
       const { id, text, scope } = source.rule;
       const level = { session: t.ruleSession, project: t.ruleProject, global: t.ruleGlobal }[source.level];
-      const change = previous?.limit && semantic.form.limit
-        ? t.extendLimit(id, previous.limit.option, previous.limit.max, semantic.form.limit.max)
-        : t.appendForm(id);
-      extension = [change, `${level} · ${scope} · cwd = ${JSON.stringify(source.directory ?? request.cwd)}`,
-        describeForms(t, [semantic.form]), t.rulePreview(text), t.extensionDisclosure].join("\n");
+      const revise = text.split(/\D+/).includes(String(from));
+      if (!revise || ctx.ui.editor) {
+        const details = [t.extendLimit(id, option, from, to),
+          `${level} · ${scope} · cwd = ${JSON.stringify(source.directory ?? request.cwd)}`,
+          describeForms(t, [semantic.form]), t.extensionDisclosure].join("\n");
+        extension = { details, text, revise };
+      }
     }
     const outcome = await confirmWithRemember(
       ctx,
@@ -370,7 +372,7 @@ export class ApprovalFlow {
       request.rememberScope,
       signal,
       semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
-        text: analysis?.proposedRule, extension }
+        text: analysis?.proposedRule, fixed: !semantic.form.limit && !semantic.form.keyword, extension }
         : undefined,
       suggestion,
     );
@@ -390,30 +392,20 @@ export class ApprovalFlow {
 
     const invalid = this.validateApproval(request, sessionId);
     if (invalid) return invalid;
+    if (semantic && config.mode !== "interactive") return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
-    if (outcome.remember === "extend") {
-      if (!rules || !semantic?.extension || !sessionId || !ctx.hasUI || config.mode !== "interactive") return this.aborted();
+    let remembered = outcome.remember;
+    if (outcome.remember === "extend" || outcome.remember === "similar") {
+      if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
       try {
-        const saved = rules.extend(semantic, sessionId);
-        ctx.ui.notify?.(t.ruleSaved(saved.rule.id), "info");
+        const id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
+          : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, semantic.form, semantic.project,
+            outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
+        ctx.ui.notify?.(t.ruleSaved(id), "info");
       } catch {
         ctx.ui.notify?.(t.ruleStorageError, "warning");
         return this.revokedGrant();
       }
-    }
-    let label = activity?.activity;
-    if (activity && sessionId && ctx.hasUI && rules) {
-      try {
-        label = rules.record(activity, sessionId, analysis?.equivalentActivities);
-      } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
-      }
-    }
-    let remembered = outcome.remember;
-    if (outcome.remember === "similar") {
-      if (!semantic || !sessionId || !ctx.hasUI || !this.deps.rules) return this.aborted();
-      this.deps.rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, semantic.form, semantic.project,
-        outcome.rule === analysis?.proposedRule ? label : undefined);
     } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
@@ -425,6 +417,13 @@ export class ApprovalFlow {
       ctx.ui.notify?.(t.grantSaveFailed, "warning");
     }
 
+    if (activity && sessionId && ctx.hasUI && rules) {
+      try {
+        rules.record(activity, sessionId);
+      } catch {
+        ctx.ui.notify?.(t.ruleStorageError, "warning");
+      }
+    }
     logger.log(
       `${request.toolName}: user allowed (remember=${remembered}, model=${decision ? "verdict" : "no-verdict"})`,
     );

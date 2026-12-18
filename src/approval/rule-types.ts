@@ -18,7 +18,7 @@ export interface ManagedRule {
   rule: Rule;
   /** Absent only on inactive legacy records. Never sent to the model. */
   forms?: readonly CommandForm[];
-  /** A read-only family is a display and packing hint, never a grant. */
+  /** Optional label for grouping related reads in the local list. */
   family?: string;
   level: "session" | PersistentLevel;
   model: string;
@@ -35,28 +35,14 @@ export interface ManagedRule {
 }
 
 /** Grouping changes presentation, not the identity or lifetime of any permission. */
-export function familyKey({ family, project, cwd, level, model, directory, rule }: ManagedRule): string {
-  return family ? JSON.stringify([level, project, cwd, directory, model, rule.scope, family]) : rule.id;
-}
-
 export function ruleFamilies(entries: readonly ManagedRule[]): ManagedRule[][] {
-  const families = new Map<string, ManagedRule[]>();
-  for (const entry of entries) {
-    const key = familyKey(entry);
-    const members = families.get(key);
-    if (members) members.push(entry);
-    else families.set(key, [entry]);
-  }
-  return [...families.values()];
+  return Array.from(Map.groupBy(entries, ({ family, project, cwd, level, model, directory, rule }) =>
+    family ? JSON.stringify([level, project, cwd, directory, model, rule.scope, family]) : rule.id).values());
 }
 
-export interface Suggestion {
+export interface Suggestion extends Activity {
   key: string;
   level: PersistentLevel;
-  project: string;
-  scope: string;
-  model: string;
-  activity: string;
   count: number;
   sessions: number;
   projects: number;

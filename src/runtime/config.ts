@@ -207,6 +207,12 @@ export class ConfigStore {
     return config;
   }
 
+  invalidateReviews(): void {
+    const previous = this.reviews;
+    this.reviews = new AbortController();
+    previous.abort();
+  }
+
   /** A pending review must never switch providers or apply a stale verdict. */
   setReview(change: ReviewChange): boolean {
     if (this.issues.length || !this.persist(change)) return false;
@@ -214,10 +220,8 @@ export class ConfigStore {
       ? change.model !== this.config.model
       : change.llmAnalysis !== this.config.llmAnalysis;
     if (changed) {
-      const previous = this.reviews;
-      this.reviews = new AbortController();
       Object.assign(this.config, change);
-      previous.abort();
+      this.invalidateReviews();
     }
     return true;
   }

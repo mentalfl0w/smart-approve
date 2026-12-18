@@ -2,10 +2,10 @@ import { validForms } from "./command-form";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, normalize, resolve, sep } from "node:path";
 import { validSelector } from "../runtime/config";
-import { readJson, updateJson } from "../runtime/json-file";
-import { cleanRule, type ManagedRule, type PersistentLevel } from "./rule-types";
+import { CHECK_ONLY, readJson, updateJson } from "../runtime/json-file";
+import { cleanRule, type ManagedRule, type PersistentLevel, type Suggestion } from "./rule-types";
 import { validScope } from "./semantic-scope";
-import { readFamily } from "./rule-history";
+import { offerKey, readFamily } from "./rule-history";
 
 interface RuleFile {
   version: 1;
@@ -97,10 +97,10 @@ function currentIndex(rules: ManagedRule[], expected: ManagedRule): number {
 export class PersistentRules {
   constructor(private readonly file: string) {}
 
-  unconsumed<T extends { key: string }>(items: T[]): T[] {
+  unconsumed(items: Suggestion[]): Suggestion[] {
     if (!items.length) return [];
     const consumed = new Set(ruleFile(readJson(this.file)).consumed);
-    return items.filter(item => !consumed.has(item.key));
+    return items.filter(item => !consumed.has(item.key) && !consumed.has(offerKey(item, item.level)));
   }
 
   /** All durable grants in creation order. An edit is a new grant. */
@@ -110,14 +110,16 @@ export class PersistentRules {
 
   save(
     level: PersistentLevel, source: Pick<ManagedRule, "model" | "project" | "rule" | "family" | "directory" | "forms">,
-    replace?: ManagedRule, offer?: { key: string; current: () => boolean },
+    replace?: ManagedRule, offer?: { item: Suggestion; current: () => boolean },
   ): ManagedRule {
     let saved!: ManagedRule;
     updateJson(this.file, raw => {
       const data = ruleFile(raw);
       if (offer) {
-        if (data.consumed?.includes(offer.key) || !offer.current()) throw new Error("Stale suggestion");
-        (data.consumed ??= []).push(offer.key);
+        const { item } = offer;
+        if (data.consumed?.includes(item.key) || data.consumed?.includes(offerKey(item, item.level)) ||
+            !offer.current()) throw new Error("Stale suggestion");
+        (data.consumed ??= []).push(offerKey(item, level));
       }
       if (replace !== undefined) data.rules.splice(currentIndex(data.rules, replace), 1);
       if (data.nextId === Number.MAX_SAFE_INTEGER) throw new Error("Persistent rule IDs exhausted");
@@ -153,21 +155,12 @@ export class PersistentRules {
     });
   }
 
-  recordUse(expected: readonly ManagedRule[], family?: string): void {
+  verify(expected: readonly ManagedRule[]): void {
     if (!expected.length) return;
     updateJson(this.file, raw => {
-      const data = ruleFile(raw);
-      const used = new Set<ManagedRule>();
-      // Validate even repeated IDs before accounting for a multi-operation review.
-      for (const match of expected) used.add(data.rules[currentIndex(data.rules, match)]);
-      const now = Date.now();
-      for (const entry of used) {
-        if (family && used.size === 1 && readFamily(family) === family) entry.family ??= family;
-        if (entry.uses === Number.MAX_SAFE_INTEGER) throw new Error("Persistent rule use count exhausted");
-        entry.uses++;
-        entry.lastUsed = now;
-      }
-      return data;
+      const { rules } = ruleFile(raw);
+      for (const match of expected) currentIndex(rules, match);
+      return CHECK_ONLY;
     });
   }
 }

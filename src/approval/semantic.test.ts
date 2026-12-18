@@ -9,6 +9,7 @@ import { builtin, makeContext, makeHost, withTemporaryHome } from "../testing/ho
 import type { RiskAnalysis } from "../types";
 import { commandForm } from "./command-form";
 import { inspectCommand } from "./semantic-scope";
+import { ruleFamilies } from "./rule-types";
 import { SemanticRules } from "./semantic";
 
 const fixture = commandForm("fixture", ["fixture"]);
@@ -50,6 +51,7 @@ async function setup(home: string, mode = "interactive") {
       host.notices.push(title);
       return labels[0];
     }
+    if (choices.length === 0 && labels.includes(t.moreChoices) && !labels.includes(t.editSimilar)) return t.moreChoices;
     choices.push(labels);
     return choices.length === 1 ? labels.find(label => label === t.editSimilar) : t.deny;
   };
@@ -137,6 +139,7 @@ test("semicolon chains need live, scoped rules for all steps and their combined 
     const command = `${first}; ${second}; ${first}`;
     const titles: string[] = [];
     h.ctx.ui.select = async (title, labels) => {
+      if (titles.length < 2 && labels.includes(t.moreChoices)) return t.moreChoices;
       titles.push(title);
       return titles.length <= 2 ? labels.find(label => label === t.similarAllow) : t.deny;
     };
@@ -346,7 +349,7 @@ test("a selector without an editor can save, use and revoke rules beyond the twe
     const h = await setup(home, "interactive");
     h.ctx.ui.editor = undefined;
     const select = h.ctx.ui.select!;
-    h.ctx.ui.select = async (_, labels) => labels.includes(t.editSimilar) ? t.deny : t.similarAllow;
+    h.ctx.ui.select = async (_, labels) => labels.includes(t.moreChoices) ? t.moreChoices : labels.includes(t.editSimilar) ? t.deny : t.similarAllow;
     for (let n = 1; n <= 15; n++) {
       h.setReview(async () => ({ risk: "medium", recommend: "depends", proposedRule: `Inspect service ${n}` }));
       await h.run(`ssh server${n === 1 ? 1 : 15} 'docker logs service${n}'`);
@@ -377,7 +380,7 @@ test("the review budget counts escaped JSON, preserves whole rules and cannot gr
     const status = "curl https://example.invalid/status";
     const logs = "wget -qO- https://example.invalid/logs";
     const rule = (n: number) => `Read report ${n} ${'\"'.repeat(250)} without changing anything`;
-    h.ctx.ui.select = async () => t.similarAllow;
+    h.ctx.ui.select = async (_, labels) => labels.includes(t.similarAllow) ? t.similarAllow : t.moreChoices;
     for (let n = 1; n <= 20; n++) {
       h.setReview(async () => ({ risk: "medium", recommend: "depends", proposedRule: rule(n) }));
       await h.run(n === 1 ? status : logs);
@@ -491,6 +494,7 @@ test("similar read grants form one group without a merge dialog or an umbrella p
     const menus: string[][] = [];
     const select = h.ctx.ui.select!;
     h.ctx.ui.select = async (_, labels) => {
+      if (labels.includes(t.moreChoices)) return t.moreChoices;
       menus.push(labels);
       return menus.length <= 3 ? t.similarAllow : t.deny;
     };
@@ -507,9 +511,10 @@ test("similar read grants form one group without a merge dialog or an umbrella p
     assert.equal(h.prompts.length, 4);
     assert.equal(menus.length, 3);
     const evidence = JSON.parse(h.prompts.at(-1)!.split("\n")[1]);
-    assert.deepEqual(evidence.rules, [{ scope: "ssh admin@server01 :: cat", anyOf: [
-      { id: "r1", text: first.proposedRule }, { id: "r2", text: second.proposedRule },
-    ] }]);
+    assert.deepEqual(evidence.rules, [
+      { id: "r1", scope: "ssh admin@server01 :: cat", text: first.proposedRule },
+      { id: "r2", scope: "ssh admin@server01 :: cat", text: second.proposedRule },
+    ]);
     h.ctx.ui.select = select;
     const listed = await h.manage("rules");
     assert.equal(listed.split("ssh admin@server01").length, 2);
@@ -526,16 +531,16 @@ test("similar read grants form one group without a merge dialog or an umbrella p
   });
 });
 
-test("packing charges a long scope once and a duplicate session edit leaves a single revocable grant", () => {
+test("a long scope cannot borrow a sibling ID and a duplicate session edit leaves one revocable grant", () => {
   const memory = new SemanticRules("/work");
   const scope = `ssh ${"a".repeat(2200)}`;
   const first = memory.add("s", "/work", scope, "@tiny", "Read build logs", fixture, undefined, "read-job-logs");
   const second = memory.add("s", "/work", scope, "@tiny", "Read test logs", fixture, undefined, "inspect-job-logs");
   const review = memory.review("s", "/work", { scope, form: fixture }, "@tiny");
   assert.ok(JSON.stringify(review.rules).length <= 4096);
-  assert.deepEqual(review.rules, [{ scope, anyOf: [
-    { id: first, text: "Read build logs" }, { id: second, text: "Read test logs" },
-  ] }]);
+  assert.deepEqual(review.rules, [{ scope, id: second, text: "Read test logs" }]);
+  assert.equal(review.rulesOmitted, true);
+  assert.equal(memory.coverage("s", review, { matchedRuleId: first }).covered, false);
   const old = review.candidates.find(entry => entry.rule.id === second)!;
   assert.equal(memory.edit(old, "Read build logs", "s").rule.id, first);
   assert.equal(memory.coverage("s", review, { matchedRuleId: second }).covered, false);
@@ -566,15 +571,13 @@ test("read groups survive promotion and restart without mixing levels, hosts, di
     next.add("second", root, scope, model, "Change jobs", fixture, root, "update-jobs");
     next.add("second", root, scope, model, "Delete jobs", fixture, root, "update-jobs");
     const review = next.review("second", root, { scope, form: fixture }, model, root);
-    const grouped = review.rules.filter(item => "anyOf" in item);
-    assert.deepEqual(grouped, [{ scope, anyOf: [
-      { id: build, text: "Read build logs" }, { id: deploy, text: "Read deploy logs" },
-    ] }]);
-    assert.equal(review.rules.length, 5);
+    const grouped = ruleFamilies(next.managed("second", root)).filter(group => group.length > 1);
+    assert.deepEqual(grouped.map(group => group.map(entry => entry.rule.id)), [[build, deploy]]);
+    assert.equal(review.rules.length, 6);
     assert.ok(review.rules.some(item => "id" in item && item.id === global));
     assert.equal(next.review("other", dir, { scope, form: fixture }, model, dir).rules.length, 1);
     assert.ok(next.revoke("second", build, root));
-    assert.ok(next.review("second", root, { scope, form: fixture }, model, root).rules.every(item => !("anyOf" in item)));
+    assert.ok(ruleFamilies(next.managed("second", root)).every(group => group.length === 1));
   });
 });
 
@@ -617,7 +620,7 @@ test("a leading conditional cd can reuse a promoted workflow only while the targ
     });
     assert.equal((await h.run(cmd)).isError, true);
     assert.equal(h.host.delegated.length, 1);
-    assert.equal(memory.managed("one", root)[0].uses, 1);
+    assert.equal(memory.managed("one", root)[0].uses, 0);
   });
 });
 
@@ -653,7 +656,7 @@ test("durable reviews distinguish workspace-relative directories and never cover
       assert.deepEqual(JSON.parse(h.prompts.at(-1)!.split("\n")[1]).rules ?? [], []);
     }
     assert.equal(fs.existsSync(path.join(dir, "smart-approve-history.json")), false);
-    assert.equal(rules.managed("first", project)[0].uses, 1);
+    assert.equal(rules.managed("first", project)[0].uses, 0);
   });
 });
 
@@ -684,7 +687,8 @@ test("only manual approvals train suggestions and their activity labels never au
     assert.equal((await h.run(similar)).isError, true);
     assert.ok(menus.at(-1)?.includes(t.reviewSuggestion));
     const evidence = JSON.parse(h.prompts.at(-1)!.split("\n")[1]);
-    assert.deepEqual(evidence.knownActivities, [activity]);
+    assert.equal(evidence.knownActivities, undefined);
+    assert.ok(!JSON.stringify(evidence).includes(activity));
     assert.deepEqual(evidence.rules, []);
     assert.equal(h.host.delegated.length, 8);
   });
@@ -719,7 +723,7 @@ test("accepting a suggestion is separate from approving the command and takes ef
     h.setReview(async () => ({ ...match, matchedRuleId: saved.rule.id }));
     await h.run(similar);
     assert.deepEqual(h.host.delegated, [{ command: similar }]);
-    assert.equal(memory.managed("first", root)[0].uses, 1);
+    assert.equal(memory.managed("first", root)[0].uses, 0);
   });
 });
 
@@ -760,7 +764,7 @@ test("project and global grants survive restart but never authorize a different 
     h.setReview(async () => ({ ...match, matchedRuleId: project.rule.id }));
     await h.run(similar);
     assert.deepEqual(h.host.delegated, [{ command: similar }]);
-    assert.equal(rules.managed("first", root)[0].uses, 1);
+    assert.equal(rules.managed("first", root)[0].uses, 0);
     h.ctx.cwd = path.join(home, ".omp");
     assert.equal((await h.run(similar)).isError, true);
     assert.ok(!h.prompts.at(-1)?.includes(edited));
@@ -876,7 +880,7 @@ test("revoking a rule during inference invalidates the pending match", async () 
 test("remote steps reject swapped, duplicated and whole-workflow IDs from a confident reviewer", async () => {
   await withTemporaryHome(async home => {
     const h = await setup(home, "interactive");
-    h.ctx.ui.select = async () => t.similarAllow;
+    h.ctx.ui.select = async (_, labels) => labels.includes(t.similarAllow) ? t.similarAllow : t.moreChoices;
     for (const [command, proposedRule] of [
       [original, "Read nginx logs"],
       ["ssh admin@server01 'journalctl -n 60'", "Read system logs"],
@@ -989,7 +993,7 @@ test("waiting for an identical exact approval rechecks the second caller's direc
     const second = h.host.registered[0].execute("second", { cwd: alias, command: original }, undefined, undefined, h.ctx);
     fs.unlinkSync(alias);
     fs.symlinkSync(path.join(home, ".omp"), alias, "dir");
-    answer.resolve(t.sessionAllow);
+    answer.resolve(t.exactSession);
     assert.ok(!(await first).isError);
     assert.equal((await second).isError, true);
     assert.equal(h.prompts.length, 1);
@@ -1067,7 +1071,7 @@ test("a busy SSH program cannot evict the only candidate for another required st
 test("two Docker rules on one host are eligible only at their own positions", async () => {
   await withTemporaryHome(async home => {
     const h = await setup(home);
-    h.ctx.ui.select = async () => t.similarAllow;
+    h.ctx.ui.select = async (_, labels) => labels.includes(t.similarAllow) ? t.similarAllow : t.moreChoices;
     for (const [name, limit] of [["web", 100], ["db", 20]]) {
       h.setReview(async () => ({ ...chain, proposedRule: "Read service logs" }));
       await h.run(`ssh node-a 'docker logs --tail ${limit} ${name}'`);
@@ -1125,25 +1129,32 @@ test("a larger limit requires explicit expansion and a fresh ID, even after an a
   });
 });
 
-test("a confirmed additional operation keeps both forms but does not combine their arguments", async () => {
+test("different targets and actions need independent grants even with one global alternative", async () => {
   await withTemporaryHome(async home => {
     const h = await setup(home);
-    const status = "ssh admin@server01 'docker ps'";
-    await h.run(status);
-    h.setReview(async () => match);
-    h.ctx.ui.select = async (_, labels) => labels.find(item => item === t.extendRule);
-    let details = "";
-    h.ctx.ui.confirm = async (_, body) => { details = body; return true; };
-    await h.run(original);
-    assert.ok(details.includes(t.appendForm("r1")));
-    h.setReview(async () => ({ ...match, matchedRuleId: "r2" }));
-    h.ctx.ui.select = async () => t.deny;
-    await h.run(status);
-    await h.run(similar);
-    for (const cmd of [status.replace("ps", "ps -a"), similar.replace("nginx", "db"), similar.replace("10", "21")]) {
-      assert.equal((await h.run(cmd)).isError, true);
+    const rules = new SemanticRules(path.join(home, ".omp/agent"));
+    const project = fs.realpathSync(home);
+    const evidence = inspectCommand(original)!;
+    rules.add("s", project, evidence.scope!, "@tiny", edited, evidence.form!, project);
+    const saved = rules.promote(rules.managed("s", project)[0], "global", edited, "s");
+    const menus: string[][] = [];
+    h.ctx.ui.select = async (_, labels) => {
+      menus.push(labels);
+      return labels.includes(t.moreChoices) ? t.moreChoices : t.deny;
+    };
+    for (const request of [original.replace("nginx", "db"), "ssh admin@server01 'docker ps'"]) {
+      assert.equal((await h.run(request)).isError, true);
     }
-    assert.equal(h.host.delegated.length, 4);
+    assert.ok(menus.length >= 2 && menus.every(menu => !menu.includes(t.extendRule)));
+    assert.deepEqual(rules.managed("s", project), [saved]);
+    h.ctx.ui.select = async (_, labels) => labels.includes(t.similarAllow) ? t.similarAllow : t.moreChoices;
+    await h.run(original.replace("nginx", "db"));
+    assert.ok(h.host.notices.includes(t.ruleSaved("r1")));
+    await h.manage("revoke r1");
+    h.ctx.ui.select = async () => t.deny;
+    h.setReview(async () => ({ ...match, matchedRuleId: saved.rule.id }));
+    assert.equal((await h.run(similar.replace("nginx", "db"))).isError, true);
+    assert.ok(!(await h.run(similar)).isError);
   });
 });
 
@@ -1274,5 +1285,208 @@ test("replay 43 command variations before and after explicitly raising three lim
         assert.equal(h.host.delegated.length > before, allowed.includes(cmd), cmd);
       }
     }
+  });
+});
+
+test("global consumption invalidates a different project's open dialog even when history is locked", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const dir = path.join(home, ".omp/agent");
+    const other = new SemanticRules(dir);
+    const root = fs.realpathSync(home);
+    const projects = [root, path.join(root, ".omp"), fs.realpathSync(dir)];
+    const input = { scope: "curl", activity: "read-reports", model: "@tiny" };
+    for (const i of [0, 0, 1, 1, 2]) other.record({ ...input, project: projects[i] }, "session-" + i);
+    const offer = other.suggestion({ ...input, project: projects[0] })!;
+    const command = "curl https://example.invalid/a";
+    h.ctx.cwd = projects[1];
+    h.ctx.ui.select = async (_, options) => options.includes(t.ruleGlobal) ? t.ruleGlobal : options[0];
+    h.ctx.ui.editor = async title => title === t.ruleExample ? command : "Read reports";
+    let revoked = false;
+    h.ctx.ui.confirm = async () => {
+      const lock = path.join(dir, "smart-approve-history.json.lock");
+      fs.writeFileSync(lock, "busy");
+      const saved = other.accept(offer, "global", "Read reports", inspectCommand(command)!.form!, () => {});
+      fs.unlinkSync(lock);
+      revoked = other.revoke(undefined, saved.rule.id, root);
+      return true;
+    };
+    assert.equal(await h.manage("suggestions"), t.ruleStorageError);
+    assert.ok(revoked);
+    for (const project of projects) {
+      assert.deepEqual(other.managed(undefined, project), []);
+      assert.deepEqual(other.suggestions(project, "@tiny"), []);
+    }
+  });
+});
+
+test("narrowing a global offer to one project leaves other projects independent", async () => {
+  await withTemporaryHome(async home => {
+    const memory = new SemanticRules(path.join(home, ".omp/agent"));
+    const input = { scope: "curl", activity: "read-reports", model: "@tiny" };
+    for (const project of ["/a", "/a", "/b", "/b", "/c"]) memory.record({ ...input, project }, project);
+    const [offer] = memory.suggestions("/a", "@tiny");
+    memory.accept(offer, "project", "Read reports", fixture, () => assert.fail());
+    assert.deepEqual(memory.suggestions("/a", "@tiny"), []);
+    assert.equal(memory.suggestions("/b", "@tiny")[0].level, "global");
+    assert.deepEqual(memory.managed(undefined, "/b"), []);
+  });
+});
+
+test("fixed commands prefer exact reuse and ignore hidden options and invalid indexes", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const command = "curl https://example.invalid/health";
+    const menus: string[][] = [];
+    const answers = [t.similarAllow, t.exactPermanent, 42, t.exactSession];
+    h.ctx.ui.select = async (_, options) => { menus.push(options); return answers.shift(); };
+    for (let i = 0; i < 3; i++) assert.equal((await h.run(command)).isError, true);
+    await h.run(command);
+    await h.run(command);
+    assert.equal(menus.length, 4);
+    for (const menu of menus) assert.deepEqual(menu, [t.onceAllow, t.exactSession, t.moreChoices, t.deny]);
+    assert.equal(h.prompts.length, 4);
+    assert.equal(h.host.delegated.length, 2);
+    assert.equal(await h.manage("rules"), t.rulesEmpty);
+  });
+});
+
+test("raising an explicit prose limit requires updated text and confirmation, then uses a fresh ID", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const larger = original.replace("20", "50");
+    const text = "Only nginx logs up to 20 lines";
+    const menus: string[][] = [];
+    h.ctx.ui.select = async (title, options) => {
+      if (options.length === 1) { h.host.notices.push(title); return options[0]; }
+      menus.push(options);
+      return menus.length === 1 ? t.similarAllow : options.includes(t.extendRule) ? t.extendRule : t.deny;
+    };
+    h.setReview(async () => ({ ...match, proposedRule: text }));
+    await h.run(original);
+    assert.ok(h.host.notices.includes(t.ruleSaved("r1")));
+    h.ctx.ui.editor = undefined;
+    assert.equal((await h.run(larger)).isError, true);
+    assert.ok(!menus.at(-1)!.includes(t.extendRule));
+    h.ctx.ui.editor = async (_, draft) => draft;
+    assert.equal((await h.run(larger)).isError, true);
+    h.ctx.ui.editor = async () => edited;
+    let confirm = "";
+    h.ctx.ui.confirm = async (_, body) => { confirm = body; return true; };
+    await h.run(larger);
+    assert.ok(confirm.includes(edited) && confirm.includes(t.extendLimit("r1", "--tail", 20, 50)));
+    const listing = await h.manage("rules");
+    assert.ok(listing.includes("docker logs nginx") && listing.includes(edited) && listing.includes("1–50"));
+    assert.ok(!listing.includes(text));
+    h.setReview(async () => ({ ...match, matchedRuleId: "r2" }));
+    await h.run(original.replace("20", "45"));
+    assert.deepEqual(JSON.parse(h.prompts.at(-1)!.split("\n")[1]).rules,
+      [{ id: "r2", text: edited, scope: "ssh admin@server01 :: docker" }]);
+    assert.equal(h.host.delegated.length, 3);
+    assert.ok(menus.every(menu => menu.length <= 5));
+  });
+});
+
+test("mode changes invalidate old approvals even if switched back before a late reply", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const opened = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string>();
+    h.ctx.ui.select = async () => { opened.resolve(); return answer.promise; };
+    const pending = h.run(original);
+    await opened.promise;
+    await h.manage("auto");
+    await h.manage("interactive");
+    answer.resolve(t.similarAllow);
+    assert.deepEqual((await pending).details, { aborted: true });
+    assert.equal(h.host.delegated.length, 0);
+    assert.equal(await h.manage("rules"), t.rulesEmpty);
+  });
+});
+
+test("candidate budget includes every repeated step and omitted IDs cannot authorize one position", () => {
+  const memory = new SemanticRules("/work");
+  const command = "curl https://example.invalid/a";
+  const form = inspectCommand(command)!.form!;
+  for (let i = 0; i < 100; i++) memory.add("s", "/work", "curl", "@tiny", "rule-" + i, form);
+  const evidence = inspectCommand(Array(64).fill(command).join("; "))!;
+  const review = memory.review("s", "/work", { ...evidence, form: evidence.form!, scope: evidence.scope! }, "@tiny");
+  const slots = review.operationRuleCandidates!;
+  assert.equal(slots.length, 64);
+  assert.ok(JSON.stringify(review.rules).length + JSON.stringify(slots).length <= 4096);
+  const operationRuleIds = slots.map(ids => ids[0]);
+  assert.ok(memory.coverage("s", review, { ...chain, operationRuleIds }).covered);
+  operationRuleIds[63] = "r1";
+  assert.equal(memory.coverage("s", review, { ...chain, operationRuleIds }).covered, false);
+});
+
+test("durable matches count once per instance and never rewrite the live grant", async () => {
+  await withTemporaryHome(async home => {
+    const dir = path.join(home, ".omp/agent");
+    const file = path.join(dir, "smart-approve-rules.json");
+    const root = fs.realpathSync(home);
+    const rules = new SemanticRules(dir);
+    rules.add("one", root, "curl", "@tiny", "Check status", fixture, root);
+    const saved = rules.promote(rules.managed("one", root)[0], "project", "Check status", "one");
+    const before = fs.statSync(file);
+    rules.use([saved, saved]);
+    assert.equal(rules.managed("one", root)[0].uses, 1);
+    assert.equal(new SemanticRules(dir).managed("two", root)[0].uses, 0);
+    assert.equal(fs.statSync(file).ino, before.ino);
+    assert.equal(fs.existsSync(file + ".lock"), false);
+    assert.throws(() => rules.use([saved, { ...saved, generation: "stale" }]));
+    assert.equal(rules.managed("one", root)[0].uses, 1);
+  });
+});
+
+test("local rule summaries show recognized names without storing URLs, filter text or arbitrary arguments", async () => {
+  await withTemporaryHome(async home => {
+    const dir = path.join(home, ".omp/agent");
+    const rules = new SemanticRules(dir);
+    const project = fs.realpathSync(home);
+    for (const command of [
+      original, "ssh admin@server01 'journalctl -u worker --grep RetryKeyword -n 30'",
+      "curl -q -m 4 https://private.example.invalid/check", "ssh admin@server01 'cat private-file.txt'",
+      "ssh admin@server01 'docker logs --tail 10 secret-store'",
+    ]) {
+      const evidence = inspectCommand(command)!;
+      rules.add("s", project, evidence.scope!, "@tiny", "Inspect diagnostics", evidence.form!, project);
+      rules.promote(rules.managed("s", project)[0], "project", "Inspect diagnostics", "s");
+    }
+    const file = fs.readFileSync(path.join(dir, "smart-approve-rules.json"), "utf8");
+    assert.doesNotMatch(file, /RetryKeyword|private.example.invalid|private-file|secret-store/);
+    const h = await setup(home);
+    const listing = await h.manage("rules");
+    assert.ok(listing.includes("docker logs nginx") && listing.includes("journalctl -u worker"));
+    h.setReview(async () => ({ ...match, matchedRuleId: "p1" }));
+    await h.run(similar);
+    assert.equal(h.host.delegated.length, 1);
+    const evidence = JSON.parse(h.prompts[0].split("\n")[1]);
+    assert.deepEqual(Object.keys(evidence.rules[0]).sort(), ["id", "scope", "text"]);
+  });
+});
+
+test("old bundled grants stay revocable and cannot be expanded by changing one limit", async () => {
+  await withTemporaryHome(async home => {
+    const project = fs.realpathSync(home);
+    const dir = path.join(home, ".omp/agent");
+    const rules = new SemanticRules(dir);
+    const evidence = inspectCommand(original)!;
+    rules.add("s", project, evidence.scope!, "@tiny", edited, evidence.form!, project);
+    const saved = rules.promote(rules.managed("s", project)[0], "project", edited, "s");
+    const file = path.join(dir, "smart-approve-rules.json");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const other = original.replace("nginx", "db");
+    data.rules[0].forms.push(inspectCommand(other)!.form);
+    fs.writeFileSync(file, JSON.stringify(data));
+    const review = (command: string) => rules.review("s", project, {
+      scope: evidence.scope!, form: inspectCommand(command)!.form!,
+    }, "@tiny", project);
+    for (const command of [original, other]) assert.deepEqual(review(command).rules, [saved.rule]);
+    const larger = review(original.replace("20", "30"));
+    assert.deepEqual(larger.rules, []);
+    assert.equal(larger.extension, undefined);
+    assert.ok(rules.revoke("s", saved.rule.id, project));
+    assert.deepEqual(review(other).rules, []);
   });
 });

@@ -43,9 +43,11 @@ function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined
     if (answer !== undefined && labels.includes(answer)) return answer;
   }
 
-  async function confirm(details: string, draft?: string, requireEdit = false): Promise<string | undefined> {
+  async function confirm(details: string, draft?: string, action?: string): Promise<string | undefined> {
     let text = cleanRule(draft);
-    if (ctx.ui.editor) {
+    // A complete inline draft goes straight to explicit confirmation.
+    // Management commands still allow editing before promotion.
+    if (ctx.ui.editor && (!text || action)) {
       const edited = await waitForDialog(signal, () => ctx.ui.editor!(`${t.ruleDraft}\n${details}`, text ?? "", { signal }));
       if (edited === undefined || !active()) return;
       text = cleanRule(edited);
@@ -53,7 +55,7 @@ function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined
         ctx.ui.notify?.(t.ruleInvalid, "warning");
         return;
       }
-    } else if (!text || requireEdit) {
+    } else if (!text || action === "edit") {
       ctx.ui.notify?.(t.ruleUIRequired, "warning");
       return;
     }
@@ -165,7 +167,7 @@ export async function handleRuleCommand(
       const directory = source.cwd && project ? relative(project, source.cwd) || "." : source.directory;
       const target = location(t, level, project, source.cwd, directory);
       const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}\n${describeForms(t, source.forms)}`;
-      const text = await confirm(details, source.rule.text, action === "edit");
+      const text = await confirm(details, source.rule.text, action);
       if (!text || !active()) return;
       const saved = action === "promote" && level !== "session"
         ? rules.promote(source, level, text, sessionId)

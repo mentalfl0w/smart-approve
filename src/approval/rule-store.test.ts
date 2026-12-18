@@ -22,7 +22,7 @@ const source: ManagedRule = {
 test("missing profiles stay absent on read; durable records omit session details and retain exact targets", t => {
   const { file, first, second } = profile(t);
   assert.deepEqual(first.list(), []);
-  first.recordUse([]);
+  first.verify([]);
   assert.equal(existsSync(dirname(file)), false);
   const project = first.save("project", source);
   const global = second.save("global", {
@@ -40,42 +40,39 @@ test("missing profiles stay absent on read; durable records omit session details
   ]);
 });
 
-test("use rechecks every occurrence, counts each distinct match once and tolerates intervening usage", t => {
-  const { first, second } = profile(t);
+test("all occurrences revalidate under lock without rewriting the file or its legacy statistics", t => {
+  const { file, first, second } = profile(t);
   const project = first.save("project", source);
   const global = second.save("global", source);
-  second.recordUse([project, project]);
-  first.recordUse([project, global, global]);
-  const [a, b] = second.list();
-  assert.equal(a.uses, 2);
-  assert.equal(b.uses, 1);
-  assert.ok(a.lastUsed && a.lastUsed === b.lastUsed);
-  assert.throws(() => first.recordUse([global, project, { ...project, model: "@tiny" }]));
-  assert.deepEqual(second.list(), [a, b]);
+  const before = readFileSync(file, "utf8");
+  second.verify([project, project]);
+  first.verify([project, global, global]);
+  assert.throws(() => first.verify([global, project, { ...project, model: "@tiny" }]));
+  assert.equal(readFileSync(file, "utf8"), before);
   second.revoke(global);
-  assert.throws(() => first.recordUse([project, global]));
-  assert.deepEqual(first.list(), [a]);
+  assert.throws(() => first.verify([project, global]));
+  assert.deepEqual(first.list(), [project]);
 });
 
 test("editing, promoting and re-adding after deleting the last rule cannot revive old matches", t => {
   const { first, second } = profile(t);
   const original = first.save("project", source);
-  first.recordUse([original]);
+  first.verify([original]);
   const edited = second.save("project", source, original);
   assert.notEqual(edited.rule.id, original.rule.id);
-  assert.throws(() => first.recordUse([original]));
+  assert.throws(() => first.verify([original]));
   assert.throws(() => first.revoke(original));
   assert.throws(() => first.save("global", source, original));
   assert.deepEqual(first.list(), [edited]);
   const promoted = first.save("global", edited, edited);
   assert.match(promoted.rule.id, /^g[1-9]\d*$/);
   assert.equal("project" in promoted, false);
-  assert.throws(() => second.recordUse([edited]));
+  assert.throws(() => second.verify([edited]));
   assert.deepEqual(second.list(), [promoted]);
   second.revoke(promoted);
   const restored = first.save("global", source);
   assert.notEqual(restored.rule.id, promoted.rule.id);
-  assert.throws(() => second.recordUse([promoted]));
+  assert.throws(() => second.verify([promoted]));
   assert.deepEqual(second.list(), [restored]);
 });
 
@@ -90,25 +87,25 @@ test("an ID alone cannot authorize use, revocation or replacement after a manual
   ]) {
     const current = { ...original, ...change };
     writeFileSync(file, JSON.stringify({ ...stored, rules: [current] }));
-    assert.throws(() => first.recordUse([original]));
+    assert.throws(() => first.verify([original]));
     assert.throws(() => first.revoke(original));
     assert.throws(() => first.save("global", source, original));
     assert.deepEqual(second.list(), [current]);
   }
-  assert.throws(() => first.recordUse([{ ...second.list()[0], level: "session" }]));
+  assert.throws(() => first.verify([{ ...second.list()[0], level: "session" }]));
 });
 
-test("repeated saves reuse the live ID and statistics, without conflating scopes or replacing a conflicting edit", t => {
+test("repeated saves reuse the live ID, without conflating scopes or replacing a conflicting edit", t => {
   const { first, second } = profile(t);
   const a = first.save("project", source);
   const b = second.save("project", { ...source, rule: { ...source.rule, text: "List services" } });
   const c = first.save("project", { ...source, project: "/workspace/two" });
   const d = second.save("project", { ...source, model: "@tiny" });
   const e = first.save("project", { ...source, rule: { ...source.rule, scope: "ssh alice@host" } });
-  first.recordUse([a]);
+  first.verify([a]);
   const duplicate = second.save("project", { ...source, rule: { ...source.rule, text: ` ${source.rule.text}` } });
   assert.equal(duplicate.rule.id, a.rule.id);
-  assert.equal(duplicate.uses, 1);
+  assert.equal(duplicate.uses, 0);
   assert.throws(() => second.save("project", a, b));
   assert.deepEqual(first.list(), [duplicate, b, c, d, e]);
 });
@@ -152,20 +149,20 @@ test("unreadable, ambiguous and unsafe profiles never yield rules or get overwri
     assert.throws(() => first.list(), raw);
     assert.throws(() => first.save("global", { ...source, model: "@tiny" }), raw);
     assert.throws(() => first.revoke(a), raw);
-    assert.throws(() => first.recordUse([a]), raw);
+    assert.throws(() => first.verify([a]), raw);
     assert.equal(readFileSync(file, "utf8"), raw);
     assert.equal(existsSync(`${file}.lock`), false);
   }
 });
 
-test("exhausted counters never roll over or partially account for a batch", t => {
+test("exhausted ID counters block writes but legacy usage cannot veto a valid batch", t => {
   const { file, first, second } = profile(t);
   const a = first.save("project", source);
   const b = first.save("global", source);
   const full = { ...b, uses: Number.MAX_SAFE_INTEGER, lastUsed: 123 };
   writeFileSync(file, JSON.stringify({ version: 1, nextId: Number.MAX_SAFE_INTEGER, rules: [a, full] }));
   assert.throws(() => first.save("project", source, a));
-  assert.throws(() => second.recordUse([a, b]));
+  second.verify([a, b]);
   assert.deepEqual(first.list(), [a, full]);
   second.revoke(b);
   assert.deepEqual(first.list(), [a]);
@@ -176,13 +173,13 @@ test("a competing writer blocks all mutations without consuming its lock or chan
   const a = first.save("project", source);
   writeFileSync(`${file}.lock`, "busy");
   assert.throws(() => second.save("global", source, a));
-  assert.throws(() => second.recordUse([a]));
+  assert.throws(() => second.verify([a]));
   assert.throws(() => second.revoke(a));
   assert.equal(readFileSync(`${file}.lock`, "utf8"), "busy");
   assert.deepEqual(first.list(), [a]);
   rmSync(`${file}.lock`);
-  second.recordUse([a]);
-  assert.equal(first.list()[0].uses, 1);
+  second.verify([a]);
+  assert.equal(first.list()[0].uses, 0);
 });
 
 test("recreating the profile cannot revive an in-flight grant even when its public ID repeats", t => {
@@ -192,7 +189,7 @@ test("recreating the profile cannot revive an in-flight grant even when its publ
   const replacement = second.save("project", source);
   assert.equal(stale.rule.id, replacement.rule.id);
   assert.ok(replacement.generation && replacement.generation !== stale.generation);
-  assert.throws(() => first.recordUse([stale]));
+  assert.throws(() => first.verify([stale]));
   assert.throws(() => first.revoke(stale));
   assert.throws(() => first.save("global", source, stale));
   assert.deepEqual(second.list(), [replacement]);
@@ -206,7 +203,7 @@ test("durable directory constraints are canonical, distinct and checked again on
   for (const directory of ["", "..", "../outside", "/absolute", "a/../b", "a/", "./a", "a\nb"]) {
     assert.throws(() => first.save("project", { ...source, directory }));
   }
-  assert.throws(() => second.recordUse([root, { ...nested, directory: "." }]));
+  assert.throws(() => second.verify([root, { ...nested, directory: "." }]));
   assert.deepEqual(first.list(), [root, nested]);
 });
 
@@ -222,7 +219,7 @@ test("form edits invalidate stale matches even when the generation and text are 
     assert.throws(() => second.list());
   }
   replace([{ ...form, limit: { ...form.limit, max: 10 } }]);
-  assert.throws(() => first.recordUse([saved]));
+  assert.throws(() => first.verify([saved]));
   assert.throws(() => first.revoke(saved));
   assert.throws(() => first.save("global", saved, saved));
   assert.equal(second.list()[0].uses, 0);

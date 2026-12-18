@@ -55,7 +55,10 @@ export class ModeManager {
   /** An omitted mode toggles the existing preference. */
   setMode(mode?: ApprovalMode): { mode: ApprovalMode; saved: boolean } {
     const next = mode ?? (this.configStore.config.mode === "auto" ? "interactive" : "auto");
-    this.configStore.config.mode = next;
+    if (this.configStore.config.mode !== next) {
+      this.configStore.config.mode = next;
+      this.configStore.invalidateReviews();
+    }
     this.logger.log(`mode-manager: switched to ${next}`);
     return { mode: next, saved: this.configStore.persist({ mode: next }) };
   }

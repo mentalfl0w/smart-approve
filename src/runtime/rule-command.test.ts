@@ -192,12 +192,14 @@ test("reviewing a cross-project suggestion allows a narrower project grant and p
     assert.ok(suggestion);
     let options: string[] = [];
     h.ctx.ui.select = async (_, choices) => { options = choices; return h.t.ruleProject; };
-    h.ctx.ui.editor = async (_, draft) => draft === original ? narrower : undefined;
-    h.ctx.ui.confirm = async () => true;
+    let prompt = "";
+    h.ctx.ui.editor = async () => assert.fail("a complete draft needs no editor");
+    h.ctx.ui.confirm = async (_, body) => { prompt = body; return true; };
     const answer = await reviewSuggestion(h.ctx, h.t, h.rules, suggestion, undefined, original, { form, command: example });
     assert.equal(answer, undefined);
     assert.ok(options.includes(h.t.ruleGlobal) && options.includes(h.t.ruleProject));
-    assert.deepEqual(h.managed().map(entry => entry.rule.text), [narrower]);
+    assert.ok(prompt.includes(original) && prompt.includes(h.t.ruleProject) && prompt.includes(example));
+    assert.deepEqual(h.managed().map(entry => entry.rule.text), [original]);
     assert.deepEqual(h.rules.managed(undefined, h.dir), []);
   });
 });

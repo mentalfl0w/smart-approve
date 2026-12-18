@@ -44,7 +44,7 @@ In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart 
 
 ## Modes and runtime switching
 
-An automatic verdict can decide a call only when the review starts and finishes in `auto`. Interactive mode can reuse a confirmed [semantic rule](#allow-similar-for-this-session) after a low-risk chat review. Switching modes during a review requires a human decision unless an exact grant applies.
+An automatic verdict can decide a call only when the review starts and finishes in `auto`. Interactive mode can reuse a confirmed [semantic rule](#allow-similar-for-this-session) after a low-risk chat review. Changing modes cancels pending reviews, including open approval dialogs. Retry the operation under the new mode.
 
 | Mode | Dangerous operations |
 |---|---|
@@ -57,7 +57,7 @@ Recursive deletes outside the session root and outside temp/cache directories, p
 
 Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
-Use the host's command menu for argument completion. Mode, model and analysis changes persist in the active profile. Changing the reviewer or analysis policy cancels pending reviews. Saving a model selector does not contact the provider or verify its availability. A failed save leaves the previous reviewer and analysis setting active.
+Use the host's command menu for argument completion. Mode, model and analysis changes persist in the active profile. Changing the mode, reviewer or analysis policy cancels pending reviews. Saving a model selector does not contact the provider or verify its availability. A failed save leaves the previous reviewer and analysis setting active.
 
 ```
 /smart-approve              # toggle interactive <-> auto
@@ -206,7 +206,7 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 |---|---|---|
 | Allow once | None | Current call only |
 | Allow for this session | In memory | Cleared on session switch or shutdown |
-| Allow and save suggested rule for this session | Editable rule in memory | Cleared on session switch or shutdown |
+| Allow by this rule for the session | Editable rule in memory | Cleared on session switch or shutdown |
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
@@ -218,9 +218,11 @@ Exact grants are checked before model analysis and apply to every flagged operat
 
 #### Allow similar for this session
 
-The approval menu shows the suggested activity, fixed scope and the changes you would allow. For example, `ssh admin@server01 'docker ps'` might suggest “Inspect container status and logs without changing services.” **Allow and save suggested rule for this session** approves the command and saves the displayed rule in one selection. Choose **Edit session rule…** to change it or write your own if there is no suggestion. Submitting a valid edit approves the command and saves the rule. Cancelling denies the command. The reviewer receives the rule on subsequent eligible calls, so keep secrets out of it. Each rule is one line of up to 300 characters.
+Choose **Allow this exact command for the session** to skip the reviewer on an identical call. Choose **Allow by this rule for the session** to reuse a displayed range with a fresh chat review. For example, approving 20 lines from one container can cover 10 lines from that same container. The saved rule notification includes its revocation command.
 
-There is no rule count limit per session. Each review sends at most 4,096 characters of JSON for the list of matching candidates. Smart Approve reserves space for eligible rules at each step, then fills the remaining space with recent rules. It never cuts off part of a rule. Only rules sent for that review can authorize it. Omitted rules stay available through `/smart-approve rules` and can be revoked normally.
+The first menu offers at most five choices. **More approval options…** includes permanent exact approval, editing and any secondary actions. For commands with fixed arguments, the rule option lives there too. Such rules can participate in eligible workflows. Submitting an edit approves the call and saves the session rule. Cancelling denies the call. Keep secrets out of the one-line description (300 characters maximum). It goes to the reviewer on eligible calls.
+
+The candidate rules and per-step ID lists share a 4,096-character JSON budget. Smart Approve reserves space for each step before filling the remaining space with recent rules. Only complete rules sent for that review can authorize it. Omitted rules stay available through `/smart-approve rules`.
 
 Only **interactive** mode uses semantic rules. On a later call, the chat reviewer must return low risk, recommend approval and identify a confirmed rule that covers the requested effects. Missing, uncertain or inconsistent answers return to you. Auto uses its existing risk policy and receives neither rule candidates nor activity history. No second model call is required.
 
@@ -238,24 +240,26 @@ Rule text describes the task. Smart Approve derives the allowed changes from the
 
 | Example | Changes offered for that form |
 |---|---|
-| `ssh node-a 'docker logs --tail 20 web'` | 1–20 lines per call. The container stays fixed. Accepts `-n` or `--tail` before or after the container. |
-| `ssh node-a 'journalctl -n 50'` | 1–50 lines per call, using `-n 10` or `--lines=10`, for example. |
-| `curl -q --max-time 5 https://status.example.invalid/health` | 1–5 whole seconds per call using `--max-time` or `-m`. The URL stays fixed. |
+| `ssh node-a 'docker logs --tail 20 web'` | 1–20 lines per step. The container stays fixed. Accepts `-n` or `--tail` before or after the container. |
+| `ssh node-a 'journalctl -n 50'` | 1–50 lines per step, using `-n 10` or `--lines=10`, for example. |
+| `curl -q --max-time 5 https://status.example.invalid/health` | 1–5 whole seconds per step using `--max-time` or `-m`. The URL stays fixed. |
 | `ssh node-a 'journalctl -u web --grep ready -n 20'` | Any one ASCII keyword starting with a letter, followed by up to 31 letters or digits. Service and line count stay fixed. The reviewer judges relevance. |
 
-Only these narrow argument layouts support variable values. Other eligible commands keep their arguments fixed. A workflow saved as a unit keeps all arguments fixed if several positions could vary. Repeated flags, additional options, changed targets and unsupported spellings cannot borrow a different form. Numeric limits apply separately to each call. Use exact approval if allowing a different keyword or a smaller number could disclose sensitive data.
+Only these narrow argument layouts support variable values. Other eligible commands keep their arguments fixed. A workflow saved as a unit keeps all arguments fixed if several positions could vary. Repeated flags, additional options, changed targets and unsupported spellings cannot borrow a different form. Each repeated step has its own limit. There is no cumulative quota. Use exact approval if allowing a different keyword or a smaller number could disclose sensitive data.
 
-When a unique existing rule can be expanded, **Approve and expand the existing rule…** shows the rule ID, storage level and proposed change. Confirming approves the current call and replaces that rule with a fresh ID. An increase affects only that form. A new form at the same scope keeps the previous alternatives. The original rule text still applies. Choose **Allow once** to leave existing limits untouched. Editing the prose alone cannot add a new operation. Independent grants remain valid until revoked, including broader grants in other levels.
+**Raise the limit and allow…** appears for one unambiguous numeric increase on the same operation. Check the old and new limits, target and storage level before confirming. If the text contains the old number, revise it first in the editor. Without an editor this shortcut is unavailable in that case. Check written-out limits yourself. The replacement has a fresh ID. **Allow once** leaves the old limit intact.
 
-#### Automatic rule grouping
+Changing the target, fixed arguments or action requires a separate grant. Existing multi-operation grants remain usable and revocable as a unit. They cannot be extended. Other grants remain valid until revoked, including broader grants at other levels.
 
-Smart Approve reuses the ID of an identical rule saved again in the same scope. Similar read permissions appear together in `/smart-approve rules` and in the existing chat review, with no merge prompt or additional model call. Each alternative keeps its exact wording, usage and ID. A group for reading build logs and test logs does not authorize deployment logs. You can still edit or revoke one alternative independently. Grouping never promotes a session rule to Project or Global.
+#### Related rules
+
+Similar read permissions appear together in `/smart-approve rules`. Each rule goes to the reviewer separately and keeps its own ID, text and revocation command. An identical rule saved again in the same scope reuses its ID.
 
 A static local preamble such as `set -eo pipefail; echo 'Status';` remains visible in the workflow. For a flat list, the reviewer may use the first substantive step’s ID for those labels and settings only if they add no other effects. A standalone `set` grant cannot cover a workflow.
 
 #### Saving a rule across sessions
 
-Use `/smart-approve rules` to see each rule's ID, scope, reviewer, match count and last use. `/smart-approve promote r1` works without waiting for a suggestion. Choose the scope, review the text and confirm. This replaces the original rule. Use the new ID for edits and revocation.
+Use `/smart-approve rules` to see each rule's ID, scope, reviewer, match count and last use. These statistics cover the current plugin instance and reset on reload. A match revalidates the grant under the writer lock without rewriting the grant file. `/smart-approve promote r1` works without waiting for a suggestion. Choose the scope, review the text and confirm. This replaces the original rule. Use the new ID for edits and revocation.
 
 | Level | Where it applies |
 |---|---|
@@ -269,14 +273,14 @@ Promotion retains the configured model selector, command structure and workspace
 
 The chat reviewer labels recurring activities such as `read-container-logs` during the existing review. Only explicit human approvals of eligible interactive Bash calls at the workspace root with a valid label count. Automatic decisions, remembered matches, denials and cancellations do not count. Subdirectory rules can still be promoted manually.
 
-Equivalent read labels such as `inspect-pipeline-job-logs` and `read-pipeline-job-logs` share counts within the same scope and reviewer. The reviewer can also identify equivalent read labels already known to that scope. Merging preserves distinct sessions, projects and suppression choices. Labels are not permissions.
+Equivalent read labels such as `inspect-pipeline-job-logs` and `read-pipeline-job-logs` share counts within the same scope and reviewer. Only the local read/inspect normalization and existing legacy aliases group labels. The reviewer receives no activity history and cannot merge counters or grant permissions.
 
 - **Project:** at least 3 approvals in 2 or more sessions in one project.
 - **Global:** at least 5 approvals across 3 or more projects for the same activity, scope and model. You can still choose just this project.
 
-Use `/smart-approve suggestions` or review the suggestion in the next matching approval menu. **Not now** snoozes it for 30 days. **Never suggest this again** suppresses it indefinitely. Saving a rule always needs confirmation and does not approve the pending command. During approval the current command supplies the form. From the suggestions list, enter a matching example command and rule text in the editor. The example is never executed. Without an editor, confirm during a matching review. History retains no command or draft.
+Use `/smart-approve suggestions` or review the suggestion in the next matching approval menu. **Not now** snoozes it for 30 days. **Never suggest this again** suppresses it indefinitely. Saving a rule always needs confirmation and does not approve the pending command. During approval the current command supplies the form. A complete draft goes straight to confirmation after scope selection. Choose a session edit and promote it if you want different wording. From the suggestions list, enter a matching example command and rule text in the editor. The example is never executed. Without an editor, confirm during a matching review. History retains no command or draft.
 
-The active profile stores confirmed rule text, command fingerprints, variable constraints, usage and hashes of accepted suggestions in `smart-approve-rules.json`. A stale open dialog cannot reuse an accepted suggestion after revocation, even if the history update failed. `smart-approve-history.json` stores activity labels, executable and SSH scopes (including usernames and hosts), selectors, suppression settings and counts keyed by hashes of workspace paths and session IDs. Up to eight labels from the current project, scope and model can help the reviewer group related actions. Usage counts and project history stay local. Turn off `rememberDecisions` to stop learning and reusing rules. Deleting history while hosts are closed clears the activity counts and suppression settings, leaving confirmed rules and accepted suggestion hashes intact.
+The active profile stores confirmed rule text, command fingerprints, variable constraints, any displayed Docker container or journal service name, and hashes of accepted suggestions in `smart-approve-rules.json`. A stale open dialog cannot reuse an accepted suggestion after revocation, even if the history update failed. `smart-approve-history.json` stores activity labels, executable and SSH scopes (including usernames and hosts), selectors, suppression settings and counts keyed by hashes of workspace paths and session IDs. History stays local. The display field never stores complete commands, URLs or search keywords. Use exact approval or allow once if a service name is sensitive. Turn off `rememberDecisions` to stop learning and reusing rules. Deleting history while hosts are closed clears the activity counts and suppression settings, leaving confirmed rules and accepted suggestion hashes intact.
 
 ### 6. Critical behaviors that always require your confirmation
 

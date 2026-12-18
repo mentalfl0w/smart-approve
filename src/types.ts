@@ -222,13 +222,9 @@ export interface SemanticReview {
   scope: string;
   operations?: readonly string[];
   prefixSteps?: number;
-  /** Absent when only a single rule for the complete workflow can apply. */
-  operationScopes?: readonly string[];
   /** Eligible public IDs per position, after filtering and prompt packing. */
   operationRuleCandidates?: readonly (readonly string[])[];
-  rules: readonly (Rule | { scope: string; anyOf: readonly Pick<Rule, "id" | "text">[] })[];
-  /** Activity labels are grouping hints only, never rule IDs or authorization. */
-  knownActivities?: readonly string[];
+  rules: readonly Rule[];
   /** Relative to the host project; only supplied when evaluating durable grants. */
   workingDirectory?: string;
   /** Even if no candidate fits, a model allow must not bypass the missing match. */
@@ -245,7 +241,6 @@ export interface RiskAnalysis {
   recommend?: string;
   proposedRule?: string;
   activity?: string;
-  equivalentActivities?: readonly string[];
   matchedRuleId?: string;
   operationRuleIds?: readonly (string | null)[];
   combinedEffectsCovered?: boolean;

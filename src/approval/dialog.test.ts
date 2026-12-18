@@ -67,7 +67,7 @@ test("one selection accepts a visible session rule, without editing or confirmin
     assert.ok(prompt.indexOf(proposal.scope) < prompt.lastIndexOf("git log"));
     assert.match(prompt, lang === "en" ? /this session/i : /本次会话/);
     assert.match(prompt, lang === "en" ? /reviewer/i : /审查模型/);
-    assert.ok(h.selectChoices?.[0].includes(t.editSimilar));
+    assert.ok(h.selectChoices?.[0].includes(t.moreChoices));
   }
 });
 
@@ -76,7 +76,7 @@ test("editing a proposed rule grants only the submitted text and discloses the s
     const { ctx, calls } = makeHarness();
     const t = getI18n(lang);
     let prefill;
-    ctx.ui.select = async (_, choices) => choices.indexOf(t.editSimilar);
+    ctx.ui.select = async (_, choices) => choices.indexOf(choices.includes(t.editSimilar) ? t.editSimilar : t.moreChoices);
     ctx.ui.editor = async (title, draft) => {
       assert.ok(title.includes(proposal.scope));
       prefill = draft;
@@ -93,7 +93,7 @@ test("a proposal leaves exact session and permanent grants available without edi
   for (const remember of ["session", "permanent"] as const) {
     const h = makeHarness();
     const t = h.deps.t;
-    h.ctx.ui.select = async (_, choices) => choices.indexOf(remember === "session" ? t.sessionAllow : t.permanentAllow);
+    h.ctx.ui.select = async (_, choices) => choices.indexOf(remember === "session" ? t.exactSession : choices.includes(t.moreChoices) ? t.moreChoices : t.exactPermanent);
     h.ctx.ui.editor = async () => undefined;
     const result = await confirmWithRemember(h.ctx, "bash", "git log", t, true, "both", undefined, proposal);
     assert.deepEqual(result, { ok: true, remember });
@@ -121,7 +121,7 @@ test("invalid rule submissions let the operator correct the text before saving",
 test("cancelling the editor, including after a blank submission, never grants permission", async () => {
   for (const entries of [[undefined], ["", undefined]]) {
     const h = makeHarness();
-    h.selectResult = h.deps.t.editSimilar;
+    h.ctx.ui.select = async (_, labels) => labels.includes(h.deps.t.moreChoices) ? h.deps.t.moreChoices : h.deps.t.editSimilar;
     const count = entries.length;
     let opened = 0;
     h.ctx.ui.editor = async () => { opened++; return entries.shift(); };
@@ -136,9 +136,9 @@ test("abort during selection or editing discards a late approval", async () => {
   for (const stage of ["select", "edit"]) {
     const h = makeHarness();
     const controller = new AbortController();
-    h.ctx.ui.select = async (_, __, options) => {
+    h.ctx.ui.select = async (_, labels, options) => {
       assert.equal(options?.signal, controller.signal);
-      if (stage === "edit") return h.deps.t.editSimilar;
+      if (stage === "edit") return labels.includes(h.deps.t.moreChoices) ? h.deps.t.moreChoices : h.deps.t.editSimilar;
       controller.abort();
       return h.deps.t.similarAllow;
     };

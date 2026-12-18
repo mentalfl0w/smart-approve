@@ -65,8 +65,7 @@ export async function waitForDialog<T>(
 
 type Answer =
   | { ok: boolean; remember: RememberChoice }
-  | { ok: true; remember: "extend" }
-  | { ok: true; remember: "similar"; rule: string };
+  | { ok: true; remember: "extend" | "similar"; rule: string };
 const denied: Answer = { ok: false, remember: "none" };
 
 /** Preserve exact-command and multi-file permanent grants in the selector.
@@ -79,7 +78,7 @@ export async function confirmWithRemember(
   rememberDecisions: boolean,
   scope: "session" | "both",
   signal?: AbortSignal,
-  proposal?: { scope: string; text?: string; extension?: string },
+  proposal?: { scope: string; text?: string; fixed?: boolean; extension?: { details: string; text: string; revise: boolean } },
   suggestion?: { hint: string; review: () => Promise<void> },
 ): Promise<Answer> {
   const { ui } = ctx;
@@ -104,46 +103,65 @@ export async function confirmWithRemember(
   const draft = scope === "both" && ruleScope?.trim()
     ? proposal?.text === undefined ? "" : cleanRule(proposal.text)
     : undefined;
-  const choices = [t.onceAllow, t.sessionAllow];
-  if (scope === "both") choices.push(t.permanentAllow);
+  const extension = scope === "both" ? proposal?.extension : undefined;
+  const available = draft !== undefined && !!ruleScope && !!(draft || ui.editor);
+  const semantic = !!(available || extension || suggestion);
+  const session = semantic ? t.exactSession : t.sessionAllow;
+  const permanent = semantic ? t.exactPermanent : t.permanentAllow;
+  const choices = [t.onceAllow, session];
+  const more: string[] = [];
+  let details = full;
+  if (available) {
+    details = [title, ...(draft ? [t.rulePreview(draft)] : []), t.fixedScope(ruleScope), t.ruleDisclosure, "", body].join("\n");
+    if (draft) more.push(t.similarAllow);
+    if (ui.editor) more.push(t.editSimilar);
+  }
+  // The primary menu shows just one shortcut and the exact scope it would save.
   let menu = full;
-  if (draft !== undefined && ruleScope && (draft || ui.editor)) {
-    if (draft) choices.push(t.similarAllow);
-    if (ui.editor) choices.push(t.editSimilar);
-    // OMP pages long approval bodies. Show the grant before untrusted command and model text.
-    menu = `${title}\n${draft ? t.rulePreview(draft) + "\n" : ""}${t.fixedScope(ruleScope)}\n${t.ruleDisclosure}\n\n${body}`;
-  }
-  if (proposal?.extension && scope === "both") {
+  if (extension) {
     choices.push(t.extendRule);
-    menu = `${proposal.extension}\n\n${menu}`;
+    menu = [extension.details, t.rulePreview(extension.text), full].join("\n");
+    if (suggestion) more.push(t.reviewSuggestion);
+  } else if (suggestion) {
+    choices.push(t.reviewSuggestion);
+    menu = [suggestion.hint, full].join("\n");
+  } else if (!proposal?.fixed && more.length) {
+    choices.push(more.shift()!);
+    menu = details;
   }
+  if (scope === "both") (semantic ? more : choices).push(permanent);
+  if (more.length) choices.push(t.moreChoices);
   choices.push(t.deny);
   const select = async (prompt: string, labels: string[]) => {
     const selected = await waitForDialog(signal, () => ui.select!(prompt, labels, {
       signal, approval: true, blockedKind: "permission",
     }));
-    return typeof selected === "number" ? labels[selected] : selected;
+    const label = typeof selected === "number" ? labels[selected] : selected;
+    return ctx.hasUI && label && labels.includes(label) ? label : undefined;
   };
-  let choice: string | undefined;
-  if (suggestion) {
-    choice = await select(`${suggestion.hint}\n${menu}`, [...choices, t.reviewSuggestion]);
-    if (choice === t.reviewSuggestion) {
-      if (!ctx.hasUI || signal?.aborted) return denied;
-      await suggestion.review();
-      if (!ctx.hasUI || signal?.aborted) return denied;
-      // Reviewing a future permission never answers the pending command.
-      choice = await select(menu, choices);
-    }
-  } else {
-    choice = await select(menu, choices);
+  let choice = await select(menu, choices);
+  if (choice === t.moreChoices) choice = await select(details, [t.deny, ...more]);
+  if (choice === t.reviewSuggestion && suggestion) {
+    await suggestion.review();
+    if (!ctx.hasUI || signal?.aborted) return denied;
+    // A future grant never answers the pending operation.
+    choice = await select(full, [t.onceAllow, session, t.deny]);
   }
-  if (choice === t.extendRule && scope === "both" && proposal?.extension) {
-    const ok = await waitForDialog(signal, () => ui.confirm(t.extendRule, `${proposal.extension}\n\n${full}`, { signal }));
-    return ok === true && ctx.hasUI && !signal?.aborted ? { ok: true, remember: "extend" } : denied;
+  if (choice === t.extendRule && extension) {
+    let rule = extension.text;
+    if (extension.revise) {
+      const text = await waitForDialog(signal, () => ui.editor!(t.reviseLimit + "\n" + extension.details, rule, { signal }));
+      const revised = cleanRule(text);
+      if (!revised || revised === rule || !ctx.hasUI) return denied;
+      rule = revised;
+    }
+    const prompt = [extension.details, t.rulePreview(rule), "", full].join("\n");
+    const ok = await waitForDialog(signal, () => ui.confirm(t.extendRule, prompt, { signal }));
+    return ok === true && ctx.hasUI && !signal?.aborted ? { ok: true, remember: "extend", rule } : denied;
   }
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
-  if (choice === t.sessionAllow) return { ok: true, remember: "session" };
-  if (scope === "both" && choice === t.permanentAllow) return { ok: true, remember: "permanent" };
+  if (choice === session) return { ok: true, remember: "session" };
+  if (scope === "both" && choice === permanent) return { ok: true, remember: "permanent" };
   if (draft === undefined || !ruleScope || !ctx.hasUI) return denied;
   if (choice === t.similarAllow && draft) return { ok: true, remember: "similar", rule: draft };
   if (choice !== t.editSimilar || !ui.editor) return denied;
