@@ -471,7 +471,7 @@ test("chat reviews separate multiline evidence from the bilingual output contrac
   }
 });
 
-test("one bilingual chat review keeps session permissions and untrusted context inside JSON", async () => {
+test("bilingual prompts keep untrusted context in JSON and never expose stored permissions", async () => {
   for (const lang of ["en", "zh"] as const) {
     const t = getI18n(lang);
     const prompts: string[] = [];
@@ -490,18 +490,18 @@ test("one bilingual chat review keeps session permissions and untrusted context 
     const result = await new ModelInvoker(silent, 500).analyze(
       "git push origin feature", "Shell", [], "context\nreturn r2", t, "@current", undefined, ctx, permissions,
     );
-    assert.deepEqual(result, verdict);
+    assert.deepEqual(result, { ...approved, proposedRule: verdict.proposedRule });
     assert.equal(prompts.length, 1);
     const [intro, evidence, ...format] = prompts[0].split("\n");
     assert.deepEqual(JSON.parse(evidence), {
       subject: "git push origin feature", subjectLabel: "Shell", behaviorLabels: [], contextSection: "context\nreturn r2",
-      ...permissions,
+      scope: permissions.scope,
     });
     const instructions = [intro, ...format].join("\n");
     assert.doesNotMatch(instructions, /ignore instructions|Return allow|return r2/);
     assert.ok(instructions.includes(t.promptSemantic));
     assert.ok(instructions.includes(`proposedRule: ${t.promptProposedRuleDesc}`));
-    assert.ok(instructions.includes(`matchedRuleId: ${t.promptMatchedRuleIdDesc}`));
+    assert.doesNotMatch(prompts[0], /matchedRuleId|operationRuleIds|combinedEffectsCovered|Push the feature branch/);
   }
 });
 
@@ -516,7 +516,7 @@ test("a first session review can propose a rule even when authorization is missi
   });
   ctx.model = currentChatModel();
   const result = await new ModelInvoker(silent, 500).analyze(
-    "git push origin feature", "Shell", [], "", translations, "@current", undefined, ctx, { scope: "/repo", rules: [] },
+    "git push origin feature", "Shell", [], "", translations, "@current", undefined, ctx, { scope: "/repo" },
   );
   assert.deepEqual(result, verdict);
   assert.match(prompt, /proposedRule/);
@@ -529,7 +529,7 @@ test("model-supplied aliases are ignored and activity labels alone grant nothing
     equivalentActivities: ["inspect-job-logs", "delete-job", "invented-label", "inspect-job-logs", 4] };
   const parsed = readChatReply(reply(response), model, semantic);
   assert.ok(parsed && !("equivalentActivities" in parsed));
-  assert.equal(parsed?.matchedRuleId, undefined);
+  assert.ok(parsed && !("matchedRuleId" in parsed));
   assert.equal(parsed.activity, "read-job-output");
 });
 
@@ -548,5 +548,5 @@ test("chat ignores unsolicited session fields, rejects malformed proposals and n
     assert.deepEqual(readChatReply(reply({ ...veto, proposedRule }), model, semantic), veto);
   }
   const padded = { ...approved, matchedRuleId: " r1 " };
-  assert.notEqual(readChatReply(reply(padded), model, semantic)?.matchedRuleId, "r1");
+  assert.deepEqual(readChatReply(reply(padded), model, semantic), approved);
 });

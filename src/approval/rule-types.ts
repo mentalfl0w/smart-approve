@@ -7,7 +7,7 @@ export function cleanRule(value: unknown): string | undefined {
   return value.trim() || undefined;
 }
 
-/** Only these fields go to the reviewer. */
+/** Operator-facing note and identity. Never sent to the reviewer. */
 export interface Rule {
   readonly id: string;
   readonly text: string;

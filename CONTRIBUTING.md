@@ -41,5 +41,6 @@ Keep syntax and path checks independent of model verdicts and UI. Add the behavi
 
 - A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.
 - Keep context, prompt evidence and the display text separate. Direct protected-file requests omit edits and conversation excerpts by default. Test the fields received by the review adapter.
+- In interactive mode, one user-confirmed scope must cover the entire operation before skipping review. Never combine independent grants or let a reviewer select one. Exercise both the scope boundary and the actual number of prompts and delegated calls in `src/approval/semantic.test.ts`.
 - A missing model, partial positive reply, timeout or mismatched identity cannot create a new automatic approval. Use an in-memory provider to exercise this path without credentials.
 - Only the host executes native tools. Test that an approved call delegates exactly once, that a cancelled call never delegates, and that the original native result is preserved.

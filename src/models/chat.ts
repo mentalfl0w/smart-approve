@@ -49,23 +49,14 @@ export function readChatReply(reply: unknown, model: ChatModel, semantic?: Seman
     }
     if (!analysis.risk && !analysis.recommend) return null;
     if (semantic) {
+      const words = value.suggestedWords;
+      if (semantic.suggestWords && Array.isArray(words) && words.length > 0 && words.length <= 6 &&
+          words.every(w => typeof w === "string" && /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(w))) {
+        analysis.suggestedWords = [...new Set<string>(words)];
+      }
       if (validActivity(value.activity)) analysis.activity = value.activity;
       const proposal = cleanRule(value.proposedRule);
       if (proposal) analysis.proposedRule = proposal;
-      if (semantic.rules.length) {
-        if (value.matchedRuleId != null) {
-          if (typeof value.matchedRuleId !== "string" || !value.matchedRuleId) return analysis;
-          analysis.matchedRuleId = value.matchedRuleId;
-        }
-        if (semantic.operations) {
-          const ids = value.operationRuleIds;
-          if (Array.isArray(ids) && ids.length === semantic.operations.length &&
-              ids.every(id => id === null || typeof id === "string")) {
-            analysis.operationRuleIds = ids;
-            analysis.combinedEffectsCovered = value.combinedEffectsCovered === true;
-          }
-        }
-      }
     }
     return analysis;
   } catch {
@@ -98,7 +89,6 @@ export async function completeChat(
       apiKey: registry.resolver(model, sessionIdOf(ctx)),
     });
   }
-  semantic?.onChat?.();
   const reply = await pending;
   return signal.aborted ? null : readChatReply(reply, expected, semantic);
 }

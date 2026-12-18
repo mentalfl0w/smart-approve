@@ -224,3 +224,17 @@ test("form edits invalidate stale matches even when the generation and text are 
   assert.throws(() => first.save("global", saved, saved));
   assert.equal(second.list()[0].uses, 0);
 });
+
+test("durable v2 grants reject keyword lists, legacy wildcards and multiple alternatives", t => {
+  const { first } = profile(t);
+  const form = { version: 2 as const, key: "a".repeat(64) };
+  for (const forms of [
+    [{ ...form, words: ["Retry"], lines: 10 }],
+    [{ ...form, keyword: true as const }],
+    [form, { ...form, key: "b".repeat(64) }],
+    [{ key: "b".repeat(64) }, form],
+  ]) {
+    assert.throws(() => first.save("project", { ...source, forms }));
+  }
+  assert.deepEqual(first.list(), []);
+});

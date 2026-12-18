@@ -4,7 +4,7 @@
  * One flow for every covered entry point (Bash, Eval, protected-path file
  * tools, and proc stdin routed through a gate):
  *
- *   allow-list -> hard pre-model blocks for UI-less hosts -> model analysis
+ *   exact grants -> UI requirements -> confirmed scopes -> model advice
  *   -> auto verdict by threshold, or interactive dialog -> remember.
  *
  * The flow never treats "statically undeterminable" as a decision by itself:
@@ -155,6 +155,9 @@ export class ApprovalFlow {
     const initialMode = config.mode;
     const plan = () => reviewPlan(config, ctx.hasUI === true, request.manualReview !== undefined, initialMode);
     const remember = config.rememberDecisions && request.grants.length > 0;
+    const selector = config.model;
+    const root = request.semantic ? projectRoot(ctx) : undefined;
+    let semantic: RuleReview | undefined;
 
     // Recheck after waiting. Only an explicit grant covering every target
     // can spare the next caller its own review.
@@ -170,19 +173,32 @@ export class ApprovalFlow {
       }
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
+      semantic = undefined;
+      if (initialMode === "interactive" && config.mode === initialMode && remember && config.rememberDecisions &&
+          root && sessionId && ctx.hasUI && ctx.ui.select && !request.manualReview && request.semantic && this.deps.rules) {
+        if (selector !== config.model || root !== projectRoot(ctx)) return this.aborted();
+        semantic = this.deps.rules.review(sessionId, request.cwd, request.semantic, selector, root);
+        if (semantic.match) {
+          try {
+            this.deps.rules.use(semantic.match, sessionId);
+          } catch {
+            return this.revokedGrant();
+          }
+          logger.log(`${request.toolName}: confirmed scope ${semantic.match.rule.id}`);
+          return { allowed: true, source: "allowlist" };
+        }
+      }
     };
 
     const review = async (): Promise<ApprovalOutcome> => {
       const early = preflight();
       if (early) return early;
       const enabled = usesModel(config.llmAnalysis, plan());
-      // Auto already has its own risk policy. Do not send grants or history to that reviewer.
-      const semantic = initialMode === "interactive" && config.mode === initialMode && enabled && remember &&
-        sessionId && ctx.hasUI && !request.manualReview && request.semantic && ctx.ui.select
-        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model, projectRoot(ctx)) : undefined;
-      let chat = false;
-      if (semantic) semantic.onChat = () => { chat = true; };
-      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, semantic) : null;
+      // Only scope and operation names enter the chat prompt. No stored permissions or IDs.
+      const advice = semantic && {
+        scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
+      };
+      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice) : null;
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
@@ -195,28 +211,10 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        const offer = chat && !semantic?.storageError && initialMode === config.mode ? semantic : undefined;
-        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, offer);
+        const offer = semantic?.storageError ? undefined : semantic;
+        return this.askUser(request, analysis, decision, enabled, ctx, signal,
+          semantic?.storageError ? t.ruleStorageError : note, offer);
       });
-      if (semantic?.storageError) return prompt(t.ruleStorageError);
-      if (semantic && (semantic.rules.length || semantic.rulesOmitted) && analysis && sessionId && this.deps.rules) {
-        const coverage = this.deps.rules.coverage(sessionId, semantic, analysis);
-        if (!coverage.covered) {
-          return prompt(coverage.missing?.length ? t.uncoveredSteps(coverage.missing.join(", ")) : t.ruleMismatch);
-        }
-        if (!chat || analysis.risk !== "low" || analysis.recommend !== "allow" || decision?.verdict !== "allow" ||
-            !ctx.hasUI || initialMode !== config.mode) return prompt();
-        const invalid = this.validateApproval(request, sessionId);
-        if (invalid) return invalid;
-        if (semantic.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
-        try {
-          this.deps.rules.use(coverage.matches);
-        } catch {
-          return prompt(t.ruleStorageError);
-        }
-        logger.log(`${request.toolName}: matched rules ${analysis.operationRuleIds ?? analysis.matchedRuleId}`);
-        return { allowed: true, source: "allowlist" };
-      }
       if (current.kind === "human") return prompt();
       if (!decision) {
         if (current.askOnMissing) return prompt();
@@ -327,7 +325,8 @@ export class ApprovalFlow {
     const { config, allowList, logger, t, rules } = this.deps;
     const remember = config.rememberDecisions && request.grants.length > 0;
     const sessionId = sessionIdOf(ctx);
-    const activity = semantic?.project && semantic.project === request.cwd && !semantic.storageError && analysis?.activity
+    const selector = config.model;
+    const activity = !semantic?.form.words && semantic?.project && semantic.project === request.cwd && !semantic.storageError && analysis?.activity
       ? { scope: semantic.scope, project: semantic.project, model: config.model, activity: analysis.activity }
       : undefined;
     let suggestion;
@@ -345,7 +344,6 @@ export class ApprovalFlow {
         ctx.ui.notify?.(t.ruleStorageError, "warning");
       }
     }
-    if (semantic?.rulesOmitted) reviewNote = reviewNote ? `${reviewNote}\n${t.rulesOmitted}` : t.rulesOmitted;
     const body = formatReviewBody(request, analysis, {
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
@@ -372,7 +370,9 @@ export class ApprovalFlow {
       request.rememberScope,
       signal,
       semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
-        text: analysis?.proposedRule, fixed: !semantic.form.limit && !semantic.form.keyword, extension }
+        text: semantic.form.words ? undefined : analysis?.proposedRule ?? t.ruleDefault,
+        word: semantic.form.words?.[0], suggestions: analysis?.suggestedWords,
+        fixed: !semantic.form.limit && !semantic.form.words, extension }
         : undefined,
       suggestion,
     );
@@ -392,14 +392,17 @@ export class ApprovalFlow {
 
     const invalid = this.validateApproval(request, sessionId);
     if (invalid) return invalid;
-    if (semantic && config.mode !== "interactive") return this.aborted();
+    if (semantic && (config.mode !== "interactive" || selector !== config.model || !ctx.hasUI ||
+        !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     let remembered = outcome.remember;
     if (outcome.remember === "extend" || outcome.remember === "similar") {
       if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
+      if (!!semantic.form.words !== !!outcome.words) return this.aborted();
+      const form = outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
       try {
         const id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
-          : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, semantic.form, semantic.project,
+          : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
             outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
         ctx.ui.notify?.(t.ruleSaved(id), "info");
       } catch {

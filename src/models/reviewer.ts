@@ -77,11 +77,7 @@ export class ModelInvoker {
 function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticReview): string {
   const lines = [
     semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
-    JSON.stringify(semantic
-      ? { ...input, scope: semantic.scope, rules: semantic.rules, operations: semantic.operations,
-          operationRuleCandidates: semantic.operationRuleCandidates,
-          workingDirectory: semantic.workingDirectory, prefixSteps: semantic.prefixSteps }
-      : input),
+    JSON.stringify(semantic ? { ...input, scope: semantic.scope, operations: semantic.operations } : input),
     t.promptOutput,
     '- risk: "low" | "medium" | "high"',
     `- recommend: ${t.promptRecommendDesc}`,
@@ -89,15 +85,8 @@ function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticRevi
     `- detail: ${t.promptDetailDesc}`,
   ];
   if (semantic) {
+    if (semantic.suggestWords) lines.push(`- suggestedWords: ${t.promptWords}`);
     lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`, `- activity: ${t.promptActivityDesc}`);
-    if (semantic.rules.length) {
-      if (semantic.prefixSteps) lines.push(t.promptPrefixSteps);
-      lines.push(`- matchedRuleId: ${t.promptMatchedRuleIdDesc}`);
-      if (semantic.operations) {
-        lines.push(`- operationRuleIds: ${t.promptOperationRuleIdsDesc}`,
-          `- combinedEffectsCovered: ${t.promptCombinedEffectsDesc}`);
-      }
-    }
   }
   lines.push(t.promptOnlyJson);
   return lines.join("\n");

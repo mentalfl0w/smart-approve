@@ -27,14 +27,14 @@ test("static setup stays in the workflow key and cannot turn a pipeline into a l
   for (const flags of ["-e", "-eu", "-eo pipefail", "-euo pipefail", "-o pipefail"]) {
     const result = inspectCommand(`set ${flags}; echo 'MR; status && details'\nglab mr list | head`);
     assert.equal(result?.scope, "set ; echo ; glab | head", flags);
-    assert.equal(result?.prefixSteps, 2);
+    assert.equal(result?.form?.limit, undefined);
     assert.deepEqual(result?.operations, ["set", "echo", "glab", "head"]);
-    assert.equal(result?.operationScopes, undefined);
+    assert.notEqual(result?.form?.key, inspectCommand("glab mr list | head")?.form?.key);
   }
   assert.equal(semanticScope('echo "Checking API" && /usr/bin/curl -I https://example.invalid'), "echo && /usr/bin/curl");
   assert.equal(semanticScope("echo status; git status; echo done"), "echo ; git ; echo");
   assert.equal(semanticScope("set -e; echo done"), "set ; echo");
-  assert.equal(inspectCommand("set -e; echo done")?.prefixSteps, undefined);
+  assert.notEqual(inspectCommand("set -e; echo done")?.form?.key, inspectCommand("set -eu; echo done")?.form?.key);
 });
 
 test("nonliteral or operational shell steps are never treated as setup", () => {
@@ -45,7 +45,7 @@ test("nonliteral or operational shell steps are never treated as setup", () => {
     "echo label || pwd", "echo label & pwd", "(echo label; pwd)",
   ]) {
     const result = inspectCommand(`${line}; git status`);
-    assert.equal(result?.prefixSteps, undefined, line);
+    assert.notEqual(result?.form?.key, inspectCommand("git status")?.form?.key, line);
     assert.notEqual(result?.scope, "git", line);
   }
   assert.equal(semanticScope("set -e; exec git status"), undefined);
@@ -59,7 +59,7 @@ test("setup preserves risk checks, directory restrictions and the SSH destinatio
   assert.equal(semanticScope("cd sub && curl report"), "cd && curl");
   assert.equal(semanticScope("cd sub && curl report; wget log"), undefined);
   assert.equal(semanticScope("cd sub && curl report || wget log"), undefined);
-  assert.equal(inspectCommand("echo label && curl report")?.operationScopes, undefined);
+  assert.equal(semanticScope("echo label && curl report"), "echo && curl");
   assert.equal(semanticScope("set -e; echo stage; ssh -p 2222 host 'uptime; pwd'"), undefined);
   assert.equal(semanticScope("set -e; ssh host uptime; ssh other uptime"), undefined);
 });

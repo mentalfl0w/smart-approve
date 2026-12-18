@@ -8,6 +8,7 @@
 import type { ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
 import type { ApprovalRequest } from "./flow";
+import { keywordList } from "./command-form";
 import { cleanRule } from "./rule-types";
 
 /** The operator sees the operation and scope before the model's advice.
@@ -65,7 +66,7 @@ export async function waitForDialog<T>(
 
 type Answer =
   | { ok: boolean; remember: RememberChoice }
-  | { ok: true; remember: "extend" | "similar"; rule: string };
+  | { ok: true; remember: "extend" | "similar"; rule: string; words?: string[] };
 const denied: Answer = { ok: false, remember: "none" };
 
 /** Preserve exact-command and multi-file permanent grants in the selector.
@@ -78,7 +79,7 @@ export async function confirmWithRemember(
   rememberDecisions: boolean,
   scope: "session" | "both",
   signal?: AbortSignal,
-  proposal?: { scope: string; text?: string; fixed?: boolean; extension?: { details: string; text: string; revise: boolean } },
+  proposal?: { scope: string; text?: string; word?: string; suggestions?: readonly string[]; fixed?: boolean; extension?: { details: string; text: string; revise: boolean } },
   suggestion?: { hint: string; review: () => Promise<void> },
 ): Promise<Answer> {
   const { ui } = ctx;
@@ -104,6 +105,7 @@ export async function confirmWithRemember(
     ? proposal?.text === undefined ? "" : cleanRule(proposal.text)
     : undefined;
   const extension = scope === "both" ? proposal?.extension : undefined;
+  const word = proposal?.word;
   const available = draft !== undefined && !!ruleScope && !!(draft || ui.editor);
   const semantic = !!(available || extension || suggestion);
   const session = semantic ? t.exactSession : t.sessionAllow;
@@ -112,9 +114,12 @@ export async function confirmWithRemember(
   const more: string[] = [];
   let details = full;
   if (available) {
-    details = [title, ...(draft ? [t.rulePreview(draft)] : []), t.fixedScope(ruleScope), t.ruleDisclosure, "", body].join("\n");
-    if (draft) more.push(t.similarAllow);
-    if (ui.editor) more.push(t.editSimilar);
+    details = [title, t.fixedScope(ruleScope), t.ruleDisclosure, ...(draft ? [t.rulePreview(draft)] : []), "", body].join("\n");
+    if (word && ui.editor) more.push(t.chooseWords);
+    else {
+      if (draft) more.push(t.similarAllow);
+      if (ui.editor) more.push(t.editSimilar);
+    }
   }
   // The primary menu shows just one shortcut and the exact scope it would save.
   let menu = full;
@@ -163,10 +168,23 @@ export async function confirmWithRemember(
   if (choice === session) return { ok: true, remember: "session" };
   if (scope === "both" && choice === permanent) return { ok: true, remember: "permanent" };
   if (draft === undefined || !ruleScope || !ctx.hasUI) return denied;
+  if (word && choice === t.chooseWords && ui.editor) {
+    const hints = proposal?.suggestions ? [t.suggestedWords(proposal.suggestions)] : [];
+    const prompt = [t.wordEditor, ruleScope, ...hints, body].join("\n");
+    // Never preselect a model-proposed term, even in a one-click editor.
+    const input = await waitForDialog(signal, () => ui.editor!(prompt, word, { signal }));
+    if (typeof input !== "string" || !ctx.hasUI) return denied;
+    const words = keywordList(input, word);
+    if (!words) {
+      ui.notify?.(t.wordEditor, "warning");
+      return denied;
+    }
+    return { ok: true, remember: "similar", rule: t.ruleDefault, words };
+  }
   if (choice === t.similarAllow && draft) return { ok: true, remember: "similar", rule: draft };
   if (choice !== t.editSimilar || !ui.editor) return denied;
 
-  const editorTitle = `${t.editRuleTitle}\n${t.fixedScope(ruleScope)}\n${t.ruleDisclosure}`;
+  const editorTitle = [t.editRuleTitle, t.fixedScope(ruleScope), t.ruleDisclosure, body].join("\n");
   let titleText = editorTitle;
   let prefill = draft;
   for (;;) {

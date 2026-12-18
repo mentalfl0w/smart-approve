@@ -1,4 +1,4 @@
-import { describeForms, type CommandForm } from "../approval/command-form";
+import { confirmed, describeForms, type CommandForm } from "../approval/command-form";
 import { inspectCommand } from "../approval/semantic-scope";
 import { relative } from "node:path";
 import { waitForDialog } from "../approval/dialog";
@@ -99,6 +99,7 @@ export async function reviewSuggestion(
       }
       example = { command, form: inspection.form };
     }
+    if (example.form.words) return ctx.ui.notify?.(t.wordsSessionOnly, "warning");
     const details = [location(t, level, project, undefined, "."), t.ruleModel(suggestion.model),
       t.fixedScope(suggestion.scope), describeForms(t, [example.form]), JSON.stringify(example.command)].join("\n");
     const text = await confirm(details, draft?.trim() === suggestion.activity ? undefined : draft);
@@ -151,9 +152,10 @@ export async function handleRuleCommand(
       }
       const source = rules.managed(sessionId, project).find(entry => entry.rule.id === id);
       if (!source) return ctx.ui.notify?.(t.ruleNotFound, "warning");
-      if (!source.forms || (source.level !== "session" && !source.generation)) return ctx.ui.notify?.(t.ruleLegacy, "warning");
+      if (!confirmed(source.forms) || (source.level !== "session" && !source.generation)) return ctx.ui.notify?.(t.ruleLegacy, "warning");
       let level = source.level;
       if (action === "promote") {
+        if (source.forms[0].words) return ctx.ui.notify?.(t.wordsSessionOnly, "warning");
         if (level === "global") return ctx.ui.notify?.(t.ruleAlreadyGlobal, "info");
         if (level === "session" && (!project || source.project !== project)) {
           return ctx.ui.notify?.(t.ruleOutsideProject, "warning");
@@ -166,7 +168,19 @@ export async function handleRuleCommand(
       }
       const directory = source.cwd && project ? relative(project, source.cwd) || "." : source.directory;
       const target = location(t, level, project, source.cwd, directory);
-      const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}\n${describeForms(t, source.forms)}`;
+      // Opaque fingerprints cannot tell an operator what they are promoting.
+      const [form] = source.forms;
+      let example = "";
+      if (action === "promote" && !form.target && form.limit?.option !== "--lines") {
+        if (!ctx.ui.editor) return ctx.ui.notify?.(t.ruleUIRequired, "warning");
+        const command = await waitForDialog(signal, () => ctx.ui.editor!(t.verifyExample, "", { signal }));
+        if (!command || !active()) return;
+        const inspected = inspectCommand(command, source.cwd ?? project, project);
+        if (inspected?.scope !== source.rule.scope || inspected.form?.key !== form.key ||
+            inspected.form.limit?.max !== form.limit?.max) return ctx.ui.notify?.(t.verifyExample, "warning");
+        example = "\n" + JSON.stringify(command);
+      }
+      const details = `${source.rule.id} · ${target} · ${t.ruleModel(source.model)}\n${t.fixedScope(source.rule.scope)}\n${describeForms(t, source.forms)}${example}`;
       const text = await confirm(details, source.rule.text, action);
       if (!text || !active()) return;
       const saved = action === "promote" && level !== "session"

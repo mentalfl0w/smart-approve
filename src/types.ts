@@ -7,7 +7,6 @@
  * side-effecting state.
  */
 import type { WriteTarget } from "./analysis/write-scope";
-import type { Rule } from "./approval/rule-types";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 
 
@@ -219,18 +218,9 @@ export interface ZodLike {
 // ── Domain value objects ─────────────────────────────────────────────
 
 export interface SemanticReview {
+  suggestWords?: boolean;
   scope: string;
   operations?: readonly string[];
-  prefixSteps?: number;
-  /** Eligible public IDs per position, after filtering and prompt packing. */
-  operationRuleCandidates?: readonly (readonly string[])[];
-  rules: readonly Rule[];
-  /** Relative to the host project; only supplied when evaluating durable grants. */
-  workingDirectory?: string;
-  /** Even if no candidate fits, a model allow must not bypass the missing match. */
-  rulesOmitted?: boolean;
-  /** Only chat reviewers can interpret an operator-written rule. */
-  onChat?: () => void;
 }
 
 /** Model analysis result from the configured reviewer. */
@@ -240,10 +230,8 @@ export interface RiskAnalysis {
   detail?: string;
   recommend?: string;
   proposedRule?: string;
+  suggestedWords?: readonly string[];
   activity?: string;
-  matchedRuleId?: string;
-  operationRuleIds?: readonly (string | null)[];
-  combinedEffectsCovered?: boolean;
 }
 
 /** Static evidence for a tool call. Any behavior triggers review.

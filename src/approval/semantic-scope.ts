@@ -100,10 +100,7 @@ function staticRemoteList(source: string, destination: string): Inspection | und
 export interface CommandEvidence {
   scope: string;
   form: CommandForm;
-  operationForms?: readonly CommandForm[];
   operations?: readonly string[];
-  operationScopes?: readonly string[];
-  prefixSteps?: number;
 }
 
 type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis };
@@ -141,28 +138,9 @@ function invocations(source: string): Command[] | undefined {
 function staticSetup(node: Command): boolean {
   const [first, second] = node.suffix;
   if (node.prefix.length || first?.type !== "Word") return false;
-  if (node.name?.text === "set") {
-    return node.suffix.length === 1 ? /^-eu?$/.test(first.text)
-      : node.suffix.length === 2 && /^-(?:e|eu)?o$/.test(first.text)
-        && second.type === "Word" && second.text === "pipefail";
-  }
-  if (node.name?.text !== "echo" || /^-[neE]+$/.test(first.value)) return false;
-  return node.suffix.every(arg => arg.type === "Word" &&
-    /^(?:[\w@%+:,./-]+|'[^'\\\r\n]+'|"[^"$`\\\r\n]+")$/.test(arg.text));
-}
-
-// Check only the gaps between AST nodes. Operators inside a quoted label
-// are data, while pipelines, wrappers and nested commands stop the prefix.
-function setupLength(source: string, commands: Command[]): number {
-  if (!/^[ \t\n]*$/.test(source.slice(0, commands[0].pos))) return 0;
-  for (let i = 0; i < commands.length; i++) {
-    const node = commands[i];
-    if (!staticSetup(node)) return i;
-    const next = commands[i + 1];
-    if (!next) return 0;
-    if (!/^[ \t]*(?:;|&&|\n)[ \t\n]*$/.test(source.slice(node.end, next.pos))) return i;
-  }
-  return 0;
+  return node.suffix.length === 1 ? /^-eu?$/.test(first.text)
+    : node.suffix.length === 2 && /^-(?:e|eu)?o$/.test(first.text)
+      && second.type === "Word" && second.text === "pipefail";
 }
 
 // Render a canonical key from executable names and the actual gaps between AST
@@ -185,27 +163,13 @@ function shape(source: string, commands: Command[], destination?: string): Inspe
   }
   // If cd fails, a subsequent list or fallback could still run in the original directory.
   if (operations[0] === "cd" && separators.some(op => op !== "&&" && op !== "|")) return;
-  const prefixSteps = destination ? 0 : setupLength(source, commands);
-  const key = (name: string) => destination ? `${destination} :: ${name}` : name;
-  const scope = key(operations.map((name, i) => i ? `${separators[i - 1]} ${name}` : name).join(" "));
+  const sequence = operations.map((name, i) => i ? `${separators[i - 1]} ${name}` : name).join(" ");
+  const scope = destination ? `${destination} :: ${sequence}` : sequence;
   if (!validScope(scope)) return;
-  const steps = commands.map(node => source.slice(node.pos, node.end));
-  const form = commandForm(scope, steps);
-  if (operations.length === 1) return { scope, form };
-  const result: Inspection = { scope, operations, form };
-  if (prefixSteps) result.prefixSteps = prefixSteps;
-  // Only flat lists may combine independent grants. A pipeline, conditional
-  // or state change needs a single grant for the complete ordered workflow.
-  if (separators.every(op => op === ";") &&
-      operations.slice(prefixSteps).every(name => !["cd", "set"].includes(program(name)))) {
-    result.operationScopes = operations.map((name, i) => key(i < prefixSteps ? operations[prefixSteps] : name));
-    result.operationForms = result.operationScopes.map((stepScope, i) =>
-      commandForm(stepScope, [steps[Math.max(i, prefixSteps)]]));
-  }
-  return result;
+  return { scope, form: commandForm(scope, source), operations: operations.length > 1 ? operations : undefined };
 }
 
-/** A scope only selects candidates. Mandatory checks run before model matching. */
+/** Check mandatory risks before offering a complete operation for reuse. */
 export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection | undefined {
   const commands = invocations(command);
   if (!commands) return;
@@ -257,6 +221,13 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
   if (!eligible) return;
   if (remote) {
     if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return;
+    if (!remote.scope || !remote.form) return remote;
+    // Only a literal SSH command can vary. Fixed workflows keep the entire local spelling.
+    const connection = remote.scope.split(" :: ")[0];
+    if (!command.startsWith(connection + " '") || !command.endsWith("'") ||
+        (!remote.form.limit && !remote.form.words)) {
+      remote.form = commandForm(remote.scope, command);
+    }
     return remote;
   }
   return shape(command, commands);

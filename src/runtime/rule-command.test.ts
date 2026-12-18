@@ -49,7 +49,10 @@ test("manual promotion before any usage binds the edited text, endpoint and revi
     const id = h.add();
     h.ctx.ui.select = async (_, labels) => labels.find(label => label === h.t.ruleProject);
     let prefill: string | undefined;
-    h.ctx.ui.editor = async (_, draft) => { prefill = draft; return narrower; };
+    h.ctx.ui.editor = async (title, draft) => {
+      if (title === h.t.verifyExample) return example;
+      prefill = draft; return narrower;
+    };
     let confirmation = "";
     h.ctx.ui.confirm = async (title, body) => { confirmation = title + body; return false; };
     await h.run(`promote ${id}`);
@@ -84,7 +87,7 @@ test("rules shows the current project's usage and global grants, never another p
     h.add();
     const session = h.managed().find(entry => entry.level === "session")!;
     const global = h.rules.promote(session, "global", original, "s");
-    h.rules.use([project]);
+    h.rules.use(project, "s");
     const used = h.managed().find(entry => entry.level === "project")!;
     const id = h.add();
     let summary = "";

@@ -167,11 +167,7 @@ export abstract class ToolGate {
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
         semantic: origin === "tool" && !named && !writes.length && inspection?.scope && inspection.form ? {
-          form: inspection.form, operationForms: inspection.operationForms,
-          scope: inspection.scope,
-          operations: inspection.operations,
-          operationScopes: inspection.operationScopes,
-          prefixSteps: inspection.prefixSteps,
+          form: inspection.form, scope: inspection.scope, operations: inspection.operations,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),
