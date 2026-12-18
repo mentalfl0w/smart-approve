@@ -4,7 +4,9 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine
 
 ## Quick start
 
-This guide covers **Smart Approve 3.0**. To install the latest published version, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. To use the code in this repository, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. Restart your host after installation.
+This guide covers **Smart Approve 3.1**. To install the latest published version, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. To use the code in this repository, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. Restart your host after installation.
+
+**New in 3.1** — [Confirm a scope](#allow-similar-for-this-session) for repeated Bash diagnostics, then reuse it locally. Review recurring activities with `/smart-approve suggestions` and manage grants with `/smart-approve rules`.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -100,7 +102,7 @@ Auto-mode decision rules:
 
 See the [project layout](#project-layout) and [contributor guide](CONTRIBUTING.md) for the code behind these steps.
 
-## Model risk analysis in 3.0
+## Model risk analysis
 
 Set `"llmAnalysis": "auto-only"` to skip advisory calls. Interactive reviews, path-only file reviews and critical operations then go straight to a person, without collecting conversation excerpts. Ordinary auto reviews still use the model and the same risk threshold. A headless session still needs `autoInHeadless` enabled to use any model verdict.
 
@@ -186,7 +188,7 @@ Force-push to a protected branch is reviewed by the model, distinct from these c
 - `**/id_rsa`, `**/id_ed25519`, `**/*.pem`, `**/*.key`, `**/*.p12`, `**/*.kdbx`
 - `**/auth.json`, `**/.config/gh/hosts.yml`, `**/.config/gcloud/**`
 
-**Review privacy in 3.0.** For direct file tools, the reviewer receives the tool name, flagged paths and risk labels by default. A path-only review is advisory even in `auto` mode. Without a UI, an unapproved path-only write blocks before contacting the model. Set `shareProtectedContent` to `true` only if you accept sending up to 4,000 characters of the proposed change and session excerpts to your reviewer. This also enables automatic decisions on ordinary protected writes when a change is available. Missing or unreadable changes still require confirmation. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
+**Review privacy.** For direct file tools, the reviewer receives the tool name, flagged paths and risk labels by default. A path-only review is advisory even in `auto` mode. Without a UI, an unapproved path-only write blocks before contacting the model. Set `shareProtectedContent` to `true` only if you accept sending up to 4,000 characters of the proposed change and session excerpts to your reviewer. This also enables automatic decisions on ordinary protected writes when a change is available. Missing or unreadable changes still require confirmation. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
 
 Matching is **symlink-aware** for file paths. `apply_patch` targets are extracted from patch headers; `edit` uses the host's derived `path`/`paths`; `ast_edit` checks explicit `paths` before its staged preview.
 
