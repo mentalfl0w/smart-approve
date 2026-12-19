@@ -212,7 +212,9 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        const hint = scopeNote(t, request, semantic, config.mode === "auto");
+        const unavailable = !config.rememberDecisions ? t.scopeMemoryOff
+          : !sessionId ? t.scopeSessionMissing : !ctx.ui.select ? t.scopeSelectorMissing : undefined;
+        const hint = scopeNote(t, request, semantic, config.mode === "auto", unavailable);
         return this.askUser(request, analysis, decision, enabled, ctx, signal,
           [hint, note].filter(Boolean).join("\n"), semantic?.storageError ? undefined : semantic);
       });
@@ -525,13 +527,13 @@ export class ApprovalFlow {
 }
 
 /** Local evidence only. A missing reviewer verdict is explained separately. */
-function scopeNote(t: I18n, request: ApprovalRequest, review: RuleReview | undefined, auto: boolean): string | undefined {
+function scopeNote(t: I18n, request: ApprovalRequest, review: RuleReview | undefined, auto: boolean, unavailable?: string): string | undefined {
   if (request.manualReview || (!request.semantic && !request.scopeExclusion)) return;
   if (auto) return t.scopeAuto;
   if (request.scopeExclusion === "unresolved-ssh") return t.sshScopeHint;
   if (request.scopeExclusion === "loop") return t.scopeLoop;
   if (request.scopeExclusion === "syntax") return t.scopeSyntax;
-  if (!review) return;
+  if (!review) return unavailable;
   if (review.storageError) return t.ruleStorageError;
   const limit = review.workflowRange?.limit ?? review.form.limit;
   if (limit && review.exceededLimit) return t.scopeExceeded(limit.option, review.exceededLimit.requested, review.exceededLimit.max);

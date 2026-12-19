@@ -335,3 +335,24 @@ test("pipeline timeout is displayed and matched even when the container is named
     assert.equal(h.calls.delegate, 2);
   });
 });
+
+test("scope setup hints explain missing prerequisites without granting permission", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    for (const reason of ["scopeMemoryOff", "scopeSessionMissing", "scopeSelectorMissing"] as const) {
+      await withTemporaryHome(async home => {
+        const { h, rules, root, submit, t } = setup(home, lang);
+        if (reason === "scopeMemoryOff") h.deps.config.rememberDecisions = false;
+        if (reason === "scopeSessionMissing") h.ctx.sessionManager = undefined;
+        if (reason === "scopeSelectorMissing") h.ctx.ui.select = undefined;
+        h.selectResult = t.deny;
+        h.confirmResult = false;
+        assert.ok((await submit(50)).isError);
+        const body = h.calls.confirmBodies.at(-1) ?? h.calls.selectBodies.at(-1);
+        assert.ok(body && body.includes(t[reason]), reason);
+        assert.ok(!body.includes(t.scopeSyntax));
+        assert.deepEqual(rules.managed("first", root), []);
+        assert.equal(h.calls.delegate, 0);
+      });
+    }
+  }
+});

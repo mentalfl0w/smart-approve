@@ -144,6 +144,9 @@ export interface I18nLang {
   sshScopeHint: string;
   scopeLoop: string;
   scopeSyntax: string;
+  scopeMemoryOff: string;
+  scopeSessionMissing: string;
+  scopeSelectorMissing: string;
   scopeAuto: string;
   scopeCompound: string;
   scopeMiss: string;
@@ -295,6 +298,9 @@ const I18N: Record<Lang, I18nLang> = {
     sshScopeHint: "SSH 目标含有变量，无法核对已授权的主机。",
     scopeLoop: "命令包含循环，无法复用范围授权。",
     scopeSyntax: "暂不支持为这种命令写法复用范围授权。",
+    scopeMemoryOff: "已关闭记忆审批决定，无法使用范围授权。",
+    scopeSessionMissing: "宿主未提供会话 ID，无法使用范围授权。",
+    scopeSelectorMissing: "宿主未提供选择菜单，无法使用范围授权。",
     scopeAuto: "自动模式不检查范围授权，仍按自动审查策略处理。",
     scopeCompound: "没有一条授权覆盖整条命令。各步骤的授权不能合并使用。",
     scopeMiss: "没有一条范围授权覆盖本次调用。",
@@ -441,6 +447,9 @@ const I18N: Record<Lang, I18nLang> = {
     sshScopeHint: "The SSH destination contains a variable. It cannot be matched to an approved host.",
     scopeLoop: "This command contains a loop. Confirmed scopes do not cover loops.",
     scopeSyntax: "Scope matching is unavailable for this command syntax.",
+    scopeMemoryOff: "Scopes are unavailable because remembering decisions is off.",
+    scopeSessionMissing: "Scopes are unavailable because the host supplied no session ID.",
+    scopeSelectorMissing: "Scopes are unavailable because the host has no selection menu.",
     scopeAuto: "Auto mode skips confirmed scopes and applies the configured review policy.",
     scopeCompound: "No single grant covers this whole command. Separate grants cannot be combined.",
     scopeMiss: "No confirmed scope covers this call.",
