@@ -142,6 +142,12 @@ export interface I18nLang {
   invalidRuleTitle: string;
   fixedScope: (scope: string) => string;
   sshScopeHint: string;
+  scopeLoop: string;
+  scopeSyntax: string;
+  scopeAuto: string;
+  scopeCompound: string;
+  scopeMiss: string;
+  scopeExceeded: (option: string, requested: number, max: number) => string;
   rulePreview: (rule: string) => string;
   permanentAllow: string;
   deny: string;
@@ -286,7 +292,13 @@ const I18N: Record<Lang, I18nLang> = {
     ruleDisclosure: "仅本次会话。命中所示范围后不再询问审查模型或用户。备注不限制权限。",
     invalidRuleTitle: "备注不能为空，请输入一行文字（最多 300 个字符，不含控制字符）。按 Esc 取消。",
     fixedScope: scope => `适用范围：${scope}`,
-    sshScopeHint: "无法为此调用确定安全的相似命令范围。请直接指定 SSH 目标（不用变量）和静态远程命令。",
+    sshScopeHint: "SSH 目标含有变量，无法核对已授权的主机。",
+    scopeLoop: "命令包含循环，无法复用范围授权。",
+    scopeSyntax: "暂不支持为这种命令写法复用范围授权。",
+    scopeAuto: "自动模式不检查范围授权，仍按自动审查策略处理。",
+    scopeCompound: "没有一条授权覆盖整条命令。各步骤的授权不能合并使用。",
+    scopeMiss: "没有一条范围授权覆盖本次调用。",
+    scopeExceeded: (option, requested, max) => `${option} 本次请求值为 ${requested}，已授权上限为 ${max}。`,
     rulePreview: rule => `备注（不影响权限）：${rule}`,
     permanentAllow: "永久允许",
     deny: "拒绝",
@@ -426,7 +438,13 @@ const I18N: Record<Lang, I18nLang> = {
     ruleDisclosure: "For this session, matches skip the reviewer and approval prompt. Notes do not restrict access.",
     invalidRuleTitle: "Enter a non-empty note on one line, up to 300 characters, without control characters. Esc cancels.",
     fixedScope: scope => `Scope: ${scope}`,
-    sshScopeHint: "Similar approvals unavailable for this call. Use a literal SSH destination (not a variable) and static remote commands.",
+    sshScopeHint: "The SSH destination contains a variable. It cannot be matched to an approved host.",
+    scopeLoop: "This command contains a loop. Confirmed scopes do not cover loops.",
+    scopeSyntax: "Scope matching is unavailable for this command syntax.",
+    scopeAuto: "Auto mode skips confirmed scopes and applies the configured review policy.",
+    scopeCompound: "No single grant covers this whole command. Separate grants cannot be combined.",
+    scopeMiss: "No confirmed scope covers this call.",
+    scopeExceeded: (option, requested, max) => `Requested ${option} value ${requested} exceeds the approved limit of ${max}.`,
     rulePreview: rule => `Note (display only): ${rule}`,
     permanentAllow: "Always allow",
     deny: "Deny",

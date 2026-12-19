@@ -23,8 +23,6 @@ export function formatReviewBody(
   if (request.manualReview === "critical") lines.push(t.requiresUserDecisionNote);
   if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
   if (options.reviewNote) lines.push(options.reviewNote);
-  if (request.toolName === "bash" && !request.semantic && !request.manualReview &&
-      /^\s*(?:\/[\w./-]+\/)?ssh\s+"?\$/.test(request.displaySubject)) lines.push(t.sshScopeHint);
   lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
   if (options.remember) {
     const paths = typeof request.grants[0] !== "string";

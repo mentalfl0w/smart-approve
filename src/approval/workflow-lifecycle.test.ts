@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { realpathSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SessionLifetimes } from "../runtime/session";
@@ -166,5 +166,48 @@ test("the session range requires its own visible choice and allow-once never rai
     assert.equal(rules.managed("first", root).length, 1);
     assert.equal(h.calls.delegate, 3);
     assert.equal(h.calls.analyze, 4);
+  });
+});
+
+test("local scope hints stay separate from model availability and never change a decision", async () => {
+  await withTemporaryHome(async home => {
+    const { h, t, submit } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    assert.ok(!(await submit(50)).isError);
+    const check = async (command: string, note: string, advice = t.modelAdvice) => {
+      h.selectResult = t.deny;
+      assert.ok((await run(BashToolGate, h, { command })).isError);
+      const title = h.calls.selectBodies.at(-1)!;
+      assert.ok(title.includes(note) && title.includes(advice), title);
+      assert.equal(h.calls.delegate, 1);
+    };
+    await check("ssh -p 2222 -l ops \"$HOST\" 'docker ps'", t.sshScopeHint);
+    await check("ssh ops@${HOST} 'docker ps'", t.sshScopeHint);
+    await check("ssh ops@node-a.invalid 'docker logs --tail $N web'", t.scopeSyntax);
+    await check("for x in 1; do ssh ops@node-a.invalid 'docker ps'; done", t.scopeLoop);
+    await check("ssh ops@node-a.invalid 'for x in 1; do docker ps; done'", t.scopeLoop);
+    await check("ssh ops@node-a.invalid 'docker ps; journalctl -n 10'", t.scopeCompound);
+    await check("ssh ops@node-a.invalid 'docker ps'", t.scopeMiss);
+    h.deps.modelInvoker.canAnalyze = () => false;
+    const limit = t.scopeExceeded("--tail", 51, 50);
+    await check(countLogs(51), limit, t.decisionSourceNoVerdict);
+    h.deps.config.llmAnalysis = false;
+    await check(countLogs(51), limit, t.decisionSourceAnalysisDisabled);
+    h.deps.config.mode = "auto";
+    await check(countLogs(51), t.scopeAuto, t.decisionSourceAnalysisDisabled);
+    assert.ok(!h.calls.selectBodies.at(-1)!.includes(limit));
+  });
+});
+
+test("an unreadable rule store is never presented as a scope miss or new range offer", async () => {
+  await withTemporaryHome(async home => {
+    const { h, root, submit, t } = setup(home);
+    writeFileSync(join(root, "smart-approve-rules.json"), "{");
+    h.selectResult = t.workflowAllow(50);
+    assert.ok((await submit(50)).isError);
+    assert.ok(h.selectTitle?.includes(t.ruleStorageError));
+    assert.ok(!h.selectTitle?.includes(t.scopeCompound));
+    assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(50)));
+    assert.equal(h.calls.delegate, 0);
   });
 });

@@ -150,6 +150,7 @@ export abstract class ToolGate {
     const named = typeof params === "object" && params !== null && "name" in params && !!params.name;
     const inspection = this.toolName === "bash" && !analysis.requiresUserApproval
       ? inspectCommand(subject, effectiveCwd, ctx.cwd) : undefined;
+    const direct = origin === "tool" && !named && !writes.length ? inspection : undefined;
     const danger = inspection?.critical ?? analysis;
     const label = danger.labels[0]?.[lang] || danger.labels[0]?.en || "danger";
     const subjectLabel = this.subjectDisplayLabel();
@@ -166,9 +167,10 @@ export abstract class ToolGate {
         writes,
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
-        semantic: origin === "tool" && !named && !writes.length && inspection?.scope && inspection.form ? {
-          form: inspection.form, scope: inspection.scope, operations: inspection.operations,
-          workflowRange: inspection.workflowRange, connection: inspection.connection,
+        scopeExclusion: direct?.reason,
+        semantic: direct?.scope && direct.form ? {
+          form: direct.form, scope: direct.scope, operations: direct.operations,
+          workflowRange: direct.workflowRange, connection: direct.connection,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),

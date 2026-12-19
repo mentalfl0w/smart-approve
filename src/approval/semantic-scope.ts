@@ -69,12 +69,19 @@ const STATE_CHANGES: Record<string, true> = {
   local: true, readonly: true, bind: true, let: true,
 };
 
+function isLoop(node: SyntaxNode): boolean {
+  return node.type === "For" || node.type === "ArithmeticFor" || node.type === "While" || node.type === "Select";
+}
+
 function staticRemoteList(source: string, destination: string, input?: string): Inspection | undefined {
-  if (/[^\w@%+:,./= '"\t\n;&|-]/.test(source)) return;
+  const unsupported = /[^\w@%+:,./= '"\t\n;&|-]/.test(source);
+  if (unsupported && !/^\s*(?:for|while|until|select)\b/.test(source)) return;
   const commands: Command[] = [];
   try {
     const script = parse(source);
     if (script.errors?.length || !script.commands.length) return;
+    if (script.commands.some(statement => isLoop(statement.command))) return { reason: "loop" };
+    if (unsupported) return;
     for (const statement of script.commands) {
       if (statement.background) return;
       const chain = statement.command;
@@ -115,14 +122,16 @@ export interface CommandEvidence {
   operations?: readonly string[];
 }
 
-type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis; reason?: "syntax" | "unresolved-ssh" };
+export type ScopeExclusion = "syntax" | "unresolved-ssh" | "loop";
+type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis; reason?: ScopeExclusion };
 
 /** Parse the local command once. The full source, not these labels, is the
  * evidence. Scan nested commands for mandatory risks even when reuse is disabled. */
-function invocations(source: string): Command[] | undefined {
+function invocations(source: string) {
   if (!source.trim() || source.length > 128_000) return;
   const commands: Command[] = [];
   let complete = true;
+  let loop = false;
   function visit(node: SyntaxNode): void {
     if (!complete) return;
     if ((node.type === "Script" && (node.errors?.length || node.source !== undefined)) ||
@@ -130,6 +139,7 @@ function invocations(source: string): Command[] | undefined {
       complete = false;
       return;
     }
+    if (isLoop(node)) loop = true;
     if (node.type === "Command") {
       if (commands.length >= 64) {
         complete = false;
@@ -144,7 +154,7 @@ function invocations(source: string): Command[] | undefined {
   } catch {
     return;
   }
-  if (complete && commands.length) return commands;
+  if (complete && commands.length) return { commands, loop };
 }
 
 function staticSetup(node: Command): boolean {
@@ -183,8 +193,9 @@ function shape(source: string, commands: Command[], destination?: string): Inspe
 
 /** Check mandatory risks before offering a complete operation for reuse. */
 export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection {
-  const commands = invocations(command);
-  if (!commands) return { reason: "syntax" };
+  const parsed = invocations(command);
+  if (!parsed) return { reason: "syntax" };
+  const { commands, loop } = parsed;
   let remote: Inspection | undefined;
   let eligible = true;
   for (const node of commands) {
@@ -230,8 +241,10 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       eligible = false;
     }
   }
+  if (loop || remote?.reason === "loop") return { reason: "loop" };
   if (!eligible) {
-    return { reason: /^\s*(?:\/[\w./-]+\/)?ssh\s+"?\$/.test(command) ? "unresolved-ssh" : "syntax" };
+    const dynamic = commands.length === 1 && dynamicSshTarget(commands[0]);
+    return { reason: dynamic ? "unresolved-ssh" : "syntax" };
   }
   if (remote) {
     if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return { reason: "syntax" };
@@ -247,7 +260,7 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
   return shape(command, commands) ?? { reason: "syntax" };
 }
 
-function sshTargetEnd(words: string[]): number | undefined {
+function sshOptions(words: string[]) {
   let i = 1;
   let port = false;
   let login = false;
@@ -263,9 +276,25 @@ function sshTargetEnd(words: string[]): number | undefined {
       login = true;
     } else return;
   }
-  const target = words[i++];
-  if (!target || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/.test(target) || (login && target.includes("@"))) return;
-  return i;
+  return { index: i, login };
+}
+
+function sshTargetEnd(words: string[]): number | undefined {
+  const options = sshOptions(words);
+  if (!options) return;
+  const target = words[options.index];
+  if (!target || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/.test(target) || (options.login && target.includes("@"))) return;
+  return options.index + 1;
+}
+
+// Diagnostic only. Expansions in the remote command are not host variables.
+function dynamicSshTarget(node: Command): boolean {
+  if (!node.name || program(node.name.text) !== "ssh") return false;
+  const options = sshOptions([node.name.text, ...node.args.map(arg => arg.type === "Word" ? arg.value : arg.text)]);
+  const target = options && node.args[options.index - 1];
+  if (target?.type !== "Word") return false;
+  const variable = (part: SyntaxNode) => part.type === "SimpleExpansion" || part.type === "ParameterExpansion";
+  return !!target.parts?.some(part => variable(part) || (part.type === "DoubleQuoted" && part.parts?.some(variable)));
 }
 
 /** Stored scopes never include a remote payload or local arguments. */

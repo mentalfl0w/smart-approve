@@ -12,7 +12,7 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
-import type { CommandEvidence } from "./semantic-scope";
+import type { CommandEvidence, ScopeExclusion } from "./semantic-scope";
 import { describeForms } from "./command-form";
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
@@ -83,6 +83,7 @@ export interface ApprovalRequest {
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
   semantic?: CommandEvidence;
+  scopeExclusion?: ScopeExclusion;
   cwdUnchanged?: () => boolean;
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
@@ -211,9 +212,9 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        const offer = semantic?.storageError ? undefined : semantic;
+        const hint = scopeNote(t, request, semantic, config.mode === "auto");
         return this.askUser(request, analysis, decision, enabled, ctx, signal,
-          semantic?.storageError ? t.ruleStorageError : note, offer);
+          [hint, note].filter(Boolean).join("\n"), semantic?.storageError ? undefined : semantic);
       });
       if (current.kind === "human") return prompt();
       if (!decision) {
@@ -510,6 +511,20 @@ export class ApprovalFlow {
   private error(text: string, details: Record<string, unknown>): AgentToolResult {
     return { content: [{ type: "text", text }], details, isError: true };
   }
+}
+
+/** Local evidence only. A missing reviewer verdict is explained separately. */
+function scopeNote(t: I18n, request: ApprovalRequest, review: RuleReview | undefined, auto: boolean): string | undefined {
+  if (request.manualReview || (!request.semantic && !request.scopeExclusion)) return;
+  if (auto) return t.scopeAuto;
+  if (request.scopeExclusion === "unresolved-ssh") return t.sshScopeHint;
+  if (request.scopeExclusion === "loop") return t.scopeLoop;
+  if (request.scopeExclusion === "syntax") return t.scopeSyntax;
+  if (!review) return;
+  if (review.storageError) return t.ruleStorageError;
+  const limit = review.workflowRange?.limit ?? review.form.limit;
+  if (limit && review.exceededLimit) return t.scopeExceeded(limit.option, review.exceededLimit.requested, review.exceededLimit.max);
+  return review.operations?.length ? t.scopeCompound : t.scopeMiss;
 }
 
 /** A compact, user-visible fingerprint of the model verdict. */
