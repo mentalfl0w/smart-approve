@@ -15,6 +15,14 @@ test("eval: safe code delegates directly", async () => {
   assert.equal(h.calls.analyze, 0);
 });
 
+test("eval: reviewAll routes unflagged safe code through the model in auto mode", async () => {
+  const h = makeHarness({ mode: "auto", reviewAll: true });
+  const r = await run(EvalToolGate, h, { language: "js", code: "const x = 1 + 1" });
+  assert.equal(r.content[0].text, "native-run");
+  assert.equal(h.calls.analyze, 1);
+  assert.equal(h.calls.delegate, 1);
+});
+
 const TASK_GROUP_CANCEL_SOURCE = `
 const TG_GROUP = "tgm9x2k4abc";
 const TG_PROTOCOL = "omp-task-group/eval-result-v1";

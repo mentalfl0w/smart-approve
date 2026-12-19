@@ -3,7 +3,7 @@
  *
  * ToolGate owns the decision pipeline that was previously bash-only:
  *
- *   safe pass-through -> allow-list/user decision -> model review
+ *   safe pass-through (unless reviewAll) -> allow-list/user decision -> model review
  *   -> remember -> delegate
  *
  * Concrete gates (bash, eval) supply the tool-specific hooks:
@@ -142,7 +142,7 @@ export abstract class ToolGate {
     logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
-    if (!analysis.behaviors.length && !analysis.requiresUserApproval) {
+    if (!analysis.behaviors.length && !analysis.requiresUserApproval && !this.deps.config.reviewAll) {
       return { allowed: true };
     }
 
@@ -151,7 +151,10 @@ export abstract class ToolGate {
     const inspection = this.toolName === "bash" && !analysis.requiresUserApproval
       ? inspectCommand(subject, effectiveCwd, ctx.cwd) : undefined;
     const danger = inspection?.critical ?? analysis;
-    const label = danger.labels[0]?.[lang] || danger.labels[0]?.en || "danger";
+    const emptyLabels = danger.labels.length === 0;
+    const label = danger.labels[0]?.[lang] || danger.labels[0]?.en
+      || (this.deps.config.reviewAll ? this.deps.t.reviewAllLabel : "danger");
+    const title = emptyLabels && this.deps.config.reviewAll ? this.deps.t.reviewAllTitle : undefined;
     const subjectLabel = this.subjectDisplayLabel();
     const aliases = [...new Set(writes.filter(write => write.paths.length > 1).map(describePath))];
     const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
@@ -171,6 +174,7 @@ export abstract class ToolGate {
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),
+        title,
         grants: analysis.memoryEligible === false ? [] : [scopedKey],
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,

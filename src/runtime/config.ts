@@ -23,6 +23,8 @@ export interface SmartApproveConfig {
   enabled: boolean;
   /** Approval flow: interactive review or automatic decisions with optional escalation. */
   mode: ApprovalMode;
+  /** Force every covered call with a subject through review even when static analysis flags nothing. */
+  reviewAll: boolean;
   /** Auto mode: AI verdict at or above this risk level blocks. */
   autoBlockRisk: AutoBlockRisk;
   /** Auto mode: ask the operator instead of blocking on a model-based denial when a UI is available. */
@@ -64,6 +66,7 @@ export interface SmartApproveConfig {
 const DEFAULT_CONFIG: SmartApproveConfig = {
   enabled: true,
   mode: "interactive",
+  reviewAll: false,
   autoBlockRisk: "high",
   autoAskOnDeny: false,
   autoFallback: "regex",
@@ -95,7 +98,7 @@ export function validSelector(value: string): boolean {
 /** Report field names only. Unknown fields belong to the user and survive saves. */
 function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartApproveConfig {
   const config = { ...DEFAULT_CONFIG, coverage: { ...DEFAULT_CONFIG.coverage } };
-  for (const key of ["enabled", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
+  for (const key of ["enabled", "reviewAll", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
     if (!(key in raw)) continue;
     if (typeof raw[key] === "boolean") config[key] = raw[key];
     else issues.push(key);

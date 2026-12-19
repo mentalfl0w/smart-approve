@@ -48,6 +48,8 @@ export interface I18nLang {
   protectedPathBehavior: string;
   systemSensitivePathLabel: string;
   systemSensitivePathBehavior: string;
+  reviewAllLabel: string;
+  reviewAllTitle: string;
   modeSwitched: (mode: string) => string;
   enabledSwitched: (enabled: boolean, saved?: boolean) => string;
   modeWhileOff: (mode: string) => string;
@@ -189,6 +191,8 @@ const I18N: Record<Lang, I18nLang> = {
     protectedPathBehavior: "请求写入受保护路径",
     systemSensitivePathLabel: "系统敏感文件或设备写入",
     systemSensitivePathBehavior: "请求写入系统敏感文件或设备",
+    reviewAllLabel: "未检测到静态风险行为",
+    reviewAllTitle: "审查操作",
     modeSwitched: (mode) => `[smart-approve] 已切换到 ${mode === "auto" ? "auto 模式（模型有效判断按风险阈值自动裁决；无有效判断或高风险操作时人工确认）" : "interactive 模式（危险操作弹窗确认）"}`,
     enabledSwitched: (enabled, saved) => `[smart-approve] ${saved ? "当前会话及以后新建的会话" : "仅当前会话"}${enabled ? "已启用审批" : "已关闭审批，所有操作均跳过审查"}`,
     modeWhileOff: (mode) => `[smart-approve] 已切换至 ${mode} 模式，审批仍处于关闭状态。使用 /smart-approve on 恢复审批。`,
@@ -325,6 +329,8 @@ const I18N: Record<Lang, I18nLang> = {
     protectedPathBehavior: "Requests a write to a protected path",
     systemSensitivePathLabel: "System-sensitive file or device write",
     systemSensitivePathBehavior: "Requests a write to a system-sensitive file or device",
+    reviewAllLabel: "No static risk behavior detected",
+    reviewAllTitle: "Review operation",
     modeSwitched: (mode) => `[smart-approve] Switched to ${mode === "auto" ? "auto mode (valid model verdicts decide by threshold; manual confirmation when no verdict is available or the operation is critical)" : "interactive mode (dialogs for dangerous ops)"}`,
     enabledSwitched: (enabled, saved) => `[smart-approve] ${enabled ? "Review enabled" : "All review disabled"} for ${saved ? "this session and future sessions" : "this session only"}.`,
     modeWhileOff: (mode) => `[smart-approve] Switched to ${mode}. Review is still off. Use /smart-approve on to resume.`,
