@@ -44,3 +44,9 @@ Keep syntax and path checks independent of model verdicts and UI. Add the behavi
 - In interactive mode, one user-confirmed scope must cover the entire operation before skipping review. Never combine independent grants or let a reviewer select one. Exercise both the scope boundary and the actual number of prompts and delegated calls in `src/approval/semantic.test.ts`.
 - A missing model, partial positive reply, timeout or mismatched identity cannot create a new automatic approval. Use an in-memory provider to exercise this path without credentials.
 - Only the host executes native tools. Test that an approved call delegates exactly once, that a cancelled call never delegates, and that the original native result is preserved.
+
+## Replaying compound Bash approvals
+
+Run `bun run replay` to print a JSON array of synthetic tasks from [issue #21](https://github.com/mentalfl0w/smart-approve/issues/21). The same assertions run under `bun test src`. The Bash gate receives command strings in a temporary workspace. A stub reviewer always recommends approval, the simulated operator declines every prompt after setup, and the host only records delegations. No sample command runs.
+
+Compare rows by task. Keep setup separate from repeats and boundary controls. A second menu is part of the same decision. In B, two calls in the split task do the work of one bundled call. The remote list and two local SSH calls are separate cases. Matches count actual uses of a confirmed rule. A saved grant or a syntactically eligible call alone is not a match. Share aggregate counts or sanitized fixtures only.
