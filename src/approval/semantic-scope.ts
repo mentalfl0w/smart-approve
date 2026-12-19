@@ -76,6 +76,7 @@ function isLoop(node: SyntaxNode): boolean {
 function staticRemoteList(source: string, destination: string, input?: string): Inspection | undefined {
   const unsupported = /[^\w@%+:,./= '"\t\n;&|-]/.test(source);
   if (unsupported && !/^\s*(?:for|while|until|select)\b/.test(source)) return;
+  let needsVerifiedContainer = false;
   const commands: Command[] = [];
   try {
     const script = parse(source);
@@ -92,7 +93,12 @@ function staticRemoteList(source: string, destination: string, input?: string): 
           const step = source.slice(node.pos, node.end);
           const words = staticWords(step);
           if (!words || STATE_CHANGES[program(words[0])] === true) return;
-          if (!directCommand(words) && !journalFilter.test(step)) return;
+          if (!directCommand(words) && !journalFilter.test(step)) {
+            // Only the first step of the exact log-count pipeline may have a
+            // container named like a launcher. Defer to the full spelling check.
+            if (commands.length || words[0] !== "docker") return;
+            needsVerifiedContainer = true;
+          }
           if (words[0] === "set" && !/^set -(?:e|eu|euo pipefail|o pipefail)$/.test(words.join(" "))) return;
           commands.push(node);
         }
@@ -102,6 +108,7 @@ function staticRemoteList(source: string, destination: string, input?: string): 
     if (input && result?.scope && commands.length === 2 && script.commands[0].command.type === "Pipeline") {
       result.workflowRange = dockerLogCountRange(result.scope, input, destination, commands[0]);
     }
+    if (needsVerifiedContainer && !result?.workflowRange) return;
     return result;
   } catch {
     return;

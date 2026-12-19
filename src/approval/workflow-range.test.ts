@@ -46,3 +46,21 @@ test("only a single literal SSH pipeline with the canonical log count syntax off
   assert.equal(inspectCommand(command + "; pwd").reason, "syntax");
   assert.ok(inspectCommand(command + "; systemctl reboot").critical?.requiresUserApproval);
 });
+
+test("launcher names are data only in the verified container slot", () => {
+  for (const name of ["node", "python", "php", "timeout"]) {
+    const input = command.replace("web", name);
+    const range = inspectCommand(input).workflowRange;
+    assert.ok(range, name);
+    assert.equal(range.target, name);
+    assert.ok(covers([range], inspectCommand(input.replace("50", "10")).workflowRange!));
+    assert.ok(!covers([range], inspectCommand(command).workflowRange!));
+    for (const other of [
+      input.replace("docker", name + " docker"),
+      input.replace("docker", "timeout 5 docker"),
+      input.replace(" | wc -l", ""), input.replace("wc -l", "wc -c"),
+      input.replace(" | ", "; "), input.replace("wc -l", "wc -l | cat"),
+      input + "; pwd", input.replace("logs", "exec"),
+    ]) assert.equal(inspectCommand(other).scope, undefined, other);
+  }
+});
