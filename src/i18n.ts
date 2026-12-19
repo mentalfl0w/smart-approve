@@ -73,6 +73,8 @@ export interface I18nLang {
   formFixed: string;
   workflowForm: (container: string, max: number) => string;
   workflowSessionOnly: string;
+  workflowAllow: (max: number) => string;
+  workflowDisclosure: string;
   formKeyword: (words: readonly string[], lines: number) => string;
   chooseWords: string;
   wordEditor: string;
@@ -227,6 +229,8 @@ const I18N: Record<Lang, I18nLang> = {
     formFixed: "仅限所示操作，参数固定",
     workflowForm: (container, max) => `容器 ${container} · docker logs | wc -l · 仅 --tail 可在 1–${max} 之间变化`,
     workflowSessionOnly: "管道范围只在当前会话有效，不能提升为项目或全局授权。",
+    workflowAllow: max => `本会话允许这条管道，--tail 取 1–${max}`,
+    workflowDisclosure: "选择管道范围后，SSH 连接参数、容器和其余步骤保持固定。命中时跳过模型审查和人工确认。",
     formRange: (option, max) => `${option}（或 ${option === "--max-time" ? "-m" : "-n"}）每次允许 1–${max}，目标和其他参数固定`,
     extendRule: "提高已有规则上限并允许…",
     extendLimit: (id, option, from, to) => `扩展 ${id}，${option} 上限由 ${from} 变为 ${to}。`,
@@ -365,6 +369,8 @@ const I18N: Record<Lang, I18nLang> = {
     formFixed: "Only the displayed operation with fixed arguments",
     workflowForm: (container, max) => `Container ${container} · docker logs | wc -l · Only --tail can vary from 1 to ${max}`,
     workflowSessionOnly: "Pipeline ranges are session-only and cannot be promoted to project or global rules.",
+    workflowAllow: max => `Allow this pipeline for the session, --tail 1–${max}`,
+    workflowDisclosure: "The range keeps the SSH connection arguments, container and remaining steps fixed. Matches skip the reviewer and approval prompt.",
     formRange: (option, max) => `${option} (or ${option === "--max-time" ? "-m" : "-n"}) 1–${max} per call. Same target and other arguments.`,
     extendRule: "Raise the limit and allow…",
     extendLimit: (id, option, from, to) => `Increase the ${option} limit of ${id} from ${from} to ${to}.`,

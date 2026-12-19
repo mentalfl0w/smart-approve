@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { SessionLifetimes } from "../runtime/session";
+import { withTemporaryHome } from "../testing/host";
+import { countLogs } from "../testing/workflow-replay";
+import { BashToolGate } from "../tools/bash-tool";
+import { makeHarness, reasonOf, run } from "../tools/gate-harness";
+import { SemanticRules } from "./semantic";
+
+function setup(home: string) {
+  const h = makeHarness();
+  const root = realpathSync(home);
+  const rules = new SemanticRules(root);
+  h.deps.rules = rules;
+  h.deps.lifetimes = new SessionLifetimes();
+  h.ctx.cwd = root;
+  h.ctx.sessionManager = { getSessionId: () => "first" };
+  const submit = (n: number, signal?: AbortSignal) => run(BashToolGate, h, { command: countLogs(n) }, signal);
+  return { h, root, rules, submit, t: h.deps.t };
+}
+
+test("a queued 10-line pipeline rechecks the newly confirmed 50-line range before prompting", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    const opened = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string>();
+    const reviewed = Promise.withResolvers<void>();
+    let dialogs = 0;
+    h.ctx.ui.select = async () => {
+      if (++dialogs > 1) return t.deny;
+      opened.resolve();
+      return answer.promise;
+    };
+    const first = submit(50);
+    await opened.promise;
+    const analyze = h.deps.modelInvoker.analyze;
+    h.deps.modelInvoker.analyze = async (...args) => {
+      const result = await analyze(...args);
+      reviewed.resolve();
+      return result;
+    };
+    const second = submit(10);
+    await reviewed.promise;
+    assert.equal(h.calls.delegate, 0);
+    answer.resolve(t.workflowAllow(50));
+    assert.ok((await Promise.all([first, second])).every(reply => !reply.isError));
+    assert.equal(dialogs, 1);
+    assert.equal(h.calls.analyze, 2);
+    assert.equal(h.calls.delegate, 2);
+    assert.equal(rules.managed("first", root)[0].uses, 1);
+  });
+});
+
+test("cancelling an open pipeline prompt discards a late range choice", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    const opened = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<string>();
+    h.ctx.ui.select = async () => { opened.resolve(); return late.promise; };
+    const controller = new AbortController();
+    const pending = submit(50, controller.signal);
+    await opened.promise;
+    controller.abort();
+    assert.deepEqual((await pending).details, { aborted: true });
+    late.resolve(t.workflowAllow(50));
+    h.ctx.ui.select = async () => t.deny;
+    assert.ok((await submit(10)).isError);
+    assert.deepEqual(rules.managed("first", root), []);
+    assert.equal(h.calls.delegate, 0);
+  });
+});
+
+test("a failed range save grants nothing and a later fixed choice stays fixed", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    const add = rules.add.bind(rules);
+    rules.add = () => { throw new Error("save failed"); };
+    h.selectResult = t.workflowAllow(50);
+    assert.equal(reasonOf(await submit(50)), "grant-revoked");
+    assert.equal(h.calls.delegate, 0);
+    assert.deepEqual(rules.managed("first", root), []);
+    assert.deepEqual([...h.calls.session, ...h.calls.permanent], []);
+
+    rules.add = add;
+    const menus: string[][] = [];
+    h.ctx.ui.select = async (_, choices) => {
+      menus.push(choices);
+      return menus.length === 1 ? t.moreChoices : t.similarAllow;
+    };
+    assert.ok(!(await submit(50)).isError);
+    assert.ok(menus[0].includes(t.workflowAllow(50)) && !menus[0].includes(t.similarAllow));
+    assert.ok(menus[1].includes(t.similarAllow) && !menus[1].includes(t.workflowAllow(50)));
+    h.ctx.ui.select = async () => t.deny;
+    assert.ok((await submit(10)).isError);
+    assert.equal(h.calls.delegate, 1);
+  });
+});
+
+test("revoking a pipeline between lookup and use blocks delegation without counting a hit", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    assert.ok(!(await submit(50)).isError);
+    const [grant] = rules.managed("first", root);
+    const use = rules.use.bind(rules);
+    rules.use = (entry, session) => {
+      rules.revoke(session, entry.rule.id);
+      use(entry, session);
+    };
+    assert.equal(reasonOf(await submit(10)), "grant-revoked");
+    assert.equal(grant.uses, 0);
+    assert.equal(h.calls.delegate, 1);
+    assert.equal(h.calls.analyze, 1);
+    assert.deepEqual(rules.managed("first", root), []);
+  });
+});
+
+test("pipeline ranges stay bound to the session, workspace, reviewer and interactive UI", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    assert.ok(!(await submit(50)).isError);
+    h.selectResult = t.deny;
+    h.ctx.sessionManager = { getSessionId: () => "other" };
+    assert.ok((await submit(10)).isError);
+    h.ctx.sessionManager = { getSessionId: () => "first" };
+    h.ctx.cwd = join(root, ".omp");
+    assert.ok((await submit(10)).isError);
+    h.ctx.cwd = root;
+    h.deps.config.model = "@current";
+    assert.ok((await submit(10)).isError);
+    h.deps.config.model = "@tiny";
+    h.ctx.hasUI = false;
+    assert.ok((await submit(10)).isError);
+    h.ctx.hasUI = true;
+    h.deps.config.llmAnalysis = false;
+    h.deps.config.mode = "auto";
+    assert.ok((await submit(10)).isError);
+    assert.equal(rules.managed("first", root)[0].uses, 0);
+    h.deps.config.mode = "interactive";
+    assert.ok(!(await submit(10)).isError);
+    assert.equal(rules.managed("first", root)[0].uses, 1);
+    assert.equal(h.calls.delegate, 2);
+  });
+});
+
+test("the session range requires its own visible choice and allow-once never raises the limit", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    h.selectResult = t.workflowAllow(51);
+    assert.ok((await submit(50)).isError);
+    assert.deepEqual(h.selectChoices, [[t.onceAllow, t.exactSession, t.workflowAllow(50), t.moreChoices, t.deny]]);
+    for (const detail of [countLogs(50), root, t.workflowForm("web", 50), t.workflowDisclosure, t.ruleModel("@tiny")]) {
+      assert.ok(h.selectTitle?.includes(detail), detail);
+    }
+    assert.deepEqual(rules.managed("first", root), []);
+    h.selectResult = 2;
+    assert.ok(!(await submit(50)).isError);
+    h.selectResult = t.onceAllow;
+    assert.ok(!(await submit(51)).isError);
+    h.selectResult = t.deny;
+    assert.ok((await submit(51)).isError);
+    assert.ok(!(await submit(50)).isError);
+    assert.equal(rules.managed("first", root).length, 1);
+    assert.equal(h.calls.delegate, 3);
+    assert.equal(h.calls.analyze, 4);
+  });
+});

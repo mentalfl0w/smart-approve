@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SemanticRules } from "../approval/semantic";
+import { getI18n } from "../i18n";
 import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, run } from "../tools/gate-harness";
 import { makeContext } from "./host";
@@ -83,6 +84,19 @@ export async function replayWorkflows() {
     await a.task("A.destination", "ask", [countLogs(50).replace("node-a", "node-b")], "control");
     await a.task("A.separator", "ask", [countLogs(50).replace(" | ", "; ")], "control");
     await a.task("A.raw", "ask", [ssh("docker logs --tail 50 web")], "control");
+
+    // Same starting command as A.fixed. Only the operator's explicit choice differs.
+    const range = fresh();
+    const rid = await range.seed("A.range", countLogs(50), getI18n("en").workflowAllow(50));
+    for (const n of [50, 10, 1]) await range.task(`A.range-${n}`, "reuse", [countLogs(n)]);
+    await range.task("A.range-51", "ask", [countLogs(51)]);
+    await range.task("A.range-raw", "ask", [ssh("docker logs --tail 50 web")], "control");
+    await range.task("A.range-host", "ask", [countLogs(10).replace("node-a", "node-b")], "control");
+    await range.task("A.range-target", "ask", [countLogs(10).replace(" web ", " api ")], "control");
+    await range.task("A.range-separator", "ask", [countLogs(10).replace(" | ", "; ")], "control");
+    await range.task("A.range-unknown", "ask", [countLogs(10).replace("ops@node-a.invalid", '"$HOST"')], "control");
+    range.revoke(rid);
+    await range.task("A.range-revoked", "ask", [countLogs(10)], "control");
 
     const b = fresh();
     await b.seed("B.status", ps);

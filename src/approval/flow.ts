@@ -361,6 +361,12 @@ export class ApprovalFlow {
         extension = { details, text, revise };
       }
     }
+    const range = semantic?.workflowRange;
+    const workflow = range?.workflow && range.limit && semantic?.connection ? {
+      max: range.limit.max,
+      details: [semantic.connection, describeForms(t, [range]), t.ruleModel(selector),
+        ...(semantic.project !== request.cwd ? [`${t.ruleProject} = ${JSON.stringify(semantic.project)}`] : [])].join("\n"),
+    } : undefined;
     const outcome = await confirmWithRemember(
       ctx,
       request.title ?? t.confirmTitle(request.label),
@@ -372,7 +378,7 @@ export class ApprovalFlow {
       semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
         text: semantic.form.words ? undefined : analysis?.proposedRule ?? t.ruleDefault,
         word: semantic.form.words?.[0], suggestions: analysis?.suggestedWords,
-        fixed: !semantic.form.limit && !semantic.form.words, extension }
+        fixed: !semantic.form.limit && !semantic.form.words, extension, workflow }
         : undefined,
       suggestion,
     );
@@ -396,14 +402,17 @@ export class ApprovalFlow {
         !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     let remembered = outcome.remember;
-    if (outcome.remember === "extend" || outcome.remember === "similar") {
+    if (outcome.remember === "extend" || outcome.remember === "similar" || outcome.remember === "workflow") {
       if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
       if (!!semantic.form.words !== !!outcome.words) return this.aborted();
-      const form = outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
+      // A workflow range comes only from the local inspection and its dedicated menu choice.
+      const form = outcome.remember === "workflow" ? range
+        : outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
+      if (!form || (outcome.remember === "workflow" && (!workflow || !semantic.project))) return this.aborted();
       try {
         const id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
           : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
-            outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
+            !form.workflow && outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
         ctx.ui.notify?.(t.ruleSaved(id), "info");
       } catch {
         ctx.ui.notify?.(t.ruleStorageError, "warning");

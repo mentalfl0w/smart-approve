@@ -168,6 +168,7 @@ export abstract class ToolGate {
         displaySubject: evidence,
         semantic: origin === "tool" && !named && !writes.length && inspection?.scope && inspection.form ? {
           form: inspection.form, scope: inspection.scope, operations: inspection.operations,
+          workflowRange: inspection.workflowRange, connection: inspection.connection,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),
