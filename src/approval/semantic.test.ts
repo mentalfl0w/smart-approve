@@ -1497,3 +1497,26 @@ test("a confirmed scope works with analysis off but cannot authorize a headless 
     assert.equal(h.prompts.length, 0);
   });
 });
+
+test("the rules command shows the confirmed pipeline range and keeps reviewer advice out of it", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const list = h.ctx.ui.select;
+    const command = (n: number) => `ssh ops@node-a.invalid 'docker logs --tail ${n} web | wc -l'`;
+    h.ctx.ui.select = async (_, labels) => labels.find(label => label === t.workflowAllow(50));
+    assert.ok(!(await h.run(command(50))).isError);
+    h.ctx.ui.select = list;
+    const summary = await h.manage("rules");
+    assert.ok(summary.includes(t.workflowForm("web", 50)) && summary.includes("ops@node-a.invalid"));
+    assert.ok(!summary.includes("Inspect services on server01"));
+    assert.equal(await h.manage("promote r1"), t.workflowSessionOnly);
+    h.ctx.ui.select = async () => t.deny;
+    assert.ok(!(await h.run(command(10))).isError);
+    assert.ok((await h.run(command(51))).isError);
+    assert.equal(h.prompts.length, 2);
+    assert.ok(!h.prompts[1].includes(t.scopeExceeded("--tail", 51, 50)));
+    await h.manage("revoke r1");
+    assert.ok((await h.run(command(10))).isError);
+    assert.equal(fs.existsSync(path.join(home, ".omp/agent/smart-approve-rules.json")), false);
+  });
+});

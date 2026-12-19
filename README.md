@@ -4,9 +4,9 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine
 
 ## Quick start
 
-This guide covers **Smart Approve 3.1**. To install the latest published version, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. To use the code in this repository, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. Restart your host after installation.
+This guide covers **Smart Approve 3.2.0**. To test this branch, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
 
-**New in 3.1** — [Confirm a scope](#allow-similar-for-this-session) for repeated Bash diagnostics, then reuse it locally. Review recurring activities with `/smart-approve suggestions` and manage grants with `/smart-approve rules`.
+**New in 3.2** — [Approve a line range for an SSH log-count pipeline](#ssh-log-count-pipelines) and see [why a call needs review](#why-am-i-being-asked-again). Existing fixed approvals stay fixed.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -35,7 +35,7 @@ Operations with nothing flagged for review pass through with **zero interruption
 
 Pi keeps its native tools and runs the same authorization pipeline from `tool_call`. Load Smart Approve after extensions that rewrite Bash/Eval inputs. Protected paths and OMP proc stdin also use `tool_call`, subject to the host's event-handler limits.
 
-In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart Approve does not rebuild or filter those fields.
+Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
 
 ## How it works
 
@@ -209,6 +209,7 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 | Allow once | None | Current call only |
 | Allow for this session | In memory | Cleared on session switch or shutdown |
 | Allow this scope for the session without further review | Confirmed operation and bounds in memory | Cleared on session switch or shutdown |
+| Grant a new session range for this pipeline, --tail 1–50 | One SSH log-count pipeline with the displayed limit | Cleared on session switch or shutdown |
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
@@ -228,7 +229,7 @@ The first menu shows at most five choices. **More approval options…** includes
 
 #### What can change on reuse?
 
-One grant must cover the **entire operation**. Only the following standalone forms offer a variable argument. For SSH, put the remote command in one literal single-quoted argument. The executable, connection (including user and port), directory and other arguments stay fixed.
+One grant must cover the **entire operation**. The following standalone commands offer a variable argument. For SSH, put the remote command in one literal single-quoted argument. The executable, connection (including user and port), directory and other arguments stay fixed.
 
 | Example | What the user can authorize |
 |---|---|
@@ -239,11 +240,37 @@ One grant must cover the **entire operation**. Only the following standalone for
 
 **Choose search terms for this session…** starts with the current term only. Enter 1–16 space-separated terms including that term. Each must start with an ASCII letter and contain up to 32 ASCII letters or digits. Suggested terms are never preselected. Matching compares the complete argument, including case. It does not filter log content. These lists require an editor, stay in session memory and cannot be promoted. A command submitted for ordinary review can still disclose its search term to the reviewer.
 
-Limits apply per call. **Raise the limit and allow…** appears for an unambiguous increase on the same operation. Check the target, old and new values and storage level. If the note includes the old number, the shortcut requires an editor to update it. Confirming replaces that grant with a new ID. **Allow once** preserves the old limit. Other grants remain independent.
+Limits apply per call. For standalone commands, **Raise the limit and allow…** appears for an unambiguous increase on the same operation. Check the target, old and new values and storage level. If the note includes the old number, the shortcut requires an editor to update it. Confirming replaces that grant with a new ID. **Allow once** preserves the old limit. Other grants remain independent.
 
-Other eligible commands and workflows keep their exact spelling. Two separate approvals for `docker ps` and `journalctl -n 50` cannot cover a combined request. Approving the workflow fixes all steps, counts, operators, order and setup commands. Any changed workflow needs its own decision. Executable names and SSH aliases can still resolve differently over time.
+#### SSH log-count pipelines
 
-Scopes require interactive mode, decision memory, a public session ID, a resolvable workspace and a selection UI. Only directly reviewed Bash calls qualify. Loops, redirects, heredocs, substitutions, mixed local and remote calls, unresolved directories and unsupported SSH options fall back to ordinary review. Mandatory reviews, Eval, named services, service input and protected file operations cannot use these scopes.
+For this specific pipeline, the interactive menu offers a separate range choice.
+
+```sh
+ssh ops@node-a.invalid 'docker logs --tail 50 web | wc -l'
+```
+
+- **Allow this exact command for the session** covers only the original spelling. A fixed grant saved in 3.1 also stays fixed.
+- **Grant a new session range for this pipeline, --tail 1–50** lets `--tail 10` skip both the prompt and reviewer. Only the number can change. Use a positive integer of up to six digits without leading zeros.
+- Requesting 51 lines, switching to `-n`, changing the SSH connection or container, or removing `wc -l` falls outside this range. **Allow once** leaves the limit unchanged.
+
+A one-line request can reuse a range but does not offer a new 1–1 range. A larger range requires a separate explicit choice. The prompt shows the highest applicable limit, and each grant can be revoked independently.
+
+The requested tool timeout must match exactly. Omitting it differs from explicitly passing zero. A container named `node` or `python` is eligible in the complete log-count pipeline. Running the pipeline through a launcher is ineligible.
+
+The prompt explains when remembering decisions is disabled, the host supplies no session ID or the selection menu is missing.
+
+Named services and requests with `pty: true`, `async: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
+
+The pipeline range stays in this session and cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
+
+#### Why am I being asked again?
+
+The dialog explains when a scope is unavailable or no grant covers the call. For example, a host supplied by a variable cannot reuse a literal SSH target’s scope. When the limit is unambiguous, the dialog can show the requested and approved values. Reviewer availability is reported separately. A confirmed scope can still match locally when model analysis is off.
+
+Keep independent reads in separate calls when possible. Two grants for `docker ps` and `journalctl -n 50` cannot cover a combined request. Keep dependent pipelines together. Other eligible workflows require an exact match, including their operators, order and arguments. A read grant never covers an added write. Smart Approve reviews the whole flagged call and never runs just the approved steps.
+
+Auto mode checks exact grants and skips scope lookup. Scopes require interactive mode, decision memory, a public session ID, a resolvable workspace and a selection UI. Only directly reviewed Bash calls qualify. Loops, redirects, heredocs, substitutions, mixed local and remote calls, unresolved directories and unsupported SSH options fall back to ordinary review. Mandatory reviews, Eval, named services, service input and protected file operations cannot use these scopes.
 
 #### Saving a rule across sessions
 
@@ -255,7 +282,7 @@ Use `/smart-approve rules` to see IDs, scopes, notes, model selectors and usage 
 | Project (`p…`) | Same canonical workspace root and same relative working directory |
 | Global (`g…`) | Same relative working directory in any project in the active profile |
 
-Use `/smart-approve promote r1` to choose a wider scope and confirm it. For an opaque fingerprint, re-enter the command so the plugin can verify and display the target. The example is never executed or saved as command text. Keep secrets out of notes. Promotion preserves the configured selector (for example, `@tiny`) and relative directory. A grant issued in `test` cannot cover `production` or `test/child`. Edits and promotions replace the old ID. The plugin rechecks persistent grants under the writer lock before use, without rewriting the file on a hit.
+For eligible rules, use `/smart-approve promote r1` to choose a wider scope and confirm it. For an opaque fingerprint, re-enter the command so the plugin can verify and display the target. The example is never executed or saved as command text. Keep secrets out of notes. Promotion preserves the configured selector (for example, `@tiny`) and relative directory. A grant issued in `test` cannot cover `production` or `test/child`. Edits and promotions replace the old ID. The plugin rechecks persistent grants under the writer lock before use, without rewriting the file on a hit.
 
 **Upgrading from model-mediated rules** leaves those rules inactive. You can inspect and revoke them. Confirm a new scope at the next request to enable local reuse. Only newly confirmed command forms carry `version: 2`. Exact grants are unaffected.
 

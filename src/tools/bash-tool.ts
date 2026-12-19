@@ -19,7 +19,9 @@ export class BashToolGate extends ToolGate {
     "review policy; the riskiest always require your confirmation. Safe " +
     "commands execute with zero interruption. For repeated SSH diagnostics, prefer a direct " +
     "ssh call with the known literal destination and a quoted, static remote command. " +
-    "Session rules cannot bind a shell variable as the destination.";
+    "Session rules cannot bind a shell variable as the destination. " +
+    "Prefer separate calls for repeated independent reads when safe. Keep dependent pipelines " +
+    "and conditional steps together. Never split a command to avoid review.";
   protected readonly rememberScope = "both" as const;
   protected get strict(): boolean | undefined { return true; }
 

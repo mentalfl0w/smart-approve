@@ -12,7 +12,7 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
-import type { CommandEvidence } from "./semantic-scope";
+import type { CommandEvidence, ScopeExclusion } from "./semantic-scope";
 import { describeForms } from "./command-form";
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
@@ -83,6 +83,7 @@ export interface ApprovalRequest {
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
   semantic?: CommandEvidence;
+  scopeExclusion?: ScopeExclusion;
   cwdUnchanged?: () => boolean;
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
@@ -211,9 +212,11 @@ export class ApprovalFlow {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        const offer = semantic?.storageError ? undefined : semantic;
+        const unavailable = !config.rememberDecisions ? t.scopeMemoryOff
+          : !sessionId ? t.scopeSessionMissing : !ctx.ui.select ? t.scopeSelectorMissing : undefined;
+        const hint = scopeNote(t, request, semantic, config.mode === "auto", unavailable);
         return this.askUser(request, analysis, decision, enabled, ctx, signal,
-          semantic?.storageError ? t.ruleStorageError : note, offer);
+          [hint, note].filter(Boolean).join("\n"), semantic?.storageError ? undefined : semantic);
       });
       if (current.kind === "human") return prompt();
       if (!decision) {
@@ -323,6 +326,14 @@ export class ApprovalFlow {
     semantic?: RuleReview,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t, rules } = this.deps;
+    // A host notification failure must not change the result of a completed grant save.
+    const notify = (message: string, level: "info" | "warning") => {
+      try {
+        ctx.ui.notify?.(message, level);
+      } catch {
+        logger.log(`${request.toolName}: unable to display approval notification`);
+      }
+    };
     const remember = config.rememberDecisions && request.grants.length > 0;
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
@@ -341,13 +352,21 @@ export class ApprovalFlow {
           };
         }
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
+        notify(t.ruleStorageError, "warning");
       }
     }
-    const body = formatReviewBody(request, analysis, {
+    const body = (workflowDetails?: string) => formatReviewBody(request, analysis, {
+      workflowDetails,
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
     }, t);
+    // A request for one line may match a range, but cannot create a useful new one.
+    const range = semantic?.workflowRange;
+    const workflow = range && range.limit.max > 1 ? {
+      max: range.limit.max,
+      body: body([describeForms(t, [range]), t.ruleModel(selector),
+        ...(semantic.project !== request.cwd ? [`${t.ruleProject} = ${JSON.stringify(semantic.project)}`] : [])].join("\n")),
+    } : undefined;
     let extension;
     if (semantic?.extension) {
       const { source, option, from, to } = semantic.extension;
@@ -364,7 +383,7 @@ export class ApprovalFlow {
     const outcome = await confirmWithRemember(
       ctx,
       request.title ?? t.confirmTitle(request.label),
-      body,
+      body(),
       t,
       remember,
       request.rememberScope,
@@ -372,7 +391,7 @@ export class ApprovalFlow {
       semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
         text: semantic.form.words ? undefined : analysis?.proposedRule ?? t.ruleDefault,
         word: semantic.form.words?.[0], suggestions: analysis?.suggestedWords,
-        fixed: !semantic.form.limit && !semantic.form.words, extension }
+        fixed: !semantic.form.limit && !semantic.form.words, extension, workflow }
         : undefined,
       suggestion,
     );
@@ -396,19 +415,23 @@ export class ApprovalFlow {
         !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     let remembered = outcome.remember;
-    if (outcome.remember === "extend" || outcome.remember === "similar") {
+    if (outcome.remember === "extend" || outcome.remember === "similar" || outcome.remember === "workflow") {
       if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
       if (!!semantic.form.words !== !!outcome.words) return this.aborted();
-      const form = outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
+      // A workflow range comes only from the local inspection and its dedicated menu choice.
+      const form = outcome.remember === "workflow" ? range
+        : outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
+      if (!form || (outcome.remember === "workflow" && (!workflow || !semantic.project))) return this.aborted();
+      let id: string;
       try {
-        const id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
+        id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
           : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
-            outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
-        ctx.ui.notify?.(t.ruleSaved(id), "info");
+            !form.workflow && outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
-        return this.revokedGrant();
+        notify(t.ruleStorageError, "warning");
+        return this.revokedGrant(t.ruleStorageError);
       }
+      notify(t.ruleSaved(id), "info");
     } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
@@ -417,14 +440,14 @@ export class ApprovalFlow {
         !allowList.rememberPermanent(request.toolName, request.grants, request.cwd)) {
       remembered = "none";
       logger.log(`${request.toolName}: permanent grant save failed`);
-      ctx.ui.notify?.(t.grantSaveFailed, "warning");
+      notify(t.grantSaveFailed, "warning");
     }
 
     if (activity && sessionId && ctx.hasUI && rules) {
       try {
         rules.record(activity, sessionId);
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
+        notify(t.ruleStorageError, "warning");
       }
     }
     logger.log(
@@ -474,11 +497,11 @@ export class ApprovalFlow {
     if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
   }
 
-  private revokedGrant(): ApprovalOutcome {
+  private revokedGrant(message = this.deps.t.grantRevoked): ApprovalOutcome {
     return {
       allowed: false,
       source: "grant-revoked",
-      result: this.error(this.deps.t.grantRevoked, { blocked: true, reason: "grant-revoked" }),
+      result: this.error(message, { blocked: true, reason: "grant-revoked" }),
     };
   }
 
@@ -501,6 +524,20 @@ export class ApprovalFlow {
   private error(text: string, details: Record<string, unknown>): AgentToolResult {
     return { content: [{ type: "text", text }], details, isError: true };
   }
+}
+
+/** Local evidence only. A missing reviewer verdict is explained separately. */
+function scopeNote(t: I18n, request: ApprovalRequest, review: RuleReview | undefined, auto: boolean, unavailable?: string): string | undefined {
+  if (request.manualReview || (!request.semantic && !request.scopeExclusion)) return;
+  if (auto) return t.scopeAuto;
+  if (request.scopeExclusion === "unresolved-ssh") return t.sshScopeHint;
+  if (request.scopeExclusion === "loop") return t.scopeLoop;
+  if (request.scopeExclusion === "syntax") return t.scopeSyntax;
+  if (!review) return unavailable;
+  if (review.storageError) return t.ruleStorageError;
+  const limit = review.workflowRange?.limit ?? review.form.limit;
+  if (limit && review.exceededLimit) return t.scopeExceeded(limit.option, review.exceededLimit.requested, review.exceededLimit.max);
+  return review.operations?.length ? t.scopeCompound : t.scopeMiss;
 }
 
 /** A compact, user-visible fingerprint of the model verdict. */

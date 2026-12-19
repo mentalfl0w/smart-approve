@@ -1,4 +1,4 @@
-import { commandForm, journalFilter, type CommandForm } from "./command-form";
+import { commandForm, dockerLogCountRange, journalFilter, type CommandForm, type WorkflowRange } from "./command-form";
 import { forEachChild, parse, type Command, type SyntaxNode } from "unbash";
 import { shellWords, simpleCommand } from "../analysis/shell/syntax";
 import { analyzeCommand } from "../analysis/shell/analyze";
@@ -69,12 +69,20 @@ const STATE_CHANGES: Record<string, true> = {
   local: true, readonly: true, bind: true, let: true,
 };
 
-function staticRemoteList(source: string, destination: string): Inspection | undefined {
-  if (/[^\w@%+:,./= '"\t\n;&|-]/.test(source)) return;
+function isLoop(node: SyntaxNode): boolean {
+  return node.type === "For" || node.type === "ArithmeticFor" || node.type === "While" || node.type === "Select";
+}
+
+function staticRemoteList(source: string, destination: string, input?: string): Inspection | undefined {
+  const unsupported = /[^\w@%+:,./= '"\t\n;&|-]/.test(source);
+  if (unsupported && !/^\s*(?:for|while|until|select)\b/.test(source)) return;
+  let needsVerifiedContainer = false;
   const commands: Command[] = [];
   try {
     const script = parse(source);
     if (script.errors?.length || !script.commands.length) return;
+    if (script.commands.some(statement => isLoop(statement.command))) return { reason: "loop" };
+    if (unsupported) return;
     for (const statement of script.commands) {
       if (statement.background) return;
       const chain = statement.command;
@@ -85,13 +93,23 @@ function staticRemoteList(source: string, destination: string): Inspection | und
           const step = source.slice(node.pos, node.end);
           const words = staticWords(step);
           if (!words || STATE_CHANGES[program(words[0])] === true) return;
-          if (!directCommand(words) && !journalFilter.test(step)) return;
+          if (!directCommand(words) && !journalFilter.test(step)) {
+            // Only the first step of the exact log-count pipeline may have a
+            // container named like a launcher. Defer to the full spelling check.
+            if (commands.length || words[0] !== "docker") return;
+            needsVerifiedContainer = true;
+          }
           if (words[0] === "set" && !/^set -(?:e|eu|euo pipefail|o pipefail)$/.test(words.join(" "))) return;
           commands.push(node);
         }
       }
     }
-    return shape(source, commands, destination);
+    const result = shape(source, commands, destination);
+    if (input && result?.scope && commands.length === 2 && script.commands[0].command.type === "Pipeline") {
+      result.workflowRange = dockerLogCountRange(result.scope, input, destination, commands[0]);
+    }
+    if (needsVerifiedContainer && !result?.workflowRange) return;
+    return result;
   } catch {
     return;
   }
@@ -100,17 +118,21 @@ function staticRemoteList(source: string, destination: string): Inspection | und
 export interface CommandEvidence {
   scope: string;
   form: CommandForm;
+  /** Alternative to the fixed form, never an automatic upgrade of it. */
+  workflowRange?: WorkflowRange;
   operations?: readonly string[];
 }
 
-type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis };
+export type ScopeExclusion = "syntax" | "unresolved-ssh" | "loop";
+type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis; reason?: ScopeExclusion };
 
 /** Parse the local command once. The full source, not these labels, is the
  * evidence. Scan nested commands for mandatory risks even when reuse is disabled. */
-function invocations(source: string): Command[] | undefined {
+function invocations(source: string) {
   if (!source.trim() || source.length > 128_000) return;
   const commands: Command[] = [];
   let complete = true;
+  let loop = false;
   function visit(node: SyntaxNode): void {
     if (!complete) return;
     if ((node.type === "Script" && (node.errors?.length || node.source !== undefined)) ||
@@ -118,6 +140,7 @@ function invocations(source: string): Command[] | undefined {
       complete = false;
       return;
     }
+    if (isLoop(node)) loop = true;
     if (node.type === "Command") {
       if (commands.length >= 64) {
         complete = false;
@@ -132,7 +155,7 @@ function invocations(source: string): Command[] | undefined {
   } catch {
     return;
   }
-  if (complete && commands.length) return commands;
+  if (complete && commands.length) return { commands, loop };
 }
 
 function staticSetup(node: Command): boolean {
@@ -170,9 +193,10 @@ function shape(source: string, commands: Command[], destination?: string): Inspe
 }
 
 /** Check mandatory risks before offering a complete operation for reuse. */
-export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection | undefined {
-  const commands = invocations(command);
-  if (!commands) return;
+export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection {
+  const parsed = invocations(command);
+  if (!parsed) return { reason: "syntax" };
+  const { commands, loop } = parsed;
   let remote: Inspection | undefined;
   let eligible = true;
   for (const node of commands) {
@@ -182,7 +206,7 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     const end = last?.type === "HereDoc" ? last.closing?.end ?? node.end : node.end;
     const source = command.slice(node.pos, end);
     if (executable === "ssh") {
-      const ssh = inspectSsh(source);
+      const ssh = inspectSsh(source, command);
       if (ssh?.critical) return ssh;
       // Mixed local/remote chains have two execution contexts. Still scan
       // the remaining commands for mandatory operations before declining reuse.
@@ -218,9 +242,13 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       eligible = false;
     }
   }
-  if (!eligible) return;
+  if (loop || remote?.reason === "loop") return { reason: "loop" };
+  if (!eligible) {
+    const dynamic = commands.length === 1 && dynamicSshTarget(commands[0]);
+    return { reason: dynamic ? "unresolved-ssh" : "syntax" };
+  }
   if (remote) {
-    if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return;
+    if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return { reason: "syntax" };
     if (!remote.scope || !remote.form) return remote;
     // Only a literal SSH command can vary. Fixed workflows keep the entire local spelling.
     const connection = remote.scope.split(" :: ")[0];
@@ -230,10 +258,10 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     }
     return remote;
   }
-  return shape(command, commands);
+  return shape(command, commands) ?? { reason: "syntax" };
 }
 
-function sshTargetEnd(words: string[]): number | undefined {
+function sshOptions(words: string[]) {
   let i = 1;
   let port = false;
   let login = false;
@@ -249,9 +277,25 @@ function sshTargetEnd(words: string[]): number | undefined {
       login = true;
     } else return;
   }
-  const target = words[i++];
-  if (!target || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/.test(target) || (login && target.includes("@"))) return;
-  return i;
+  return { index: i, login };
+}
+
+function sshTargetEnd(words: string[]): number | undefined {
+  const options = sshOptions(words);
+  if (!options) return;
+  const target = words[options.index];
+  if (!target || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/.test(target) || (options.login && target.includes("@"))) return;
+  return options.index + 1;
+}
+
+// Diagnostic only. Expansions in the remote command are not host variables.
+function dynamicSshTarget(node: Command): boolean {
+  if (!node.name || program(node.name.text) !== "ssh") return false;
+  const options = sshOptions([node.name.text, ...node.args.map(arg => arg.type === "Word" ? arg.value : arg.text)]);
+  const target = options && node.args[options.index - 1];
+  if (target?.type !== "Word") return false;
+  const variable = (part: SyntaxNode) => part.type === "SimpleExpansion" || part.type === "ParameterExpansion";
+  return !!target.parts?.some(part => variable(part) || (part.type === "DoubleQuoted" && part.parts?.some(variable)));
 }
 
 /** Stored scopes never include a remote payload or local arguments. */
@@ -274,7 +318,7 @@ export function validScope(value: unknown): value is string {
   });
 }
 
-function inspectSsh(command: string): Inspection | undefined {
+function inspectSsh(command: string, input?: string): Inspection | undefined {
   const simple = staticWords(command);
   const script = !simple && command.includes("'") ? remoteScript(command) : undefined;
   const words = simple ?? script?.connection;
@@ -290,5 +334,5 @@ function inspectSsh(command: string): Inspection | undefined {
   const risk = analyzeCommand(source, "/", "", "remote");
   if (risk.requiresUserApproval) return { critical: risk };
   const scope = words.slice(0, i).join(" ");
-  return staticRemoteList(source, scope);
+  return staticRemoteList(source, scope, input);
 }

@@ -71,6 +71,10 @@ export interface I18nLang {
   ruleOutsideProject: string;
   ruleLegacy: string;
   formFixed: string;
+  workflowForm: (container: string, max: number, timeout?: number) => string;
+  workflowSessionOnly: string;
+  workflowAllow: (max: number) => string;
+  workflowDisclosure: string;
   formKeyword: (words: readonly string[], lines: number) => string;
   chooseWords: string;
   wordEditor: string;
@@ -138,6 +142,15 @@ export interface I18nLang {
   invalidRuleTitle: string;
   fixedScope: (scope: string) => string;
   sshScopeHint: string;
+  scopeLoop: string;
+  scopeSyntax: string;
+  scopeMemoryOff: string;
+  scopeSessionMissing: string;
+  scopeSelectorMissing: string;
+  scopeAuto: string;
+  scopeCompound: string;
+  scopeMiss: string;
+  scopeExceeded: (option: string, requested: number, max: number) => string;
   rulePreview: (rule: string) => string;
   permanentAllow: string;
   deny: string;
@@ -162,8 +175,8 @@ const I18N: Record<Lang, I18nLang> = {
     targets: "目标",
     requestedChange: "请求的修改",
     grantSaveFailed: "[smart-approve] 无法保存永久授权，仅允许本次操作。请检查 smart-approve-allow.json。",
-    grantRevoked: "等待审批时，部分文件的授权已失效。已阻止本次写入，请重新提交。",
-    targetChanged: "等待审批时文件目标发生变化，已阻止本次写入。请重新提交。",
+    grantRevoked: "审批期间授权已失效，本次操作已中止。请重新提交。",
+    targetChanged: "审批期间目标发生变化，本次操作已中止。请重新提交。",
     pathOnlyReview: "审查模型只能看到文件路径，无法核对具体改动。请手动确认本次写入。",
     contentWithheld: "仅提供路径，未提供修改正文和会话内容。",
     fileCount: (count) => `${count} 个文件`,
@@ -223,6 +236,10 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "请重新输入原命令核对目标和范围。内容不会保存或执行。",
     extensionDisclosure: "确认后允许本次，并替换原层级的规则。范围内将跳过模型和人工审批。",
     formFixed: "仅限所示操作，参数固定",
+    workflowForm: (container, max, timeout) => `容器 ${container} · docker logs | wc -l · --tail 1–${max} · 超时${timeout === undefined ? "未指定" : "参数 " + timeout + " 秒"}`,
+    workflowSessionOnly: "管道范围只在当前会话有效，不能提升为项目或全局授权。",
+    workflowAllow: max => `另授本会话管道范围，--tail 取 1–${max}`,
+    workflowDisclosure: "标准错误仍可能包含原始日志。仅 --tail 可变，命中后跳过模型和人工审批。",
     formRange: (option, max) => `${option}（或 ${option === "--max-time" ? "-m" : "-n"}）每次允许 1–${max}，目标和其他参数固定`,
     extendRule: "提高已有规则上限并允许…",
     extendLimit: (id, option, from, to) => `扩展 ${id}，${option} 上限由 ${from} 变为 ${to}。`,
@@ -278,7 +295,16 @@ const I18N: Record<Lang, I18nLang> = {
     ruleDisclosure: "仅本次会话。命中所示范围后不再询问审查模型或用户。备注不限制权限。",
     invalidRuleTitle: "备注不能为空，请输入一行文字（最多 300 个字符，不含控制字符）。按 Esc 取消。",
     fixedScope: scope => `适用范围：${scope}`,
-    sshScopeHint: "无法为此调用确定安全的相似命令范围。请直接指定 SSH 目标（不用变量）和静态远程命令。",
+    sshScopeHint: "SSH 目标含有变量，无法核对已授权的主机。",
+    scopeLoop: "命令包含循环，无法复用范围授权。",
+    scopeSyntax: "暂不支持为这种命令写法复用范围授权。",
+    scopeMemoryOff: "已关闭记忆审批决定，无法使用范围授权。",
+    scopeSessionMissing: "宿主未提供会话 ID，无法使用范围授权。",
+    scopeSelectorMissing: "宿主未提供选择菜单，无法使用范围授权。",
+    scopeAuto: "自动模式不检查范围授权，仍按自动审查策略处理。",
+    scopeCompound: "没有一条授权覆盖整条命令。各步骤的授权不能合并使用。",
+    scopeMiss: "没有一条范围授权覆盖本次调用。",
+    scopeExceeded: (option, requested, max) => `${option} 本次请求值为 ${requested}，已授权上限为 ${max}。`,
     rulePreview: rule => `备注（不影响权限）：${rule}`,
     permanentAllow: "永久允许",
     deny: "拒绝",
@@ -298,8 +324,8 @@ const I18N: Record<Lang, I18nLang> = {
     targets: "Targets",
     requestedChange: "Requested change",
     grantSaveFailed: "[smart-approve] Could not save permanent approval. Allowed once. Check smart-approve-allow.json.",
-    grantRevoked: "A previous file approval expired during review. The write was blocked. Submit it again for review.",
-    targetChanged: "The file target changed during review. The write was blocked. Submit it again for review.",
+    grantRevoked: "An approval is no longer valid. The operation was blocked. Submit it again for review.",
+    targetChanged: "The target changed during review. The operation was blocked. Submit it again for review.",
     pathOnlyReview: "Path-only review requires your confirmation. The reviewer cannot assess the proposed changes.",
     contentWithheld: "Path-only review. The requested changes and conversation are withheld.",
     fileCount: (count) => `${count} files`,
@@ -359,6 +385,10 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "Re-enter the original command to verify its target and scope. It will not run or be stored.",
     extensionDisclosure: "Confirm to allow this call and replace the existing grant at its current level. Matches skip the reviewer and prompt.",
     formFixed: "Only the displayed operation with fixed arguments",
+    workflowForm: (container, max, timeout) => `Container ${container} · docker logs | wc -l · --tail 1–${max} · timeout ${timeout === undefined ? "omitted" : timeout + "s"}`,
+    workflowSessionOnly: "Pipeline ranges are session-only and cannot be promoted to project or global rules.",
+    workflowAllow: max => `Grant a new session range for this pipeline, --tail 1–${max}`,
+    workflowDisclosure: "Standard error may still include raw logs. Only --tail can vary. Matches skip the reviewer and prompt.",
     formRange: (option, max) => `${option} (or ${option === "--max-time" ? "-m" : "-n"}) 1–${max} per call. Same target and other arguments.`,
     extendRule: "Raise the limit and allow…",
     extendLimit: (id, option, from, to) => `Increase the ${option} limit of ${id} from ${from} to ${to}.`,
@@ -414,7 +444,16 @@ const I18N: Record<Lang, I18nLang> = {
     ruleDisclosure: "For this session, matches skip the reviewer and approval prompt. Notes do not restrict access.",
     invalidRuleTitle: "Enter a non-empty note on one line, up to 300 characters, without control characters. Esc cancels.",
     fixedScope: scope => `Scope: ${scope}`,
-    sshScopeHint: "Similar approvals unavailable for this call. Use a literal SSH destination (not a variable) and static remote commands.",
+    sshScopeHint: "The SSH destination contains a variable. It cannot be matched to an approved host.",
+    scopeLoop: "This command contains a loop. Confirmed scopes do not cover loops.",
+    scopeSyntax: "Scope matching is unavailable for this command syntax.",
+    scopeMemoryOff: "Scopes are unavailable because remembering decisions is off.",
+    scopeSessionMissing: "Scopes are unavailable because the host supplied no session ID.",
+    scopeSelectorMissing: "Scopes are unavailable because the host has no selection menu.",
+    scopeAuto: "Auto mode skips confirmed scopes and applies the configured review policy.",
+    scopeCompound: "No single grant covers this whole command. Separate grants cannot be combined.",
+    scopeMiss: "No confirmed scope covers this call.",
+    scopeExceeded: (option, requested, max) => `Requested ${option} value ${requested} exceeds the approved limit of ${max}.`,
     rulePreview: rule => `Note (display only): ${rule}`,
     permanentAllow: "Always allow",
     deny: "Deny",

@@ -22,6 +22,7 @@ Before publishing, run `npm run check:package` with Bun on your path and depende
 | Eval calls, magic directives or write targets | `src/analysis/eval/source.ts`, `analyze.ts` and `write-review.ts` | Adjacent analyzer tests and `src/tools/eval-tool.test.ts` |
 | Tool-specific parameters or delegation | `src/tools` | Corresponding tool tests and `gate-harness.ts` |
 | Interactive or headless decisions | `src/approval/flow.ts` and `policy.ts` | Policy tests and the affected gate tests |
+| SSH pipeline ranges | `src/approval/semantic-scope.ts`, `command-form.ts` and `semantic.ts` | `src/approval/workflow-*.test.ts` and `bun run replay` |
 | Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
 | Slash command and status | `src/runtime/command.ts` and `src/runtime/mode-manager.ts` | `src/runtime/command.test.ts` and `src/runtime/mode-manager.test.ts` |
 | Concurrent reviews and cancellation | `src/approval/queue.ts` and `src/runtime/session.ts` | `src/approval/concurrency.test.ts` and `src/tools/write-scope.test.ts` |
@@ -44,3 +45,14 @@ Keep syntax and path checks independent of model verdicts and UI. Add the behavi
 - In interactive mode, one user-confirmed scope must cover the entire operation before skipping review. Never combine independent grants or let a reviewer select one. Exercise both the scope boundary and the actual number of prompts and delegated calls in `src/approval/semantic.test.ts`.
 - A missing model, partial positive reply, timeout or mismatched identity cannot create a new automatic approval. Use an in-memory provider to exercise this path without credentials.
 - Only the host executes native tools. Test that an approved call delegates exactly once, that a cancelled call never delegates, and that the original native result is preserved.
+
+## Replaying compound Bash approvals
+
+Run `bun run replay` to print a JSON array of synthetic tasks from [issue #21](https://github.com/mentalfl0w/smart-approve/issues/21). The same assertions run under `bun test src`. The Bash gate receives command strings in a temporary workspace. A stub reviewer always recommends approval, the simulated operator declines every prompt after setup, and the host only records delegations. No sample command runs.
+
+Compare rows by task. Keep setup separate from repeats and boundary controls. A second menu is part of the same decision. Count a match only when the gate uses a confirmed rule. Share aggregate counts or sanitized fixtures only.
+
+- **A** starts two fresh sessions with the same 50-line pipeline. Compare `A.fixed-10` with `A.range-10`. Only the explicit range should skip the prompt and reviewer. Both sessions must ask at 51 and when the count stage is removed.
+- **B** compares two independent calls with a single SSH call containing a remote list and with two SSH calls joined locally. The production gate never combines separate grants. Run `bun test src/approval/workflow-pair.test.ts` for the offline pairing experiment. It checks revocation and replacement without delegating calls or recording matches.
+- **C** keeps the GitLab pipeline fixed. Changing page size, redirecting output or adding a write triggers review of the whole call.
+- **D** verifies a literal host matches before replacing it with a variable. The reviewer cannot supply the missing host identity.
