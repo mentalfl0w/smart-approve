@@ -147,7 +147,11 @@ export abstract class ToolGate {
     }
 
     const writes = analysis.writes ?? [];
-    const named = typeof params === "object" && params !== null && "name" in params && !!params.name;
+    const input = typeof params === "object" && params !== null ? params as Record<string, unknown> : undefined;
+    const named = !!input?.name;
+    // A PTY can change execution paths and notify can forward output. Neither
+    // may establish or consume a pipeline range. Legacy fixed grants are unchanged.
+    const plain = input?.pty !== true && !(typeof input?.notify === "string" && input.notify.trim());
     const inspection = this.toolName === "bash" && !analysis.requiresUserApproval
       ? inspectCommand(subject, effectiveCwd, ctx.cwd) : undefined;
     const direct = origin === "tool" && !named && !writes.length ? inspection : undefined;
@@ -170,7 +174,7 @@ export abstract class ToolGate {
         scopeExclusion: direct?.reason,
         semantic: direct?.scope && direct.form ? {
           form: direct.form, scope: direct.scope, operations: direct.operations,
-          workflowRange: direct.workflowRange, connection: direct.connection,
+          workflowRange: plain ? direct.workflowRange : undefined, connection: direct.connection,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),

@@ -247,3 +247,25 @@ test("exact grants survive range revocation and a confirm-only UI cannot save a 
     assert.ok(!h.calls.confirmBodies.at(-1)!.includes(t.workflowDisclosure));
   });
 });
+
+test("terminal and notification requests neither create nor consume pipeline ranges", async () => {
+  await withTemporaryHome(async home => {
+    const { h, root, rules, submit, t } = setup(home);
+    const modes = [{ pty: true }, { notify: "count" }, { name: "logs" }];
+    for (const mode of modes) {
+      h.selectResult = t.workflowAllow(50);
+      assert.ok((await run(BashToolGate, h, { command: countLogs(50), ...mode })).isError);
+      assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(50)));
+    }
+    assert.deepEqual(rules.managed("first", root), []);
+    assert.ok(!(await submit(50)).isError);
+    h.selectResult = t.deny;
+    for (const mode of modes) {
+      assert.ok((await run(BashToolGate, h, { command: countLogs(10), ...mode })).isError);
+    }
+    assert.equal(rules.managed("first", root)[0].uses, 0);
+    assert.ok(!(await run(BashToolGate, h, { command: countLogs(10), pty: false, notify: "" })).isError);
+    assert.equal(h.calls.delegate, 2);
+    assert.equal(h.calls.analyze, 7);
+  });
+});
