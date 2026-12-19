@@ -209,7 +209,7 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 | Allow once | None | Current call only |
 | Allow for this session | In memory | Cleared on session switch or shutdown |
 | Allow this scope for the session without further review | Confirmed operation and bounds in memory | Cleared on session switch or shutdown |
-| Allow this pipeline for the session, --tail 1–50 | One SSH log-count pipeline with the displayed limit | Cleared on session switch or shutdown |
+| Grant a new session range for this pipeline, --tail 1–50 | One SSH log-count pipeline with the displayed limit | Cleared on session switch or shutdown |
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
@@ -251,10 +251,14 @@ ssh ops@node-a.invalid 'docker logs --tail 50 web | wc -l'
 ```
 
 - **Allow this exact command for the session** covers only the original spelling. A fixed grant saved in 3.1 also stays fixed.
-- **Allow this pipeline for the session, --tail 1–50** lets `--tail 10` skip both the prompt and reviewer. Only the number can change. Use a positive integer of up to six digits without leading zeros.
+- **Grant a new session range for this pipeline, --tail 1–50** lets `--tail 10` skip both the prompt and reviewer. Only the number can change. Use a positive integer of up to six digits without leading zeros.
 - Requesting 51 lines, switching to `-n`, changing the SSH connection or container, or removing `wc -l` falls outside this range. **Allow once** leaves the limit unchanged.
 
-A larger range requires a separate explicit choice. Both grants remain independent. The pipeline range stays in this session and cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
+A one-line request can reuse a range but does not offer a new 1–1 range. A larger range requires a separate explicit choice. The prompt shows the highest applicable limit, and each grant can be revoked independently.
+
+Requests with `pty: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
+
+The pipeline range stays in this session and cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
 
 #### Why am I being asked again?
 
