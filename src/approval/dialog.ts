@@ -16,7 +16,7 @@ import { cleanRule } from "./rule-types";
 export function formatReviewBody(
   request: ApprovalRequest,
   analysis: RiskAnalysis | null,
-  options: { remember: boolean; reviewNote?: string; hasVerdict: boolean; enabled: boolean },
+  options: { remember: boolean; reviewNote?: string; workflowDetails?: string; hasVerdict: boolean; enabled: boolean },
   t: I18n,
 ): string {
   const lines: string[] = [];
@@ -24,7 +24,9 @@ export function formatReviewBody(
   if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
   if (options.reviewNote) lines.push(options.reviewNote);
   lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
-  if (options.remember) {
+  if (options.workflowDetails) {
+    lines.push(`cwd = ${JSON.stringify(request.cwd)}`, t.workflowDisclosure, options.workflowDetails);
+  } else if (options.remember) {
     const paths = typeof request.grants[0] !== "string";
     lines.push(t.grantScope(request.toolName, request.cwd, paths));
   }
@@ -84,7 +86,7 @@ export async function confirmWithRemember(
     word?: string;
     suggestions?: readonly string[];
     fixed?: boolean;
-    workflow?: { max: number; details: string };
+    workflow?: { max: number; body: string };
     extension?: { details: string; text: string; revise: boolean };
   },
   suggestion?: { hint: string; review: () => Promise<void> },
@@ -133,7 +135,7 @@ export async function confirmWithRemember(
   let menu = full;
   if (workflow) {
     choices.push(t.workflowAllow(workflow.max));
-    menu = [title, workflow.details, t.workflowDisclosure, "", body].join("\n");
+    menu = title + "\n" + workflow.body;
     if (suggestion) more.push(t.reviewSuggestion);
   } else if (extension) {
     choices.push(t.extendRule);

@@ -1,4 +1,4 @@
-import { commandForm, dockerLogCountRange, journalFilter, type CommandForm } from "./command-form";
+import { commandForm, dockerLogCountRange, journalFilter, type CommandForm, type WorkflowRange } from "./command-form";
 import { forEachChild, parse, type Command, type SyntaxNode } from "unbash";
 import { shellWords, simpleCommand } from "../analysis/shell/syntax";
 import { analyzeCommand } from "../analysis/shell/analyze";
@@ -100,11 +100,7 @@ function staticRemoteList(source: string, destination: string, input?: string): 
     }
     const result = shape(source, commands, destination);
     if (input && result?.scope && commands.length === 2 && script.commands[0].command.type === "Pipeline") {
-      const range = dockerLogCountRange(result.scope, input, destination, commands[0]);
-      if (range) {
-        result.workflowRange = range;
-        result.connection = destination;
-      }
+      result.workflowRange = dockerLogCountRange(result.scope, input, destination, commands[0]);
     }
     return result;
   } catch {
@@ -116,9 +112,7 @@ export interface CommandEvidence {
   scope: string;
   form: CommandForm;
   /** Alternative to the fixed form, never an automatic upgrade of it. */
-  workflowRange?: CommandForm;
-  /** Literal SSH invocation for local disclosure. Never resolve aliases here. */
-  connection?: string;
+  workflowRange?: WorkflowRange;
   operations?: readonly string[];
 }
 
@@ -250,7 +244,7 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return { reason: "syntax" };
     if (!remote.scope || !remote.form) return remote;
     // Only a literal SSH command can vary. Fixed workflows keep the entire local spelling.
-    const connection = remote.connection ?? remote.scope.split(" :: ")[0];
+    const connection = remote.scope.split(" :: ")[0];
     if (!command.startsWith(connection + " '") || !command.endsWith("'") ||
         (!remote.form.limit && !remote.form.words)) {
       remote.form = commandForm(remote.scope, command);

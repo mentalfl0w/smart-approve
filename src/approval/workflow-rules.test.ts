@@ -45,7 +45,7 @@ test("fixed project grants take priority and remain intact after a session workf
   });
 });
 
-test("a unique exceeded workflow limit explains the miss without allowing in-place expansion", async () => {
+test("the highest matching limit explains a miss without merging independent grants", async () => {
   await withTemporaryHome(async root => {
     const rules = new SemanticRules(root);
     for (const suffix of ["", " | wc -l"]) {
@@ -55,7 +55,7 @@ test("a unique exceeded workflow limit explains the miss without allowing in-pla
         rules.add("s", root, scope, "@tiny", "Logs", workflowRange ?? form, root);
         const result = review();
         assert.equal(result.match, undefined);
-        assert.deepEqual(result.exceededLimit, n === 50 ? { max: 50, requested: 51 } : undefined);
+        assert.deepEqual(result.exceededLimit, { max: 50, requested: 51 });
         assert.equal(!!result.extension, !suffix && n === 50);
         if (suffix) assert.throws(() => rules.extend(result, "s", "Raise"), /No limit increase/);
       }

@@ -17,6 +17,12 @@ export type CommandForm = {
   readonly limit?: { readonly option: "--tail" | "--max-time" | "--lines"; readonly max: number };
 };
 
+export type WorkflowRange = CommandForm & {
+  readonly version: 2;
+  readonly workflow: "docker-tail-wc-v1";
+  readonly limit: { readonly option: "--tail"; readonly max: number };
+};
+
 // This filter is a data argument, even when its value happens to be "timeout" or "ssh".
 // Keep the service and line count fixed and exclude every regex metacharacter.
 export const journalFilter = /^journalctl -u ([A-Za-z0-9_][A-Za-z0-9_.-]*) --grep ([A-Za-z][A-Za-z0-9]{0,31}) -n ([1-9]\d{0,5})$/;
@@ -58,7 +64,7 @@ export function commandForm(scope: string, source: string): CommandForm {
  * host, port, and container as well as the entire local SSH spelling. */
 export function dockerLogCountRange(
   scope: string, input: string, connection: string, left: Command,
-): CommandForm | undefined {
+): WorkflowRange | undefined {
   const [, , count, container] = left.suffix;
   if (count?.type !== "Word" || container?.type !== "Word" ||
       !/^[1-9]\d{0,5}$/.test(count.text) || !/^\w[\w.-]*$/.test(container.text)) return;

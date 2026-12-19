@@ -92,17 +92,18 @@ export class SemanticRules {
       review.match = eligible.find(entry => covers(entry.forms, evidence.form));
       // Prefer the original form, even when a newer session range also covers it.
       const range = review.workflowRange;
-      if (!review.match && range?.workflow) {
+      if (!review.match && range) {
         review.match = eligible.find(entry => entry.level === "session" && covers(entry.forms, range));
       }
       const requested = range ?? evidence.form;
       if (!review.match && requested.limit) {
         const increases = eligible.map(entry => increase(entry, requested)).filter(item => !!item);
-        if (increases.length === 1) {
-          const [change] = increases;
-          review.exceededLimit = { max: change.from, requested: change.to };
-          if (!requested.workflow) review.extension = change;
+        // Reporting the highest applicable limit does not merge or replace grants.
+        if (increases.length) {
+          const max = increases.reduce((highest, change) => Math.max(highest, change.from), 0);
+          review.exceededLimit = { max, requested: requested.limit.max };
         }
+        if (!requested.workflow && increases.length === 1) review.extension = increases[0];
       }
     }
     return review;

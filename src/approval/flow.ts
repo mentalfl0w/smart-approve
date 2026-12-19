@@ -353,10 +353,18 @@ export class ApprovalFlow {
         notify(t.ruleStorageError, "warning");
       }
     }
-    const body = formatReviewBody(request, analysis, {
+    const body = (workflowDetails?: string) => formatReviewBody(request, analysis, {
+      workflowDetails,
       remember: remember && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
     }, t);
+    // A request for one line may match a range, but cannot create a useful new one.
+    const range = semantic?.workflowRange;
+    const workflow = range && range.limit.max > 1 ? {
+      max: range.limit.max,
+      body: body([describeForms(t, [range]), t.ruleModel(selector),
+        ...(semantic.project !== request.cwd ? [`${t.ruleProject} = ${JSON.stringify(semantic.project)}`] : [])].join("\n")),
+    } : undefined;
     let extension;
     if (semantic?.extension) {
       const { source, option, from, to } = semantic.extension;
@@ -370,16 +378,10 @@ export class ApprovalFlow {
         extension = { details, text, revise };
       }
     }
-    const range = semantic?.workflowRange;
-    const workflow = range?.workflow && range.limit && semantic?.connection ? {
-      max: range.limit.max,
-      details: [semantic.connection, describeForms(t, [range]), t.ruleModel(selector),
-        ...(semantic.project !== request.cwd ? [`${t.ruleProject} = ${JSON.stringify(semantic.project)}`] : [])].join("\n"),
-    } : undefined;
     const outcome = await confirmWithRemember(
       ctx,
       request.title ?? t.confirmTitle(request.label),
-      body,
+      body(),
       t,
       remember,
       request.rememberScope,

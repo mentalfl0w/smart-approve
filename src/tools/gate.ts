@@ -174,7 +174,7 @@ export abstract class ToolGate {
         scopeExclusion: direct?.reason,
         semantic: direct?.scope && direct.form ? {
           form: direct.form, scope: direct.scope, operations: direct.operations,
-          workflowRange: plain ? direct.workflowRange : undefined, connection: direct.connection,
+          workflowRange: plain ? direct.workflowRange : undefined,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),

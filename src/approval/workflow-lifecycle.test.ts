@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { getI18n, type Lang } from "../i18n";
 import { SessionLifetimes } from "../runtime/session";
 import { withTemporaryHome } from "../testing/host";
 import { countLogs } from "../testing/workflow-replay";
@@ -9,8 +10,10 @@ import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, reasonOf, run } from "../tools/gate-harness";
 import { SemanticRules } from "./semantic";
 
-function setup(home: string) {
+function setup(home: string, lang: Lang = "en") {
   const h = makeHarness();
+  h.deps.lang = lang;
+  h.deps.t = getI18n(lang);
   const root = realpathSync(home);
   const rules = new SemanticRules(root);
   h.deps.rules = rules;
@@ -169,35 +172,62 @@ test("the session range requires its own visible choice and allow-once never rai
   });
 });
 
-test("local scope hints stay separate from model availability and never change a decision", async () => {
-  await withTemporaryHome(async home => {
-    const { h, t, submit } = setup(home);
-    h.selectResult = t.workflowAllow(50);
-    assert.ok(!(await submit(50)).isError);
-    const check = async (command: string, note: string, advice = t.modelAdvice) => {
+for (const lang of ["zh", "en"] as const) {
+  test(`the request and existing limit precede a new pipeline offer (${lang})`, async () => {
+    await withTemporaryHome(async home => {
+      const { h, rules, submit, t } = setup(home, lang);
       h.selectResult = t.deny;
-      assert.ok((await run(BashToolGate, h, { command })).isError);
-      const title = h.calls.selectBodies.at(-1)!;
-      assert.ok(title.includes(note) && title.includes(advice), title);
-      assert.equal(h.calls.delegate, 1);
-    };
-    await check("ssh -p 2222 -l ops \"$HOST\" 'docker ps'", t.sshScopeHint);
-    await check("ssh ops@${HOST} 'docker ps'", t.sshScopeHint);
-    await check("ssh ops@node-a.invalid 'docker logs --tail $N web'", t.scopeSyntax);
-    await check("for x in 1; do ssh ops@node-a.invalid 'docker ps'; done", t.scopeLoop);
-    await check("ssh ops@node-a.invalid 'for x in 1; do docker ps; done'", t.scopeLoop);
-    await check("ssh ops@node-a.invalid 'docker ps; journalctl -n 10'", t.scopeCompound);
-    await check("ssh ops@node-a.invalid 'docker ps'", t.scopeMiss);
-    h.deps.modelInvoker.canAnalyze = () => false;
-    const limit = t.scopeExceeded("--tail", 51, 50);
-    await check(countLogs(51), limit, t.decisionSourceNoVerdict);
-    h.deps.config.llmAnalysis = false;
-    await check(countLogs(51), limit, t.decisionSourceAnalysisDisabled);
-    h.deps.config.mode = "auto";
-    await check(countLogs(51), t.scopeAuto, t.decisionSourceAnalysisDisabled);
-    assert.ok(!h.calls.selectBodies.at(-1)!.includes(limit));
+      assert.ok((await submit(1)).isError);
+      assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(1)));
+      for (const n of [50, 100]) {
+        h.selectResult = t.workflowAllow(n);
+        assert.ok(!(await submit(n)).isError);
+      }
+      h.selectResult = t.deny;
+      for (const max of [100, 50]) {
+        assert.ok((await submit(101)).isError);
+        const lines = h.calls.selectBodies.at(-1)!.split("\n");
+        assert.equal(lines[1], t.scopeExceeded("--tail", 101, max));
+        assert.ok(lines[2].includes(countLogs(101)));
+        assert.equal(lines[3], `cwd = ${JSON.stringify(h.ctx.cwd)}`);
+        assert.equal(lines[4], t.workflowDisclosure);
+        assert.ok(!h.selectChoices?.[0].includes(t.extendRule));
+        if (max === 100) assert.ok(rules.revoke("first", "r2"));
+      }
+      assert.ok(!(await submit(1)).isError);
+    });
   });
-});
+
+  test(`local scope hints stay separate from model availability (${lang})`, async () => {
+    await withTemporaryHome(async home => {
+      const { h, t, submit } = setup(home, lang);
+      h.selectResult = t.workflowAllow(50);
+      assert.ok(!(await submit(50)).isError);
+      const check = async (command: string, note: string, advice = t.modelAdvice) => {
+        h.selectResult = t.deny;
+        assert.ok((await run(BashToolGate, h, { command })).isError);
+        const title = h.calls.selectBodies.at(-1)!;
+        assert.ok(title.includes(note) && title.includes(advice), title);
+        assert.equal(h.calls.delegate, 1);
+      };
+      await check("ssh -p 2222 -l ops \"$HOST\" 'docker ps'", t.sshScopeHint);
+      await check("ssh ops@${HOST} 'docker ps'", t.sshScopeHint);
+      await check("ssh ops@node-a.invalid 'docker logs --tail $N web'", t.scopeSyntax);
+      await check("for x in 1; do ssh ops@node-a.invalid 'docker ps'; done", t.scopeLoop);
+      await check("ssh ops@node-a.invalid 'for x in 1; do docker ps; done'", t.scopeLoop);
+      await check("ssh ops@node-a.invalid 'docker ps; journalctl -n 10'", t.scopeCompound);
+      await check("ssh ops@node-a.invalid 'docker ps'", t.scopeMiss);
+      h.deps.modelInvoker.canAnalyze = () => false;
+      const limit = t.scopeExceeded("--tail", 51, 50);
+      await check(countLogs(51), limit, t.decisionSourceNoVerdict);
+      h.deps.config.llmAnalysis = false;
+      await check(countLogs(51), limit, t.decisionSourceAnalysisDisabled);
+      h.deps.config.mode = "auto";
+      await check(countLogs(51), t.scopeAuto, t.decisionSourceAnalysisDisabled);
+      assert.ok(!h.calls.selectBodies.at(-1)!.includes(limit));
+    });
+  });
+}
 
 test("an unreadable rule store is never presented as a scope miss or new range offer", async () => {
   await withTemporaryHome(async home => {
@@ -267,5 +297,22 @@ test("terminal and notification requests neither create nor consume pipeline ran
     assert.ok(!(await run(BashToolGate, h, { command: countLogs(10), pty: false, notify: "" })).isError);
     assert.equal(h.calls.delegate, 2);
     assert.equal(h.calls.analyze, 7);
+  });
+});
+
+test("an activity may be counted locally without persisting the pipeline permission", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    h.deps.modelInvoker.analyze = async () => ({ risk: "low", recommend: "allow", activity: "read-container-logs" });
+    h.selectResult = t.workflowAllow(50);
+    assert.ok(!(await submit(50)).isError);
+    rules.endSession("first");
+    assert.deepEqual(rules.managed("first", root), []);
+    assert.ok(!existsSync(join(root, "smart-approve-rules.json")));
+    const history = readFileSync(join(root, "smart-approve-history.json"), "utf8");
+    assert.ok(history.includes("ops@node-a.invalid"));
+    assert.doesNotMatch(history, /--tail|docker-tail-wc-v1|web/);
+    h.selectResult = t.deny;
+    assert.ok((await submit(10)).isError);
   });
 });
