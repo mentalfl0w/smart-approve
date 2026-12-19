@@ -224,3 +224,26 @@ test("a host notification failure cannot turn a saved session range into a repor
     assert.equal(h.calls.delegate, 2);
   });
 });
+
+test("exact grants survive range revocation and a confirm-only UI cannot save a range", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    h.selectResult = t.exactSession;
+    assert.ok(!(await submit(50)).isError);
+    h.selectResult = t.workflowAllow(10);
+    assert.ok(!(await submit(10)).isError);
+    const [entry] = rules.managed("first", root);
+    assert.equal(entry.forms?.[0].limit?.max, 10);
+    h.selectResult = t.deny;
+    assert.ok((await submit(11)).isError);
+    assert.ok(!(await submit(1)).isError);
+    assert.ok(rules.revoke("first", entry.rule.id));
+    assert.ok((await submit(1)).isError);
+    assert.ok(!(await submit(50)).isError);
+    h.ctx.ui.select = undefined;
+    h.confirmResult = true;
+    assert.ok(!(await submit(10)).isError);
+    assert.deepEqual(rules.managed("first", root), []);
+    assert.ok(!h.calls.confirmBodies.at(-1)!.includes(t.workflowDisclosure));
+  });
+});

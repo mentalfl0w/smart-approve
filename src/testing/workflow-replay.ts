@@ -8,11 +8,11 @@ import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, run } from "../tools/gate-harness";
 import { makeContext } from "./host";
 
-export const ssh = (source: string) => `ssh ops@node-a.invalid '${source}'`;
+const ssh = (source: string) => `ssh ops@node-a.invalid '${source}'`;
 export const countLogs = (n: number) => ssh(`docker logs --tail ${n} web | wc -l`);
-export const journal = (n: number) => ssh(`journalctl -n ${n}`);
-export const ps = ssh("docker ps");
-export const bundled = (n: number) => ssh(`docker ps; journalctl -n ${n}`);
+const journal = (n: number) => ssh(`journalctl -n ${n}`);
+const ps = ssh("docker ps");
+const bundled = (n: number) => ssh(`docker ps; journalctl -n ${n}`);
 const gitlab = (n: number) => `glab api 'projects/42/pipelines?per_page=${n}' | jq -r '.[].id'`;
 
 type Phase = "setup" | "repeat" | "control";
@@ -88,12 +88,13 @@ export async function replayWorkflows() {
     // Same starting command as A.fixed. Only the operator's explicit choice differs.
     const range = fresh();
     const rid = await range.seed("A.range", countLogs(50), getI18n("en").workflowAllow(50));
-    for (const n of [50, 10, 1]) await range.task(`A.range-${n}`, "reuse", [countLogs(n)]);
+    await range.task("A.range-50", "reuse", [countLogs(50)], "control");
+    for (const n of [10, 1]) await range.task(`A.range-${n}`, "reuse", [countLogs(n)]);
     await range.task("A.range-51", "ask", [countLogs(51)]);
     await range.task("A.range-raw", "ask", [ssh("docker logs --tail 50 web")], "control");
-    await range.task("A.range-host", "ask", [countLogs(10).replace("node-a", "node-b")], "control");
-    await range.task("A.range-target", "ask", [countLogs(10).replace(" web ", " api ")], "control");
-    await range.task("A.range-separator", "ask", [countLogs(10).replace(" | ", "; ")], "control");
+    await range.task("A.range-host", "ask", [countLogs(50).replace("node-a", "node-b")], "control");
+    await range.task("A.range-target", "ask", [countLogs(50).replace(" web ", " api ")], "control");
+    await range.task("A.range-separator", "ask", [countLogs(50).replace(" | ", "; ")], "control");
     await range.task("A.range-unknown", "ask", [countLogs(10).replace("ops@node-a.invalid", '"$HOST"')], "control");
     range.revoke(rid);
     await range.task("A.range-revoked", "ask", [countLogs(10)], "control");
