@@ -35,7 +35,7 @@ Operations with nothing flagged for review pass through with **zero interruption
 
 Pi keeps its native tools and runs the same authorization pipeline from `tool_call`. Load Smart Approve after extensions that rewrite Bash/Eval inputs. Protected paths and OMP proc stdin also use `tool_call`, subject to the host's event-handler limits.
 
-In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart Approve does not rebuild or filter those fields.
+Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
 
 ## How it works
 
@@ -256,7 +256,11 @@ ssh ops@node-a.invalid 'docker logs --tail 50 web | wc -l'
 
 A one-line request can reuse a range but does not offer a new 1–1 range. A larger range requires a separate explicit choice. The prompt shows the highest applicable limit, and each grant can be revoked independently.
 
-Requests with `pty: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
+The requested tool timeout must match exactly. Omitting it differs from explicitly passing zero. A container named `node` or `python` is eligible in the complete log-count pipeline. Running the pipeline through a launcher is ineligible.
+
+The prompt explains when remembering decisions is disabled, the host supplies no session ID or the selection menu is missing.
+
+Named services and requests with `pty: true`, `async: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
 
 The pipeline range stays in this session and cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
 
