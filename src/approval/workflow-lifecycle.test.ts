@@ -278,10 +278,10 @@ test("exact grants survive range revocation and a confirm-only UI cannot save a 
   });
 });
 
-test("terminal and notification requests neither create nor consume pipeline ranges", async () => {
+test("terminal, background and notification requests neither create nor consume pipeline ranges", async () => {
   await withTemporaryHome(async home => {
     const { h, root, rules, submit, t } = setup(home);
-    const modes = [{ pty: true }, { notify: "count" }, { name: "logs" }];
+    const modes = [{ pty: true }, { async: true }, { notify: "count" }, { name: "logs" }];
     for (const mode of modes) {
       h.selectResult = t.workflowAllow(50);
       assert.ok((await run(BashToolGate, h, { command: countLogs(50), ...mode })).isError);
@@ -296,7 +296,7 @@ test("terminal and notification requests neither create nor consume pipeline ran
     assert.equal(rules.managed("first", root)[0].uses, 0);
     assert.ok(!(await run(BashToolGate, h, { command: countLogs(10), pty: false, notify: "" })).isError);
     assert.equal(h.calls.delegate, 2);
-    assert.equal(h.calls.analyze, 7);
+    assert.equal(h.calls.analyze, 2 * modes.length + 1);
   });
 });
 
@@ -314,5 +314,24 @@ test("an activity may be counted locally without persisting the pipeline permiss
     assert.doesNotMatch(history, /--tail|docker-tail-wc-v1|web/);
     h.selectResult = t.deny;
     assert.ok((await submit(10)).isError);
+  });
+});
+
+test("pipeline timeout is displayed and matched even when the container is named node", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, t } = setup(home);
+    const call = (n: number, timeout?: number) =>
+      run(BashToolGate, h, { command: countLogs(n).replace("web", "node"), timeout });
+    h.selectResult = t.workflowAllow(50);
+    assert.ok(!(await call(50, 30)).isError);
+    assert.ok(h.selectTitle?.includes(t.workflowForm("node", 50, 30)));
+    h.selectResult = t.deny;
+    assert.ok(!(await call(10, 30)).isError);
+    assert.ok((await call(10)).isError);
+    assert.ok((await call(10, 0)).isError);
+    assert.ok((await call(51, 60)).isError);
+    assert.ok(!h.selectTitle?.includes(t.scopeExceeded("--tail", 51, 50)));
+    assert.equal(rules.managed("first", root)[0].uses, 1);
+    assert.equal(h.calls.delegate, 2);
   });
 });

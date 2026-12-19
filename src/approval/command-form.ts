@@ -8,6 +8,8 @@ export type CommandForm = {
   readonly version?: 2;
   /** Session-only. Never accepted by the on-disk validator. */
   readonly workflow?: "docker-tail-wc-v1";
+  /** Requested host timeout, in seconds. Only used by session pipelines. */
+  readonly hostTimeout?: number;
   readonly words?: readonly string[];
   readonly lines?: number;
   readonly key: string;
@@ -112,10 +114,14 @@ export function validForms(value: unknown): value is CommandForm[] {
   return true;
 }
 
+export function sameOperation(a: CommandForm, b: CommandForm): boolean {
+  return a.workflow === b.workflow && a.key === b.key && a.hostTimeout === b.hostTimeout;
+}
+
 export function covers(forms: readonly CommandForm[] | undefined, request: CommandForm): boolean {
   if (!confirmed(forms) || request.version !== 2) return false;
   const [form] = forms;
-  if (form.workflow !== request.workflow || form.key !== request.key) return false;
+  if (!sameOperation(form, request)) return false;
   if (request.words) return !!form.words?.includes(request.words[0]);
   return !form.words && form.limit?.option === request.limit?.option &&
     (form.limit?.max ?? 0) >= (request.limit?.max ?? 0);
@@ -123,8 +129,8 @@ export function covers(forms: readonly CommandForm[] | undefined, request: Comma
 
 export function describeForms(t: I18n, forms: readonly CommandForm[]): string {
   if (!confirmed(forms)) return t.ruleLegacy;
-  const [{ key, limit, words, lines, target, workflow }] = forms;
-  if (workflow && limit) return t.workflowForm(target ?? "#" + key.slice(0, 10), limit.max);
+  const [{ key, limit, words, lines, target, workflow, hostTimeout }] = forms;
+  if (workflow && limit) return t.workflowForm(target ?? "#" + key.slice(0, 10), limit.max, hostTimeout);
   const operation = target ? (words ? "journalctl -u " : "docker logs ") + target : "#" + key.slice(0, 10);
   const range = words ? t.formKeyword(words, lines!) : limit ? t.formRange(limit.option, limit.max) : t.formFixed;
   return operation + " · " + range;

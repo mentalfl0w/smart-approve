@@ -4,7 +4,7 @@ import type { ExtensionCtx } from "../types";
 import { readFamily, RuleHistory } from "./rule-history";
 import { PersistentRules } from "./rule-store";
 import { cleanRule, type Activity, type ManagedRule, type PersistentLevel, type Suggestion } from "./rule-types";
-import { confirmed, covers, type CommandForm } from "./command-form";
+import { confirmed, covers, sameOperation, type CommandForm } from "./command-form";
 import type { CommandEvidence } from "./semantic-scope";
 
 /** The host workspace, never a project inferred from untrusted Bash text. */
@@ -30,7 +30,7 @@ export interface RuleReview extends CommandEvidence {
 function increase(source: ManagedRule, form: CommandForm) {
   if (!confirmed(source.forms)) return;
   const previous = source.forms[0];
-  if (previous.workflow === form.workflow && previous.key === form.key && previous.limit &&
+  if (sameOperation(previous, form) && previous.limit &&
       form.limit?.option === previous.limit.option && previous.limit.max < form.limit.max) {
     return { source, option: form.limit.option, from: previous.limit.max, to: form.limit.max };
   }

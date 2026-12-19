@@ -149,9 +149,13 @@ export abstract class ToolGate {
     const writes = analysis.writes ?? [];
     const input = typeof params === "object" && params !== null ? params as Record<string, unknown> : undefined;
     const named = !!input?.name;
-    // A PTY can change execution paths and notify can forward output. Neither
-    // may establish or consume a pipeline range. Legacy fixed grants are unchanged.
-    const plain = input?.pty !== true && !(typeof input?.notify === "string" && input.notify.trim());
+    // Exclude explicit background, PTY and output forwarding requests.
+    // Keep an omitted timeout distinct from any explicit value, including zero.
+    const timeout = input?.timeout;
+    const plain = (input?.pty === undefined || input.pty === false) &&
+      (input?.async === undefined || input.async === false) &&
+      (input?.notify === undefined || (typeof input.notify === "string" && !input.notify.trim())) &&
+      (timeout === undefined || (typeof timeout === "number" && Number.isFinite(timeout) && timeout >= 0));
     const inspection = this.toolName === "bash" && !analysis.requiresUserApproval
       ? inspectCommand(subject, effectiveCwd, ctx.cwd) : undefined;
     const direct = origin === "tool" && !named && !writes.length ? inspection : undefined;
@@ -174,7 +178,8 @@ export abstract class ToolGate {
         scopeExclusion: direct?.reason,
         semantic: direct?.scope && direct.form ? {
           form: direct.form, scope: direct.scope, operations: direct.operations,
-          workflowRange: plain ? direct.workflowRange : undefined,
+          workflowRange: plain && direct.workflowRange
+            ? { ...direct.workflowRange, hostTimeout: timeout } : undefined,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),

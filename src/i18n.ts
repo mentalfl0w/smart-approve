@@ -71,7 +71,7 @@ export interface I18nLang {
   ruleOutsideProject: string;
   ruleLegacy: string;
   formFixed: string;
-  workflowForm: (container: string, max: number) => string;
+  workflowForm: (container: string, max: number, timeout?: number) => string;
   workflowSessionOnly: string;
   workflowAllow: (max: number) => string;
   workflowDisclosure: string;
@@ -233,7 +233,7 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "请重新输入原命令核对目标和范围。内容不会保存或执行。",
     extensionDisclosure: "确认后允许本次，并替换原层级的规则。范围内将跳过模型和人工审批。",
     formFixed: "仅限所示操作，参数固定",
-    workflowForm: (container, max) => `容器 ${container} · docker logs | wc -l · 仅 --tail 可在 1–${max} 之间变化`,
+    workflowForm: (container, max, timeout) => `容器 ${container} · docker logs | wc -l · --tail 1–${max} · 超时${timeout === undefined ? "未指定" : "参数 " + timeout + " 秒"}`,
     workflowSessionOnly: "管道范围只在当前会话有效，不能提升为项目或全局授权。",
     workflowAllow: max => `另授本会话管道范围，--tail 取 1–${max}`,
     workflowDisclosure: "标准错误仍可能包含原始日志。仅 --tail 可变，命中后跳过模型和人工审批。",
@@ -379,7 +379,7 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "Re-enter the original command to verify its target and scope. It will not run or be stored.",
     extensionDisclosure: "Confirm to allow this call and replace the existing grant at its current level. Matches skip the reviewer and prompt.",
     formFixed: "Only the displayed operation with fixed arguments",
-    workflowForm: (container, max) => `Container ${container} · docker logs | wc -l · Only --tail can vary from 1 to ${max}`,
+    workflowForm: (container, max, timeout) => `Container ${container} · docker logs | wc -l · --tail 1–${max} · timeout ${timeout === undefined ? "omitted" : timeout + "s"}`,
     workflowSessionOnly: "Pipeline ranges are session-only and cannot be promoted to project or global rules.",
     workflowAllow: max => `Grant a new session range for this pipeline, --tail 1–${max}`,
     workflowDisclosure: "Standard error may still include raw logs. Only --tail can vary. Matches skip the reviewer and prompt.",
