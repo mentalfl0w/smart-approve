@@ -138,6 +138,13 @@ export async function replayWorkflows() {
     await d.seed("D.fixed", countLogs(50));
     await d.task("D.literal", "reuse", [countLogs(50)], "control");
     await d.task("D.unknown", "ask", [countLogs(50).replace("ops@node-a.invalid", '"$HOST"')]);
+    // Same destination and remote operation. The option form has no scope yet.
+    const e = fresh();
+    const batch = "ssh -o BatchMode=yes ops@node-a.invalid 'docker ps'";
+    await e.seed("E.bare", ps);
+    await e.task("E.bare-repeat", "reuse", [ps]);
+    await e.task("E.batch-mode", "ask", [batch], "control");
+    await e.task("E.bare-after-batch", "reuse", [ps], "control");
     return rows;
   } finally {
     rmSync(root, { recursive: true, force: true });
