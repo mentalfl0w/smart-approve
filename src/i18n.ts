@@ -71,6 +71,8 @@ export interface I18nLang {
   ruleOutsideProject: string;
   ruleLegacy: string;
   formFixed: string;
+  workflowForm: (container: string, max: number) => string;
+  workflowSessionOnly: string;
   formKeyword: (words: readonly string[], lines: number) => string;
   chooseWords: string;
   wordEditor: string;
@@ -223,6 +225,8 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "请重新输入原命令核对目标和范围。内容不会保存或执行。",
     extensionDisclosure: "确认后允许本次，并替换原层级的规则。范围内将跳过模型和人工审批。",
     formFixed: "仅限所示操作，参数固定",
+    workflowForm: (container, max) => `容器 ${container} · docker logs | wc -l · 仅 --tail 可在 1–${max} 之间变化`,
+    workflowSessionOnly: "管道范围只在当前会话有效，不能提升为项目或全局授权。",
     formRange: (option, max) => `${option}（或 ${option === "--max-time" ? "-m" : "-n"}）每次允许 1–${max}，目标和其他参数固定`,
     extendRule: "提高已有规则上限并允许…",
     extendLimit: (id, option, from, to) => `扩展 ${id}，${option} 上限由 ${from} 变为 ${to}。`,
@@ -359,6 +363,8 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "Re-enter the original command to verify its target and scope. It will not run or be stored.",
     extensionDisclosure: "Confirm to allow this call and replace the existing grant at its current level. Matches skip the reviewer and prompt.",
     formFixed: "Only the displayed operation with fixed arguments",
+    workflowForm: (container, max) => `Container ${container} · docker logs | wc -l · Only --tail can vary from 1 to ${max}`,
+    workflowSessionOnly: "Pipeline ranges are session-only and cannot be promoted to project or global rules.",
     formRange: (option, max) => `${option} (or ${option === "--max-time" ? "-m" : "-n"}) 1–${max} per call. Same target and other arguments.`,
     extendRule: "Raise the limit and allow…",
     extendLimit: (id, option, from, to) => `Increase the ${option} limit of ${id} from ${from} to ${to}.`,

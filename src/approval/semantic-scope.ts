@@ -1,4 +1,4 @@
-import { commandForm, journalFilter, type CommandForm } from "./command-form";
+import { commandForm, dockerLogCountRange, journalFilter, type CommandForm } from "./command-form";
 import { forEachChild, parse, type Command, type SyntaxNode } from "unbash";
 import { shellWords, simpleCommand } from "../analysis/shell/syntax";
 import { analyzeCommand } from "../analysis/shell/analyze";
@@ -69,7 +69,7 @@ const STATE_CHANGES: Record<string, true> = {
   local: true, readonly: true, bind: true, let: true,
 };
 
-function staticRemoteList(source: string, destination: string): Inspection | undefined {
+function staticRemoteList(source: string, destination: string, input?: string): Inspection | undefined {
   if (/[^\w@%+:,./= '"\t\n;&|-]/.test(source)) return;
   const commands: Command[] = [];
   try {
@@ -91,7 +91,15 @@ function staticRemoteList(source: string, destination: string): Inspection | und
         }
       }
     }
-    return shape(source, commands, destination);
+    const result = shape(source, commands, destination);
+    if (input && result?.scope && commands.length === 2 && script.commands[0].command.type === "Pipeline") {
+      const range = dockerLogCountRange(result.scope, input, destination, commands[0]);
+      if (range) {
+        result.workflowRange = range;
+        result.connection = destination;
+      }
+    }
+    return result;
   } catch {
     return;
   }
@@ -100,10 +108,14 @@ function staticRemoteList(source: string, destination: string): Inspection | und
 export interface CommandEvidence {
   scope: string;
   form: CommandForm;
+  /** Alternative to the fixed form, never an automatic upgrade of it. */
+  workflowRange?: CommandForm;
+  /** Literal SSH invocation for local disclosure. Never resolve aliases here. */
+  connection?: string;
   operations?: readonly string[];
 }
 
-type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis };
+type Inspection = Partial<CommandEvidence> & { critical?: DangerAnalysis; reason?: "syntax" | "unresolved-ssh" };
 
 /** Parse the local command once. The full source, not these labels, is the
  * evidence. Scan nested commands for mandatory risks even when reuse is disabled. */
@@ -170,9 +182,9 @@ function shape(source: string, commands: Command[], destination?: string): Inspe
 }
 
 /** Check mandatory risks before offering a complete operation for reuse. */
-export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection | undefined {
+export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection {
   const commands = invocations(command);
-  if (!commands) return;
+  if (!commands) return { reason: "syntax" };
   let remote: Inspection | undefined;
   let eligible = true;
   for (const node of commands) {
@@ -182,7 +194,7 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     const end = last?.type === "HereDoc" ? last.closing?.end ?? node.end : node.end;
     const source = command.slice(node.pos, end);
     if (executable === "ssh") {
-      const ssh = inspectSsh(source);
+      const ssh = inspectSsh(source, command);
       if (ssh?.critical) return ssh;
       // Mixed local/remote chains have two execution contexts. Still scan
       // the remaining commands for mandatory operations before declining reuse.
@@ -218,19 +230,21 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       eligible = false;
     }
   }
-  if (!eligible) return;
+  if (!eligible) {
+    return { reason: /^\s*(?:\/[\w./-]+\/)?ssh\s+"?\$/.test(command) ? "unresolved-ssh" : "syntax" };
+  }
   if (remote) {
-    if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return;
+    if (command.slice(0, commands[0].pos).trim() || command.slice(commands[0].end).trim()) return { reason: "syntax" };
     if (!remote.scope || !remote.form) return remote;
     // Only a literal SSH command can vary. Fixed workflows keep the entire local spelling.
-    const connection = remote.scope.split(" :: ")[0];
+    const connection = remote.connection ?? remote.scope.split(" :: ")[0];
     if (!command.startsWith(connection + " '") || !command.endsWith("'") ||
         (!remote.form.limit && !remote.form.words)) {
       remote.form = commandForm(remote.scope, command);
     }
     return remote;
   }
-  return shape(command, commands);
+  return shape(command, commands) ?? { reason: "syntax" };
 }
 
 function sshTargetEnd(words: string[]): number | undefined {
@@ -274,7 +288,7 @@ export function validScope(value: unknown): value is string {
   });
 }
 
-function inspectSsh(command: string): Inspection | undefined {
+function inspectSsh(command: string, input?: string): Inspection | undefined {
   const simple = staticWords(command);
   const script = !simple && command.includes("'") ? remoteScript(command) : undefined;
   const words = simple ?? script?.connection;
@@ -290,5 +304,5 @@ function inspectSsh(command: string): Inspection | undefined {
   const risk = analyzeCommand(source, "/", "", "remote");
   if (risk.requiresUserApproval) return { critical: risk };
   const scope = words.slice(0, i).join(" ");
-  return staticRemoteList(source, scope);
+  return staticRemoteList(source, scope, input);
 }

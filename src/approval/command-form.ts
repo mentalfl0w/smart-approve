@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import type { Command } from "unbash";
 import type { I18n } from "../i18n";
 
-/** One complete operation. Only a standalone command may have a variable argument. */
+/** One complete operation, optionally with one explicitly confirmed variable argument. */
 export type CommandForm = {
   /** Only v2 forms were approved for local reuse without a reviewer. */
   readonly version?: 2;
   /** Session-only. Never accepted by the on-disk validator. */
+  readonly workflow?: "docker-tail-wc-v1";
   readonly words?: readonly string[];
   readonly lines?: number;
   readonly key: string;
@@ -39,7 +41,7 @@ function variable(command: string) {
 }
 
 export function commandForm(scope: string, source: string): CommandForm {
-  // Never relax an argument inside a composite operation.
+  // Keep the original fixed form even when a workflow range is available separately.
   const slot = variable(source);
   const identity = slot ? [scope, slot.option, slot.fixed] : [scope, source];
   const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
@@ -50,6 +52,26 @@ export function commandForm(scope: string, source: string): CommandForm {
   }
   const target = slot.option === "--tail" ? displayName(slot.fixed) : undefined;
   return { ...base, target, limit: { option: slot.option, max: slot.max } };
+}
+
+/** Only the parsed --tail argument can vary. Keep identical digits in the
+ * host, port, and container as well as the entire local SSH spelling. */
+export function dockerLogCountRange(
+  scope: string, input: string, connection: string, left: Command,
+): CommandForm | undefined {
+  const [, , count, container] = left.suffix;
+  if (count?.type !== "Word" || container?.type !== "Word" ||
+      !/^[1-9]\d{0,5}$/.test(count.text) || !/^\w[\w.-]*$/.test(container.text)) return;
+  const prefix = connection + " '";
+  if (!connection.startsWith("ssh ") ||
+      input !== `${prefix}docker logs --tail ${count.text} ${container.text} | wc -l'`) return;
+  const start = prefix.length + count.pos;
+  const end = prefix.length + count.end;
+  if (input.slice(start, end) !== count.text) return;
+  const workflow = "docker-tail-wc-v1";
+  const identity = [workflow, scope, input.slice(0, start), input.slice(end)];
+  const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  return { version: 2, workflow, key, target: displayName(container.text), limit: { option: "--tail", max: Number(count.text) } };
 }
 
 export function keywordList(input: string, current: string): string[] | undefined {
@@ -87,7 +109,7 @@ export function validForms(value: unknown): value is CommandForm[] {
 export function covers(forms: readonly CommandForm[] | undefined, request: CommandForm): boolean {
   if (!confirmed(forms) || request.version !== 2) return false;
   const [form] = forms;
-  if (form.key !== request.key) return false;
+  if (form.workflow !== request.workflow || form.key !== request.key) return false;
   if (request.words) return !!form.words?.includes(request.words[0]);
   return !form.words && form.limit?.option === request.limit?.option &&
     (form.limit?.max ?? 0) >= (request.limit?.max ?? 0);
@@ -95,7 +117,8 @@ export function covers(forms: readonly CommandForm[] | undefined, request: Comma
 
 export function describeForms(t: I18n, forms: readonly CommandForm[]): string {
   if (!confirmed(forms)) return t.ruleLegacy;
-  const [{ key, limit, words, lines, target }] = forms;
+  const [{ key, limit, words, lines, target, workflow }] = forms;
+  if (workflow && limit) return t.workflowForm(target ?? "#" + key.slice(0, 10), limit.max);
   const operation = target ? (words ? "journalctl -u " : "docker logs ") + target : "#" + key.slice(0, 10);
   const range = words ? t.formKeyword(words, lines!) : limit ? t.formRange(limit.option, limit.max) : t.formFixed;
   return operation + " · " + range;

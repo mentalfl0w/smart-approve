@@ -20,6 +20,7 @@ export function projectRoot(ctx: ExtensionCtx): string | undefined {
 export interface RuleReview extends CommandEvidence {
   project?: string;
   match?: ManagedRule;
+  exceededLimit?: { max: number; requested: number };
   extension?: ReturnType<typeof increase>;
   storageError?: boolean;
 }
@@ -29,7 +30,7 @@ export interface RuleReview extends CommandEvidence {
 function increase(source: ManagedRule, form: CommandForm) {
   if (!confirmed(source.forms)) return;
   const previous = source.forms[0];
-  if (previous.key === form.key && previous.limit &&
+  if (previous.workflow === form.workflow && previous.key === form.key && previous.limit &&
       form.limit?.option === previous.limit.option && previous.limit.max < form.limit.max) {
     return { source, option: form.limit.option, from: previous.limit.max, to: form.limit.max };
   }
@@ -84,12 +85,24 @@ export class SemanticRules {
     for (const entry of this.sessions.get(sessionId) ?? []) {
       if (entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
     }
+    // Session scopes for new workflows always bind a known project and directory.
+    if (!review.project) review.workflowRange = undefined;
     if (!review.storageError) {
       const eligible = entries.reverse().filter(entry => entry.rule.scope === evidence.scope);
       review.match = eligible.find(entry => covers(entry.forms, evidence.form));
-      if (!review.match && evidence.form.limit) {
-        const increases = eligible.map(entry => increase(entry, evidence.form)).filter(item => !!item);
-        if (increases.length === 1) review.extension = increases[0];
+      // Prefer the original form, even when a newer session range also covers it.
+      const range = review.workflowRange;
+      if (!review.match && range?.workflow) {
+        review.match = eligible.find(entry => entry.level === "session" && covers(entry.forms, range));
+      }
+      const requested = range ?? evidence.form;
+      if (!review.match && requested.limit) {
+        const increases = eligible.map(entry => increase(entry, requested)).filter(item => !!item);
+        if (increases.length === 1) {
+          const [change] = increases;
+          review.exceededLimit = { max: change.from, requested: change.to };
+          if (!requested.workflow) review.extension = change;
+        }
       }
     }
     return review;
@@ -112,7 +125,7 @@ export class SemanticRules {
   }
 
   add(sessionId: string, cwd: string, scope: string, model: string, text: string, form: CommandForm, project?: string, activity?: string): string {
-    if (form.version !== 2 || !cleanRule(text)) throw new Error("Invalid confirmation");
+    if (form.version !== 2 || !cleanRule(text) || (form.workflow && !project)) throw new Error("Invalid confirmation");
     const rules = this.sessions.get(sessionId) ?? [];
     const family = activity ? readFamily(activity) : undefined;
     const duplicate = rules.find(entry => entry.cwd === cwd && entry.model === model && entry.project === project &&
@@ -130,7 +143,7 @@ export class SemanticRules {
   extend(review: RuleReview, sessionId: string, text: string): ManagedRule {
     const source = review.extension?.source;
     const { form } = review;
-    if (!source || source.rule.scope !== review.scope || !increase(source, form)) throw new Error("No limit increase");
+    if (!source || form.workflow || source.rule.scope !== review.scope || !increase(source, form)) throw new Error("No limit increase");
     return this.save(source, source.level, text, sessionId, [form]);
   }
 
@@ -169,7 +182,8 @@ export class SemanticRules {
   }
 
   promote(source: ManagedRule, level: PersistentLevel, text: string, sessionId: string): ManagedRule {
-    if (!confirmed(source.forms) || source.forms[0].words || source.level === "global" || source.level === level) throw new Error("Invalid promotion");
+    if (!confirmed(source.forms) || source.forms[0].words || source.forms[0].workflow ||
+        source.level === "global" || source.level === level) throw new Error("Invalid promotion");
     return this.save(source, level, text, sessionId);
   }
 
@@ -207,7 +221,7 @@ export class SemanticRules {
   }
 
   accept(suggestion: Suggestion, level: PersistentLevel, text: string, form: CommandForm, onHistoryError: () => void): ManagedRule {
-    if (form.version !== 2 || form.words) throw new Error("Scope cannot be persisted");
+    if (form.version !== 2 || form.words || form.workflow) throw new Error("Scope cannot be persisted");
     const { project, model } = suggestion;
     const lookup = () => this.history.suggestions(project, model).find(item => item.key === suggestion.key);
     const current = lookup();
