@@ -211,3 +211,16 @@ test("an unreadable rule store is never presented as a scope miss or new range o
     assert.equal(h.calls.delegate, 0);
   });
 });
+
+test("a host notification failure cannot turn a saved session range into a reported denial", async () => {
+  await withTemporaryHome(async home => {
+    const { h, rules, root, submit, t } = setup(home);
+    h.ctx.ui.notify = () => { throw new Error("UI unavailable"); };
+    h.selectResult = t.workflowAllow(50);
+    assert.ok(!(await submit(50)).isError);
+    h.selectResult = t.deny;
+    assert.ok(!(await submit(10)).isError);
+    assert.equal(rules.managed("first", root)[0].uses, 1);
+    assert.equal(h.calls.delegate, 2);
+  });
+});

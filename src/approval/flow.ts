@@ -324,6 +324,14 @@ export class ApprovalFlow {
     semantic?: RuleReview,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t, rules } = this.deps;
+    // A host notification failure must not change the result of a completed grant save.
+    const notify = (message: string, level: "info" | "warning") => {
+      try {
+        ctx.ui.notify?.(message, level);
+      } catch {
+        logger.log(`${request.toolName}: unable to display approval notification`);
+      }
+    };
     const remember = config.rememberDecisions && request.grants.length > 0;
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
@@ -342,7 +350,7 @@ export class ApprovalFlow {
           };
         }
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
+        notify(t.ruleStorageError, "warning");
       }
     }
     const body = formatReviewBody(request, analysis, {
@@ -410,15 +418,16 @@ export class ApprovalFlow {
       const form = outcome.remember === "workflow" ? range
         : outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
       if (!form || (outcome.remember === "workflow" && (!workflow || !semantic.project))) return this.aborted();
+      let id: string;
       try {
-        const id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
+        id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
           : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
             !form.workflow && outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
-        ctx.ui.notify?.(t.ruleSaved(id), "info");
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
-        return this.revokedGrant();
+        notify(t.ruleStorageError, "warning");
+        return this.revokedGrant(t.ruleStorageError);
       }
+      notify(t.ruleSaved(id), "info");
     } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
@@ -427,14 +436,14 @@ export class ApprovalFlow {
         !allowList.rememberPermanent(request.toolName, request.grants, request.cwd)) {
       remembered = "none";
       logger.log(`${request.toolName}: permanent grant save failed`);
-      ctx.ui.notify?.(t.grantSaveFailed, "warning");
+      notify(t.grantSaveFailed, "warning");
     }
 
     if (activity && sessionId && ctx.hasUI && rules) {
       try {
         rules.record(activity, sessionId);
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
+        notify(t.ruleStorageError, "warning");
       }
     }
     logger.log(
@@ -484,11 +493,11 @@ export class ApprovalFlow {
     if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
   }
 
-  private revokedGrant(): ApprovalOutcome {
+  private revokedGrant(message = this.deps.t.grantRevoked): ApprovalOutcome {
     return {
       allowed: false,
       source: "grant-revoked",
-      result: this.error(this.deps.t.grantRevoked, { blocked: true, reason: "grant-revoked" }),
+      result: this.error(message, { blocked: true, reason: "grant-revoked" }),
     };
   }
 
