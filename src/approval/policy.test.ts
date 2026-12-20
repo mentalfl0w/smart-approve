@@ -9,6 +9,7 @@ function makeConfig(overrides: Partial<SmartApproveConfig> = {}): SmartApproveCo
   return {
     enabled: true,
     mode: "auto",
+    reviewAll: false,
     autoBlockRisk: "high",
     autoAskOnDeny: false,
     autoFallback: "regex",

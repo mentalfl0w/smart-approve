@@ -15,6 +15,54 @@ test("bash: safe command delegates with zero analysis", async () => {
   assert.equal(h.calls.analyze, 0);
 });
 
+test("bash: reviewAll routes an unflagged command through the model in auto mode", async () => {
+  const h = makeHarness({ mode: "auto", reviewAll: true });
+  const r = await run(BashToolGate, h, { command: "ls -la" });
+  assert.equal(r.content[0].text, "native-run");
+  assert.equal(h.calls.analyze, 1);
+  assert.equal(h.calls.delegate, 1);
+  assert.equal(h.calls.selectBodies.length, 0);
+  assert.equal(h.calls.confirmBodies.length, 0);
+});
+
+test("bash: reviewAll interactive review labels an unflagged command without danger", async () => {
+  const h = makeHarness({ reviewAll: true });
+  h.selectResult = "Allow once";
+  const r = await run(BashToolGate, h, { command: "ls -la" });
+  assert.equal(r.content[0].text, "native-run");
+  assert.equal(h.calls.analyze, 1);
+  assert.equal(h.calls.delegate, 1);
+  assert.equal(h.calls.selectBodies.length, 1);
+  assert.match(h.calls.selectBodies[0], /Review operation/);
+  assert.match(h.calls.selectBodies[0], /No static risk behavior detected/);
+  assert.doesNotMatch(h.calls.selectBodies[0], /High-risk operation/);
+});
+
+test("bash: reviewAll with llmAnalysis disabled enters review without the model", async () => {
+  const h = makeHarness({ mode: "auto", reviewAll: true, llmAnalysis: false });
+  h.selectResult = "Allow once";
+  const r = await run(BashToolGate, h, { command: "ls -la" });
+  assert.equal(r.content[0].text, "native-run");
+  assert.equal(h.calls.analyze, 0);
+  assert.equal(h.calls.delegate, 1);
+  assert.equal(h.calls.selectBodies.length, 1);
+  assert.match(h.calls.selectBodies[0], /analysis is disabled/);
+});
+
+test("bash: reviewAll keeps critical operations manual", async () => {
+  const h = makeHarness(
+    { mode: "auto", reviewAll: true },
+    { analyzeResult: { risk: "low", recommend: "allow" } },
+  );
+  h.selectResult = "Deny";
+  const r = await run(BashToolGate, h, { command: "sudo id" });
+  assert.equal(r.isError, true);
+  assert.equal(h.calls.analyze, 1);
+  assert.equal(h.calls.delegate, 0);
+  assert.equal(h.calls.selectBodies.length, 1);
+  assert.match(h.calls.selectBodies[0], /This critical operation always requires your decision/);
+});
+
 test("bash: empty command returns (no command) without delegating", async () => {
   const h = makeHarness();
   const r = await run(BashToolGate, h, { command: "   " });

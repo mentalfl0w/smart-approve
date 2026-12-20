@@ -31,7 +31,7 @@ Covered execution surfaces:
 | `write` / `edit` / `apply_patch` / `ast_edit` | `tool_call` target matching | system-sensitive targets and path-only reviews require your confirmation |
 | `write proc://<name>` (OMP) | `tool_call` check for tracked interactive services | shell input always gated; Python/JavaScript also gated when Eval coverage is enabled; reviewed by the same flow |
 
-Operations with nothing flagged for review pass through with **zero interruption**. OMP's same-name Bash/Eval wrappers analyze the effective parameters and delegate to the native tools, so native background, PTY, service, kernel, cancellation, and result behavior stays intact.
+Operations with nothing flagged for review pass through with **zero interruption** by default. Set `reviewAll: true` to send every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing; static behaviors remain evidence, critical operations still require human confirmation, and existing grants or confirmed scopes still apply. OMP's same-name Bash/Eval wrappers analyze the effective parameters and delegate to the native tools, so native background, PTY, service, kernel, cancellation, and result behavior stays intact.
 
 Pi keeps its native tools and runs the same authorization pipeline from `tool_call`. Load Smart Approve after extensions that rewrite Bash/Eval inputs. Protected paths and OMP proc stdin also use `tool_call`, subject to the host's event-handler limits.
 
@@ -39,7 +39,7 @@ In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart 
 
 ## How it works
 
-1. The tool gate checks the effective input. Unflagged calls pass through. Eligible operations can reuse an explicit human grant, including for critical operations.
+1. The tool gate checks the effective input. Unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant, including for critical operations.
 2. For a new critical operation, only a person can approve it. A headless session blocks it before calling the model.
 3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
 4. OMP wrappers delegate approved calls to the native implementation. Pi resumes execution after the hook returns.
@@ -86,7 +86,7 @@ Use the host's command menu for argument completion. Mode, model and analysis ch
 
 Plain `on` and `off` leave `smart-approve.json` untouched. On hosts without a public session ID, a pause lasts for the current extension session. Use `--persist` to apply the change to this session and set the default for future sessions. Other active sessions retain their state. A headless request to disable review persistently is refused. If a mode or pause save fails, the UI warns you and the change stays local. The command remains available even when the saved default is `enabled: false`.
 
-Run `/smart-approve status` to find the active configuration file, model selector, conversation limit (`contextMaxChars`) and protected-file sharing setting (`shareProtectedContent`). Checking status makes no model request. If the host lacks an OMP role resolver, status explains how to change `@tiny`. Interactive sessions also show this hint on startup when review and model analysis are enabled. If the host lacks a model registry or cannot resolve the configured role, Smart Approve skips conversation collection and follows the missing-verdict policy.
+Run `/smart-approve status` to find the active configuration file, model selector, review-all routing (`reviewAll`), conversation limit (`contextMaxChars`) and protected-file sharing setting (`shareProtectedContent`). Checking status makes no model request. If the host lacks an OMP role resolver, status explains how to change `@tiny`. Interactive sessions also show this hint on startup when review and model analysis are enabled. If the host lacks a model registry or cannot resolve the configured role, Smart Approve skips conversation collection and follows the missing-verdict policy.
 
 The coverage line reports `proc-input=tracked` for shell/Python/JavaScript, `shell-only` when Eval coverage is disabled, and `false` when the host exposes no tracked `write proc://` path.
 
@@ -340,6 +340,8 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
 }
 ```
 
+Set `reviewAll: true` to force every covered call with a subject through the review flow, including calls static analysis does not flag. To have the model decide them, combine it with `"mode": "auto"` and `"llmAnalysis": true`; in interactive mode the model gives advice before your dialog. Set `rememberDecisions: false` if remembered approvals should not skip the model.
+
 Omit `protectedPaths` to keep the [built-in protections](#4-protected-paths-and-eval-file-writes). A valid array replaces the entire list. An empty list turns off configurable matches, while system-sensitive writes still require confirmation.
 
 If the profile cannot be read or a setting fails validation, the extension disables model review and decision memory until you fix the file and reload. Check `/smart-approve status` for the file and invalid field names. A malformed path list retains the built-in patterns plus valid positive additions. Unknown keys are preserved.
@@ -350,6 +352,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 |---|---|---|
 | `enabled` | `true` | Master switch. `false` bypasses all gates. Use `/smart-approve off` or `on` for this session. Add `--persist` to change the default |
 | `mode` | `"interactive"` | `"interactive"` (model recommendation + dialog) or `"auto"` (valid model verdict decides ordinary operations; critical operations always ask). Switchable at runtime via `/smart-approve` |
+| `reviewAll` | `false` | Force every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing. Static behaviors remain evidence; critical operations still require human confirmation; grants and confirmed scopes still apply. Combine with `mode`, `llmAnalysis`, and `autoInHeadless`; set `rememberDecisions` to `false` if remembered approvals should not skip the model |
 | `autoBlockRisk` | `"high"` | Auto mode: a valid model verdict with risk at or above this level blocks (`"high"` or `"medium"`) |
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
 | `autoInHeadless` | `false` | Auto mode in headless/subagent sessions: a valid model verdict may decide ordinary operations. With no valid verdict, or for a critical operation, the operation is blocked |

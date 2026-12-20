@@ -74,6 +74,7 @@ test("status reports enabled protection surfaces without legacy Hub coverage", (
   const { manager } = makeManager(dir, { bash: true, eval: false, procInput: "false", protectedPaths: true });
   const status = manager.status();
   assert.match(status, /mode: interactive/);
+  assert.match(status, /reviewAll: false/);
   assert.match(status, /coverage: bash=true eval=false proc-input=false protected-paths=direct-tools/);
   assert.match(status, /eval-scope: current cell only/);
   assert.doesNotMatch(status, /autoFallback/);

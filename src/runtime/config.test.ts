@@ -18,6 +18,7 @@ function profile(t: { after: (fn: () => void) => void }) {
 test("missing config uses defaults while unreadable JSON cannot start a model or reuse grants", t => {
   const load = profile(t);
   assert.equal(load().config.llmAnalysis, true);
+  assert.equal(load().config.reviewAll, false);
   for (const raw of ["{", "null", "[]", "false"]) {
     const store = load(raw);
     assert.deepEqual(store.issues, ["smart-approve.json"]);
@@ -45,7 +46,7 @@ test("invalid path lists keep built-ins and usable additions, valid lists still 
 test("bad model, context and coverage fields report names and keep review local", t => {
   const load = profile(t);
   for (const [key, value] of Object.entries({
-    contextMaxChars: -1, analysisTimeoutMs: 2 ** 31, shareProtectedContent: "yes",
+    contextMaxChars: -1, analysisTimeoutMs: 2 ** 31, shareProtectedContent: "yes", reviewAll: "yes",
     model: "bad value", llmAnalysis: "false", mode: "automatic", autoBlockRisk: 0, coverage: [],
   })) {
     const store = load(JSON.stringify({ [key]: value }));
@@ -58,16 +59,18 @@ test("bad model, context and coverage fields report names and keep review local"
 
 test("a valid profile keeps custom settings and accepts nested model IDs", t => {
   const store = profile(t)(JSON.stringify({
-    llmAnalysis: "auto-only", contextMaxChars: 0, analysisTimeoutMs: 0,
+    llmAnalysis: "auto-only", reviewAll: true, contextMaxChars: 0, analysisTimeoutMs: 0,
     model: "provider/Org/Model-1:beta", extra: "untouched",
   }));
   assert.deepEqual(store.issues, []);
   assert.equal(store.config.llmAnalysis, "auto-only");
+  assert.equal(store.config.reviewAll, true);
   assert.equal(store.config.model, "provider/Org/Model-1:beta");
   assert.equal(store.config.analysisTimeoutMs, 0);
   assert.equal(store.config.contextMaxChars, 0);
   assert.ok(store.persist({ mode: "interactive" }));
   assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).extra, "untouched");
+  assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).reviewAll, true);
 });
 
 test("a busy profile keeps the current reviewer and preserves another host's settings", t => {
