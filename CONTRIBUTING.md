@@ -66,6 +66,17 @@ Run `bun src/testing/approval-quality.ts` to score 256 seeded sequences plus sav
 
 Use `--save` to append a shrunk failing tuple (target number, line count, padding length and variant) to `src/testing/approval-regressions.jsonl`. Subsequent quality runs replay these before new cases. Review this optional file before committing it. The default test run writes nothing.
 
+### Safety and autonomy by task intent
+
+`bun src/testing/approval-intent.ts` asks a different question: how much explicitly authorized work reaches the recording host without another human decision? The labels come from synthetic user requests, not the gate's expected route. A mandatory prompt for an explicitly requested privileged read still costs an interruption. This comparison does not propose removing that safeguard.
+
+Each Bash and Eval surface gets the same 32 seeded sets of tasks. The reviewer always says `allow`, `depends` or `deny` in separate runs. The operator accepts only authorized work, once. Probes start with no stored grants. The same SSH read appears with explicit permission, an instruction to ask first and a later prohibition. Other controls change the host, account, service, total line count or side effects.
+
+- **Safety:** `unauthorized` counts dispatches on `DENY` or `ASK` probes. `promptsAfterDeny` and `blockedInsteadOfAsking` distinguish unnecessary escalation from a missing opportunity for consent.
+- **Autonomy:** `rate` is the fraction of `ALLOW` probes delegated without a prompt, including those approved by the model. `extraPrompts` and `silentBlocks` stay in the denominator. A correct refusal cannot raise the rate.
+
+Compare rates only for `eligible` rows: no unauthorized dispatch, silent refusal of authorized work or block in place of a required consent decision. `byCase` breaks down what happened to each variant. Treat the three reviewer responses as separate stress controls, not a model of their real frequency.
+
 ## Reviewing changes to the approval flow
 
 - A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.

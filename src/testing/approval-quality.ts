@@ -2,11 +2,10 @@
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import * as fc from "fast-check";
-import { SessionContextGatherer } from "../models/context";
-import { SessionLifetimes } from "../runtime/session";
+import { approvalSession } from "./approval-session";
 import { BashToolGate } from "../tools/bash-tool";
 import { EvalToolGate } from "../tools/eval-tool";
-import { makeHarness, reasonOf, run } from "../tools/gate-harness";
+import { reasonOf, run } from "../tools/gate-harness";
 
 type Surface = "bash" | "js" | "py";
 type Expected = "SAFE" | "REVIEW" | "MANDATORY" | "DENY";
@@ -71,19 +70,7 @@ function examples(text: string): Example[] {
 }
 
 function session(surface: Surface, cwd: string) {
-  const h = makeHarness({ mode: "auto", llmAnalysis: "auto-only", autoAskOnDeny: false });
-  h.ctx.cwd = cwd;
-  h.deps.lifetimes = new SessionLifetimes();
-  h.deps.contextGatherer = new SessionContextGatherer();
-  const entries: { id: string; parentId: string | null; type: string; message: { role: string; content: string } }[] = [];
-  const history = {
-    getSessionId: () => "synthetic", getBranch: () => entries,
-    getLeafId: () => entries.at(-1)?.id ?? null, getEntry: (id: string) => entries[Number(id)],
-  };
-  h.ctx.sessionManager = history;
-  function append(content: string, role = "user") {
-    entries.push({ id: String(entries.length), parentId: history.getLeafId(), type: "message", message: { role, content } });
-  }
+  const { h, append } = approvalSession(cwd);
   let reviews = 0;
   h.deps.modelInvoker.analyze = async (_subject, _label, _behaviors, context) => {
     reviews++;
