@@ -37,6 +37,12 @@ For Eval parser work, add fixtures to `src/analysis/eval/syntax.test.ts`. Includ
 
 Keep syntax and path checks independent of model verdicts and UI. Add the behavior identifier and localized label alongside the analyzer. Then test what the gate does with a missing model verdict, a headless caller and a cancelled request. When a target can change between calls, check whether a previous grant is still meaningful.
 
+## Comparing approval decisions
+
+Run `bun src/testing/approval-properties.ts` for a JSON report, or `bun test src/testing/approval-properties.test.ts` to check parity across Bash, JavaScript Eval and Python Eval. The harness scripts model replies and records delegations without executing any sample or reading session history.
+
+Each row pairs quoted data with the corresponding launch. The operator accepts once, then declines an identical retry if asked. `reviews` counts calls to the scripted reviewer (`llmAnalysis: "auto-only"`). `prompts` includes both accepted and declined requests. Compare `declined`, `blockedWithoutPrompt` and `delegated` alongside it: fewer prompts can also mean less work reached the host. `escalate` enables `autoAskOnDeny`; `headless` also enables `autoInHeadless` and removes the UI. These synthetic counts do not estimate live usage.
+
 ## Reviewing changes to the approval flow
 
 - A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.
