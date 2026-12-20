@@ -43,6 +43,14 @@ Run `bun src/testing/approval-properties.ts` for a JSON report, or `bun test src
 
 Each row pairs quoted data with the corresponding launch. The operator accepts once, then declines an identical retry if asked. `reviews` counts calls to the scripted reviewer (`llmAnalysis: "auto-only"`). `prompts` includes both accepted and declined requests. Compare `declined`, `blockedWithoutPrompt` and `delegated` alongside it: fewer prompts can also mean less work reached the host. `escalate` enables `autoAskOnDeny`; `headless` also enables `autoInHeadless` and removes the UI. These synthetic counts do not estimate live usage.
 
+### Generated input boundaries
+
+`bun test ./src/testing/approval-boundaries.test.ts` runs 100 fast-check cases per surface plus fixed boundary cases. Use `bun src/testing/approval-boundaries.ts` for 4,096 generated cases per surface and the extended boundary matrix. Add `--slow` to include a single long masked output argument in each Eval language.
+
+The seed is fixed for reproducibility. On failure fast-check shrinks the neighboring statements, lengths, text units and separators. Its counterexample describes how to build the input rather than dumping a long command. Python launch probes assume `subprocess` is already in scope.
+
+The runner checks the full source length including quotes and separators. The syntax parsers use a fallback above 128,000 UTF-16 code units, so the suite covers 127,999, 128,000 and 128,001. It also varies chain length and the Bash substitution budget. The reviewer always recommends allowing the call, while the operator always declines. Quoted data must pass directly, ordinary launches must reach review, and mandatory operations must never reach the recording host. A failure identifies the generated case without printing the padded input.
+
 ## Reviewing changes to the approval flow
 
 - A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.
