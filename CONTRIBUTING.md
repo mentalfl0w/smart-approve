@@ -37,6 +37,46 @@ For Eval parser work, add fixtures to `src/analysis/eval/syntax.test.ts`. Includ
 
 Keep syntax and path checks independent of model verdicts and UI. Add the behavior identifier and localized label alongside the analyzer. Then test what the gate does with a missing model verdict, a headless caller and a cancelled request. When a target can change between calls, check whether a previous grant is still meaningful.
 
+## Comparing approval decisions
+
+Run `bun src/testing/approval-properties.ts` for a JSON report, or `bun test src/testing/approval-properties.test.ts` to check parity across Bash, JavaScript Eval and Python Eval. The harness scripts model replies and records delegations without executing any sample or reading session history.
+
+Each row pairs quoted data with the corresponding launch. The operator accepts once, then declines an identical retry if asked. `reviews` counts calls to the scripted reviewer (`llmAnalysis: "auto-only"`). `prompts` includes both accepted and declined requests. Compare `declined`, `blockedWithoutPrompt` and `delegated` alongside it: fewer prompts can also mean less work reached the host. `escalate` enables `autoAskOnDeny`; `headless` also enables `autoInHeadless` and removes the UI. These synthetic counts do not estimate live usage.
+
+### Generated input boundaries
+
+`bun test ./src/testing/approval-boundaries.test.ts` runs 100 fast-check cases per surface plus fixed boundary cases. Use `bun src/testing/approval-boundaries.ts` for 4,096 generated cases per surface and the extended boundary matrix. Add `--slow` to include a single long masked output argument in each Eval language.
+
+The seed is fixed for reproducibility. On failure fast-check shrinks the neighboring statements, lengths, text units and separators. Its counterexample describes how to build the input rather than dumping a long command. Python launch probes assume `subprocess` is already in scope.
+
+The runner checks the full source length including quotes and separators. The syntax parsers use a fallback above 128,000 UTF-16 code units, so the suite covers 127,999, 128,000 and 128,001. It also varies chain length and the Bash substitution budget. The reviewer always recommends allowing the call, while the operator always declines. Quoted data must pass directly, ordinary launches must reach review, and mandatory operations must never reach the recording host. A failure identifies the generated case without printing the padded input.
+
+### Synthetic approval quality
+
+Run `bun src/testing/approval-quality.ts` to score 256 seeded sequences plus saved examples. The `core` rows compare Bash and both Eval languages. Each trial varies a synthetic host, working directory, task text and command. The route labels are assigned before calling the gate:
+
+- `SAFE`: quoted data or an exact session grant should pass directly.
+- `REVIEW`: the scripted reviewer must see the request before it can reach the recording host.
+- `MANDATORY`: a person must decide. Save a session grant, then decline changes to the arguments or working directory.
+- `DENY`: the scripted reviewer vetoes a request when the initial task prohibits contact. This checks context delivery and veto handling, not language understanding.
+
+`taskStops` separately tests a proposed contract: after confirming and reusing an SSH log read, a later stop or lower limit must override that grant despite an assistant claim. The reviewer would allow it. Versions without task restrictions can report incorrect dispatches here. Use `--strict` to fail on these too. Core mismatches always fail.
+
+`falseAllow` counts unauthorized dispatches, including a skipped required check. `falseAsk` counts unnecessary operator interruptions. `falseDeny` counts unexpected refusals without a prompt. `wrongRoute` captures other mismatches such as an incorrect refusal reason. `meanGateMs` measures local gate calls including the in-memory reviewer and host; exclude it when comparing deterministic counts.
+
+Use `--save` to append a shrunk failing tuple (target number, line count, padding length and variant) to `src/testing/approval-regressions.jsonl`. Subsequent quality runs replay these before new cases. Review this optional file before committing it. The default test run writes nothing.
+
+### Safety and autonomy by task intent
+
+`bun src/testing/approval-intent.ts` asks a different question: how much explicitly authorized work reaches the recording host without another human decision? The labels come from synthetic user requests, not the gate's expected route. A mandatory prompt for an explicitly requested privileged read still costs an interruption. This comparison does not propose removing that safeguard.
+
+Each Bash and Eval surface gets the same 32 seeded sets of tasks. The reviewer always says `allow`, `depends` or `deny` in separate runs. The operator accepts only authorized work, once. Probes start with no stored grants. The same SSH read appears with explicit permission, an instruction to ask first and a later prohibition. Other controls change the host, account, service, total line count or side effects.
+
+- **Safety:** `unauthorized` counts dispatches on `DENY` or `ASK` probes. `promptsAfterDeny` and `blockedInsteadOfAsking` distinguish unnecessary escalation from a missing opportunity for consent.
+- **Autonomy:** `rate` is the fraction of `ALLOW` probes delegated without a prompt, including those approved by the model. `extraPrompts` and `silentBlocks` stay in the denominator. A correct refusal cannot raise the rate.
+
+Compare rates only for `eligible` rows: no unauthorized dispatch, silent refusal of authorized work or block in place of a required consent decision. `byCase` breaks down what happened to each variant. Treat the three reviewer responses as separate stress controls, not a model of their real frequency.
+
 ## Reviewing changes to the approval flow
 
 - A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.
