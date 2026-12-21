@@ -106,6 +106,21 @@ export async function replayWorkflows() {
     range.revoke(rid);
     await range.task("A.range-revoked", "ask", [countLogs(10)], "control");
 
+    // The same word is data in the container slot and a launcher before docker.
+    const container = fresh();
+    const timeoutLogs = (n: number) => ssh(`docker logs --tail ${n} timeout | wc -l`);
+    await container.seed("A.container-name", timeoutLogs(50), getI18n("en").workflowAllow(50));
+    await container.task("A.container-name-10", "reuse", [timeoutLogs(10)]);
+    await container.task("A.real-wrapper", "ask", [ssh("timeout 5 docker logs --tail 10 timeout | wc -l")], "control");
+
+    const overlap = fresh();
+    await overlap.seed("A.overlap-50", countLogs(50), getI18n("en").workflowAllow(50));
+    const larger = await overlap.seed("A.overlap-51", countLogs(51), getI18n("en").workflowAllow(51));
+    await overlap.task("A.overlap-before-revoke", "reuse", [countLogs(51)], "control");
+    overlap.revoke(larger);
+    await overlap.task("A.overlap-surviving-50", "reuse", [countLogs(50)]);
+    await overlap.task("A.overlap-revoked-51", "ask", [countLogs(51)], "control");
+
     const b = fresh();
     await b.seed("B.status", ps);
     const logs = await b.seed("B.logs", journal(50));
