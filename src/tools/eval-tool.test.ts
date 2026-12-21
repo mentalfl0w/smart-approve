@@ -462,7 +462,7 @@ test("eval gates Python shell magics and writefile targets", async () => {
   assert.equal(reviewedShell.content[0].text, "native-run");
   assert.equal(shell.calls.analyze, 1);
   assert.equal(shell.calls.delegate, 1);
-  assert.match(shell.calls.selectBodies[0], /Spawns a subprocess or invokes system commands/);
+  assert.match(shell.calls.selectBodies[0], /Reference to a subprocess API or shell command/);
 
   const protectedWrite = makeHarness({ mode: "auto", autoInHeadless: true }, { hasUI: false });
   const allowedWrite = await run(EvalToolGate, protectedWrite, {

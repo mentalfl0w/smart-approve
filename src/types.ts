@@ -12,6 +12,14 @@ import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 
 // ── Extension API surface (minimal; no host import) ──────────────────
 
+export interface SessionMessage {
+  role?: string;
+  content?: unknown;
+  attribution?: unknown;
+  synthetic?: boolean;
+  parentIrc?: unknown;
+}
+
 export interface ExtensionAPI {
   pi?: { getAgentDir?: () => string };
   on(
@@ -25,8 +33,9 @@ export interface ExtensionAPI {
     event: "tool_result",
     handler: (event: ToolResultEvent, ctx: ExtensionCtx) => Promise<void | ToolResultEventPatch>,
   ): void;
+  on(event: "message_start", handler: (event: { message?: SessionMessage }, ctx: ExtensionCtx) => void): void;
   on(
-    event: "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
+    event: "input" | "session_tree" | "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
     handler: (event: unknown, ctx: ExtensionCtx) => void | Promise<void>,
   ): void;
   /** Register a slash command callable from the TUI/RPC host. */
@@ -162,6 +171,7 @@ export interface PermissionOptions {
 
 export interface ExtensionCtx {
   hasUI: boolean;
+  agent?: { kind: "main" | "sub"; id?: string };
   cwd?: string;
   signal?: AbortSignal;
   lang?: string;
@@ -172,7 +182,12 @@ export interface ExtensionCtx {
   };
   /** Live session model exposed by either host; `@current` resolves through it. */
   model?: Model<Api>;
+  hasPendingMessages?: () => boolean;
   sessionManager?: {
+    /** OMP shares this object across one task tree. Only identity is used. */
+    getArtifactManager?: () => object | undefined;
+    getLeafId?: () => string | null;
+    getEntry?: (id: string) => { id: string; parentId: string | null; type: string; message?: SessionMessage } | undefined;
     getBranch?: () => unknown[];
     getEntries?: () => unknown[];
     /** Public session id, when the host exposes one (OMP). */
@@ -270,6 +285,7 @@ export interface AllowEntry {
 /** Compact excerpts of the agent's conversation history fed to the LLM. */
 export interface SessionContext {
   firstUser: string | null;
+  latestUser?: string;
   recentAssistant: string[];
 }
 

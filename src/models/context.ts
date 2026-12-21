@@ -3,8 +3,7 @@
  *
  * Extracts compact excerpts of the agent's conversation history so the
  * reviewer LLM can reason about *why* a command runs, not just *what* it
- * does.  Mirrors the approach from pi-auto-reviewer: first user message
- * (the original task/authorization) + recent assistant plan text.
+ * does. Keep the current user instruction ahead of older plans.
  *
  * Stateless utility class; constructed per-tool-call with the live ctx.
  */
@@ -19,6 +18,14 @@ function stripAnsi(input: string): string {
     .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
     .replace(/\x1b][^\x07]*\x07/g, "")
     .replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/g, "");
+}
+
+// Keep a trailing correction visible even when a long paste precedes it.
+function userExcerpt(text: string, budget: number): string {
+  const limit = Math.min(budget, 1000);
+  if (text.length <= limit || limit < 16) return text.slice(0, limit);
+  const head = Math.floor((limit - 3) / 2);
+  return text.slice(0, head) + "\n…\n" + text.slice(head + 3 - limit);
 }
 
 /** Extract text content from a session message (unknown shape from session manager). */
@@ -49,7 +56,7 @@ export class SessionContextGatherer {
 
   /**
    * Gather session context from ctx.sessionManager.
-   * Returns compact excerpts: first user message + recent assistant text.
+   * Budget the latest user instruction before the original task and current plan.
    * Safely handles missing sessionManager or non-standard message shapes.
    */
   gather(ctx: ExtensionCtx, maxChars: number): SessionContext | null {
@@ -69,7 +76,8 @@ export class SessionContextGatherer {
       }
       if (!Array.isArray(branch)) return null;
 
-      let firstUser: string | null = null;
+      let original: string | null = null;
+      let latest: string | null = null;
       const assistantTexts: string[] = [];
 
       for (const entry of branch) {
@@ -78,23 +86,24 @@ export class SessionContextGatherer {
         if (!msg || typeof msg !== "object") continue;
         const role = "role" in msg ? (msg as Record<string, unknown>).role : undefined;
 
-        if (role === "user" && !firstUser) {
-          const text = extractMessageText(msg);
-          if (text && text.trim()) {
-            firstUser = stripAnsi(text).slice(0, Math.min(remaining, 1000));
-            remaining -= firstUser.length;
-            if (!remaining) break;
-          }
-        } else if (role === "assistant") {
-          const text = extractMessageText(msg);
-          if (text && text.trim()) {
-            assistantTexts.push(stripAnsi(text).slice(0, 800));
-            if (assistantTexts.length > 2) assistantTexts.shift();
-          }
+        if (role !== "user" && role !== "assistant") continue;
+        const text = stripAnsi(extractMessageText(msg) ?? "").trim();
+        if (!text) continue;
+        if (role === "user") {
+          original ??= text;
+          latest = text;
+          // A plan made before a correction may no longer apply.
+          assistantTexts.length = 0;
+        } else {
+          assistantTexts.push(text.slice(0, 800));
+          if (assistantTexts.length > 2) assistantTexts.shift();
         }
       }
 
-      // Preserve the original task first, then allocate the rest newest first.
+      const latestUser = latest && latest !== original ? userExcerpt(latest, remaining) : undefined;
+      remaining -= latestUser?.length ?? 0;
+      const firstUser = original && remaining ? userExcerpt(original, remaining) : null;
+      remaining -= firstUser?.length ?? 0;
       const recentAssistant: string[] = [];
       for (const text of assistantTexts.reverse()) {
         if (!remaining) break;
@@ -102,8 +111,8 @@ export class SessionContextGatherer {
         recentAssistant.unshift(excerpt);
         remaining -= excerpt.length;
       }
-      if (!firstUser && recentAssistant.length === 0) return null;
-      return { firstUser, recentAssistant };
+      if (!firstUser && !latestUser && recentAssistant.length === 0) return null;
+      return { firstUser, ...(latestUser && { latestUser }), recentAssistant };
     } catch (e) {
       this.logger?.log(`gatherSessionContext failed: ${e instanceof Error ? e.message : String(e)}`);
       return null;
@@ -118,6 +127,9 @@ export class SessionContextGatherer {
     if (ctx.firstUser) {
       lines.push("[original user task]");
       lines.push(ctx.firstUser);
+    }
+    if (ctx.latestUser) {
+      lines.push("[latest user message]", ctx.latestUser);
     }
     if (ctx.recentAssistant.length > 0) {
       lines.push("[recent agent plan text]");

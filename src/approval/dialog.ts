@@ -16,24 +16,28 @@ import { cleanRule } from "./rule-types";
 export function formatReviewBody(
   request: ApprovalRequest,
   analysis: RiskAnalysis | null,
-  options: { remember: boolean; reviewNote?: string; hasVerdict: boolean; enabled: boolean },
+  options: { remember: boolean; reviewNote?: string; workflowDetails?: string; hasVerdict: boolean; enabled: boolean },
   t: I18n,
 ): string {
   const lines: string[] = [];
   if (request.manualReview === "critical") lines.push(t.requiresUserDecisionNote);
+  if (request.manualReview === "task") lines.push(t.taskStatus);
+  if (request.restartDialog) lines.push(t.restartChild, `cwd = ${JSON.stringify(request.cwd)}`);
+  if (request.manualReview === "restart") lines.push(t.restartReview);
   if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
   if (options.reviewNote) lines.push(options.reviewNote);
-  if (request.toolName === "bash" && !request.semantic && !request.manualReview &&
-      /^\s*(?:\/[\w./-]+\/)?ssh\s+"?\$/.test(request.displaySubject)) lines.push(t.sshScopeHint);
   lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
-  if (options.remember) {
+  if (options.workflowDetails) {
+    lines.push(`cwd = ${JSON.stringify(request.cwd)}`, request.semantic?.turnReads?.taskRead ? t.taskReadDisclosure(!!request.discloseChild) : request.semantic?.turnReads ? t.turnReadsDisclosure : t.workflowDisclosure, options.workflowDetails);
+  } else if (options.remember) {
     const paths = typeof request.grants[0] !== "string";
     lines.push(t.grantScope(request.toolName, request.cwd, paths));
   }
   lines.push(`${t.promptRule}: ${request.behaviorLabels.join("; ") || request.label}`, "");
 
-  if (!options.enabled) lines.push(t.decisionSourceAnalysisDisabled);
-  else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
+  if (!options.enabled) {
+    if (!request.reviewLogs && request.manualReview !== "restart") lines.push(t.decisionSourceAnalysisDisabled);
+  } else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
   else if (!request.manualReview) lines.push(t.modelAdvice);
   if (analysis) {
     for (const key of ["risk", "recommend", "summary", "detail"] as const) {
@@ -66,20 +70,30 @@ export async function waitForDialog<T>(
 
 type Answer =
   | { ok: boolean; remember: RememberChoice }
+  | { ok: true; remember: "workflow"; rule: string; words?: never }
   | { ok: true; remember: "extend" | "similar"; rule: string; words?: string[] };
 const denied: Answer = { ok: false, remember: "none" };
 
 /** Preserve exact-command and multi-file permanent grants in the selector.
  * OMP's optional native approval dialog covers once and session decisions. */
 export async function confirmWithRemember(
-  ctx: ExtensionCtx,
+  ctx: Pick<ExtensionCtx, "ui" | "hasUI">,
   title: string,
   body: string,
   t: I18n,
   rememberDecisions: boolean,
   scope: "session" | "both",
   signal?: AbortSignal,
-  proposal?: { scope: string; text?: string; word?: string; suggestions?: readonly string[]; fixed?: boolean; extension?: { details: string; text: string; revise: boolean } },
+  proposal?: {
+    scope?: string;
+    turnOnly?: boolean;
+    text?: string;
+    word?: string;
+    suggestions?: readonly string[];
+    fixed?: boolean;
+    workflow?: { label: string; body: string };
+    extension?: { details: string; text: string; revise: boolean };
+  },
   suggestion?: { hint: string; review: () => Promise<void> },
 ): Promise<Answer> {
   const { ui } = ctx;
@@ -107,10 +121,11 @@ export async function confirmWithRemember(
   const extension = scope === "both" ? proposal?.extension : undefined;
   const word = proposal?.word;
   const available = draft !== undefined && !!ruleScope && !!(draft || ui.editor);
-  const semantic = !!(available || extension || suggestion);
+  const workflow = scope === "both" ? proposal?.workflow : undefined;
+  const semantic = !!(available || extension || suggestion || workflow);
   const session = semantic ? t.exactSession : t.sessionAllow;
   const permanent = semantic ? t.exactPermanent : t.permanentAllow;
-  const choices = [t.onceAllow, session];
+  const choices = proposal?.turnOnly ? [t.onceAllow] : [t.onceAllow, session];
   const more: string[] = [];
   let details = full;
   if (available) {
@@ -123,7 +138,12 @@ export async function confirmWithRemember(
   }
   // The primary menu shows just one shortcut and the exact scope it would save.
   let menu = full;
-  if (extension) {
+  if (workflow) {
+    choices.push(workflow.label);
+    menu = title + "\n" + workflow.body;
+    if (extension) more.push(t.extendRule);
+    if (suggestion) more.push(t.reviewSuggestion);
+  } else if (extension) {
     choices.push(t.extendRule);
     menu = [extension.details, t.rulePreview(extension.text), full].join("\n");
     if (suggestion) more.push(t.reviewSuggestion);
@@ -134,7 +154,7 @@ export async function confirmWithRemember(
     choices.push(more.shift()!);
     menu = details;
   }
-  if (scope === "both") (semantic ? more : choices).push(permanent);
+  if (scope === "both" && !proposal?.turnOnly) (semantic ? more : choices).push(permanent);
   if (more.length) choices.push(t.moreChoices);
   choices.push(t.deny);
   const select = async (prompt: string, labels: string[]) => {
@@ -145,6 +165,9 @@ export async function confirmWithRemember(
     return ctx.hasUI && label && labels.includes(label) ? label : undefined;
   };
   let choice = await select(menu, choices);
+  if (workflow && choice === workflow.label) {
+    return { ok: true, remember: "workflow", rule: t.ruleDefault };
+  }
   if (choice === t.moreChoices) choice = await select(details, [t.deny, ...more]);
   if (choice === t.reviewSuggestion && suggestion) {
     await suggestion.review();

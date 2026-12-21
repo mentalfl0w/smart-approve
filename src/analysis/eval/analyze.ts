@@ -27,15 +27,12 @@ import {
 // ── Behavior catalog ─────────────────────────────────────────────────
 
 const BEHAVIORS: Record<string, { en: string; zh: string }> = {
-  "eval-process-spawn": makeLabel(
-    "Spawns a subprocess or invokes system commands",
-    "代码中启动子进程/调用系统命令",
-  ),
+  "eval-process-spawn": makeLabel("Reference to a subprocess API or shell command", "代码引用子进程接口或 Shell 命令"),
   "eval-dangerous-payload": makeLabel(
-    "Subprocess invocation with dangerous payload",
-    "子进程调用携带危险载荷",
+    "Code matches a destructive operation or script execution pattern",
+    "代码匹配破坏性操作或脚本执行模式",
   ),
-  "eval-risky-process": makeLabel("Spawns a high-risk executable or uses dangerous process arguments", "启动高风险程序或带有危险进程参数"),
+  "eval-risky-process": makeLabel("Executable or arguments match a process review rule", "可执行程序或参数匹配进程审查规则"),
   "eval-mcp-tool-invocation": makeLabel(
     "Invokes an MCP tool from Eval code",
     "Eval 代码调用 MCP 工具",

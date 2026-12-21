@@ -19,6 +19,8 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
   const load = profile(t);
   assert.equal(load().config.llmAnalysis, true);
   assert.equal(load().config.reviewAll, false);
+  assert.equal(load().config.requireTurnApprovalForLogs, false);
+  assert.equal(load().config.taskScopedApprovals, false);
   for (const raw of ["{", "null", "[]", "false"]) {
     const store = load(raw);
     assert.deepEqual(store.issues, ["smart-approve.json"]);
@@ -28,6 +30,18 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
     assert.equal(store.persist({ mode: "auto" }), false);
     assert.equal(readFileSync(store.configPath, "utf8"), raw);
   }
+});
+
+test("opening a pre-task profile preserves its policy and bytes", t => {
+  const raw = JSON.stringify({ mode: "auto", reviewAll: true, rememberDecisions: true });
+  const store = profile(t)(raw);
+  assert.deepEqual(store.issues, []);
+  assert.equal(store.config.mode, "auto");
+  assert.equal(store.config.reviewAll, true);
+  assert.equal(store.config.rememberDecisions, true);
+  assert.equal(store.config.taskScopedApprovals, false);
+  assert.equal(store.config.requireTurnApprovalForLogs, false);
+  assert.equal(readFileSync(store.configPath, "utf8"), raw);
 });
 
 test("invalid path lists keep built-ins and usable additions, valid lists still replace defaults", t => {
@@ -59,12 +73,14 @@ test("bad model, context and coverage fields report names and keep review local"
 
 test("a valid profile keeps custom settings and accepts nested model IDs", t => {
   const store = profile(t)(JSON.stringify({
-    llmAnalysis: "auto-only", reviewAll: true, contextMaxChars: 0, analysisTimeoutMs: 0,
+    llmAnalysis: "auto-only", reviewAll: true, taskScopedApprovals: true, requireTurnApprovalForLogs: true, contextMaxChars: 0, analysisTimeoutMs: 0,
     model: "provider/Org/Model-1:beta", extra: "untouched",
   }));
   assert.deepEqual(store.issues, []);
   assert.equal(store.config.llmAnalysis, "auto-only");
   assert.equal(store.config.reviewAll, true);
+  assert.equal(store.config.requireTurnApprovalForLogs, true);
+  assert.equal(store.config.taskScopedApprovals, true);
   assert.equal(store.config.model, "provider/Org/Model-1:beta");
   assert.equal(store.config.analysisTimeoutMs, 0);
   assert.equal(store.config.contextMaxChars, 0);

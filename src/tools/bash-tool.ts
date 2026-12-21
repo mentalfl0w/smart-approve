@@ -19,9 +19,18 @@ export class BashToolGate extends ToolGate {
     "review policy; the riskiest always require your confirmation. Safe " +
     "commands execute with zero interruption. For repeated SSH diagnostics, prefer a direct " +
     "ssh call with the known literal destination and a quoted, static remote command. " +
-    "Session rules cannot bind a shell variable as the destination.";
+    "Session rules cannot bind a shell variable as the destination. " +
+    "Keep dependent pipelines and conditional steps together. Never split a command to avoid review.";
   protected readonly rememberScope = "both" as const;
   protected get strict(): boolean | undefined { return true; }
+
+  override async execute(
+    params: unknown, signal: AbortSignal | undefined, onUpdate: ToolUpdateCallback, ctx: ExtensionCtx,
+  ): Promise<AgentToolResult> {
+    // Capture the caller's tool data, including nested service readiness options,
+    // once before any await. Review and native delegation share this snapshot.
+    return super.execute(structuredClone(params), signal, onUpdate, ctx);
+  }
 
   protected buildSchema(zod: ZodLike): unknown {
     return zod.object({

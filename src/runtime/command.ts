@@ -99,7 +99,7 @@ export class ApprovalCommand {
     if (arg === "" || arg === "auto" || arg === "interactive") {
       const { mode, saved } = this.modeManager.setMode(arg || undefined);
       const active = this.modeManager.enabled(sessionId);
-      ctx.ui.notify?.(active ? this.t.modeSwitched(mode) : this.t.modeWhileOff(mode), active ? "info" : "warning");
+      ctx.ui.notify?.(active ? this.t.modeSwitched(mode, this.configStore.config.reviewAll) : this.t.modeWhileOff(mode), active ? "info" : "warning");
       if (!saved) ctx.ui.notify?.(this.t.saveFailed, "warning");
       const hint = active && mode === "auto" ? this.modelHint(ctx) : undefined;
       if (hint) ctx.ui.notify?.(hint, "warning");
@@ -126,7 +126,17 @@ export class ApprovalCommand {
     } else if (arg === "status") {
       const status = this.modeManager.status(sessionId);
       const hint = this.configWarning() ?? this.modelHint(ctx);
-      ctx.ui.notify?.(hint ? `${status}\n${hint}` : status, "info");
+      const guard = this.lifetimes.taskGuard(ctx);
+      const max = guard?.max ?? Infinity;
+      const delegation = guard?.delegateLogsOnly && (ctx.agent?.kind === "main" || guard.signal) && this.t.delegateLogsOnly;
+      const limit = Number.isFinite(max) ? this.t.logLimitStatus(max) : undefined;
+      const restart = guard?.restart && this.t.restartStatus(guard.restart === "deny" ||
+        (guard.signal && (!guard.once?.child || guard.delegateLogsOnly)) ? "blocked" :
+        guard.once && !guard.once.spent ? "one" : "ask");
+      const strict = this.configStore.config.requireTurnApprovalForLogs && this.t.logReview;
+      const script = guard?.script && this.t.scriptStatus(guard.script);
+      const trace = guard?.traceSeconds !== undefined && this.t.traceStatus(guard.traceSeconds);
+      ctx.ui.notify?.([status, limit, delegation, restart, script, trace, this.configStore.config.taskScopedApprovals && this.t.taskStatus, strict, hint].filter(Boolean).join("\n"), "info");
     } else {
       ctx.ui.notify?.(this.t.cmdHelp, "info");
     }

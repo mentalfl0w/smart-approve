@@ -1237,14 +1237,25 @@ test("keeps dangerous checks active alongside the cancel call", () => {
 
 // ── Output contract ──────────────────────────────────────────────────
 
+test("process labels cover imports and executable matches without assigning a risk level", () => {
+  const imported = analyzer.analyze("import subprocess", "py");
+  assert.deepEqual(imported.behaviors, [SPAWN]);
+  assert.match(imported.labels[0].en, /reference/i);
+  assert.match(imported.labels[0].zh, /引用/);
+  const result = analyzer.analyze('Bun.spawn(["ssh", "-V"])', "js");
+  assert.ok(result.behaviors.includes("eval-risky-process"));
+  assert.equal(result.requiresUserApproval, false);
+  assert.doesNotMatch(JSON.stringify(result.labels), /high.risk|dangerous|高风险|危险/i);
+});
+
 test("labels map 1:1 to behaviors with natural bilingual text", () => {
   const r = analyzer.analyze("Bun.$\`rm -rf ~\`;");
   assert.equal(r.behaviors.length, 2);
   assert.equal(r.labels.length, 2);
-  assert.equal(r.labels[0].en, "Spawns a subprocess or invokes system commands");
-  assert.equal(r.labels[0].zh, "代码中启动子进程/调用系统命令");
-  assert.equal(r.labels[1].en, "Subprocess invocation with dangerous payload");
-  assert.equal(r.labels[1].zh, "子进程调用携带危险载荷");
+  assert.equal(r.labels[0].en, "Reference to a subprocess API or shell command");
+  assert.equal(r.labels[0].zh, "代码引用子进程接口或 Shell 命令");
+  assert.equal(r.labels[1].en, "Code matches a destructive operation or script execution pattern");
+  assert.equal(r.labels[1].zh, "代码匹配破坏性操作或脚本执行模式");
   assert.equal(r.requiresUserApproval, true);
 });
 

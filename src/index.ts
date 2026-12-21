@@ -48,7 +48,7 @@ class SmartApprove {
   private readonly logger: Logger;
   private readonly command: ApprovalCommand;
   private readonly configStore: ConfigStore;
-  private readonly lifetimes = new SessionLifetimes();
+  private readonly lifetimes = new SessionLifetimes((id, keep) => this.rules.expireWorkflows(id, keep));
   private readonly rules: SemanticRules;
   private readonly allowList: AllowList;
   private readonly files: FileToolGate;
@@ -98,7 +98,10 @@ class SmartApprove {
     const { toolName, input } = event;
     const check = async (gate: ToolGate, params: unknown) => {
       const result = await gate.authorize(params, ctx.signal, ctx, event.toolName === "write" ? "proc" : "tool");
-      if (!result.allowed) {
+      if (result.allowed) {
+        const stopped = result.commit?.();
+        if (stopped) return { block: true, reason: stopped.content[0]?.text || "Blocked by Smart Approve" };
+      } else {
         return { block: true, reason: result.result.content[0]?.text || "Blocked by Smart Approve" };
       }
     };
@@ -118,6 +121,13 @@ class SmartApprove {
   }
 
   register(): void {
+    this.pi.on("message_start", (event, ctx) => {
+      if (event.message?.role === "user") this.lifetimes.delivered(sessionIdOf(ctx), event.message);
+    });
+    this.pi.on("input", (event, ctx) => this.lifetimes.input(ctx, event));
+    for (const event of ["session_tree", "session_compact"] as const) {
+      this.pi.on(event, (_event, ctx) => this.lifetimes.invalidateTurn(sessionIdOf(ctx)));
+    }
     this.pi.on("tool_call", (event, ctx) => this.beforeCall(event, ctx));
     this.pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionCtx) => {
       if (this.procInputEnabled) onServiceResult(event, ctx);
@@ -125,6 +135,7 @@ class SmartApprove {
 
     this.pi.on("session_start", async (_event, ctx: ExtensionCtx) => {
       this.hostSessionId = sessionIdOf(ctx);
+      this.lifetimes.linkTask(ctx);
       this.modeManager.start(this.hostSessionId);
       this.initializeHostTools(ctx);
       this.command.start(ctx);
@@ -140,6 +151,7 @@ class SmartApprove {
       this.pi.on(event, (_event, ctx) => {
         this.endSession(this.hostSessionId);
         this.hostSessionId = sessionIdOf(ctx);
+        this.lifetimes.linkTask(ctx);
         this.modeManager.start(this.hostSessionId);
         ctx.ui.setStatus("smart-approve", undefined);
         this.command.updateStatus(ctx);

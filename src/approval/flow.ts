@@ -12,17 +12,19 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
-import type { CommandEvidence } from "./semantic-scope";
+import type { ManagedRule } from "./rule-types";
+import type { CommandEvidence, ScopeExclusion } from "./semantic-scope";
 import { describeForms } from "./command-form";
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
-import type { AgentToolResult, ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
+import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
+import type { ChatReview } from "../models/reviewer";
 import { projectRoot, type RuleReview, type SemanticRules } from "./semantic";
 import { reviewSuggestion } from "../runtime/rule-command";
-import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
+import { reviewSignal, sessionIdOf, watchReviewHistory, type RestartDialog, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
-import { reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
+import { logReview, reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
 import type { I18n, Lang } from "../i18n";
 import { confirmWithRemember, formatReviewBody } from "./dialog";
@@ -47,7 +49,7 @@ export interface ModelInvokerLike {
     model: string,
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
-    semantic?: SemanticReview,
+    chatReview?: ChatReview,
   ): Promise<RiskAnalysis | null>;
 }
 
@@ -83,7 +85,10 @@ export interface ApprovalRequest {
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
   semantic?: CommandEvidence;
+  scopeExclusion?: ScopeExclusion;
   cwdUnchanged?: () => boolean;
+  /** A linked task can change independently of this session's history. */
+  taskChanged?: () => boolean;
   behaviorLabels: string[];
   /** Each subject needs its own grant. An empty list disables memory. */
   grants: readonly GrantSubject[];
@@ -94,7 +99,13 @@ export interface ApprovalRequest {
   /** Overrides the default "Dangerous command" dialog title. */
   title?: string;
   /** Only a person can approve these requests. A model verdict is advisory. */
-  manualReview?: "critical" | "path-only";
+  manualReview?: "critical" | "task" | "path-only" | "restart";
+  /** Session and persistent grants cannot satisfy a turn-only log check. */
+  reviewLogs?: boolean;
+  childMatch?: boolean;
+  discloseChild?: boolean;
+  /** Explicit delegation can direct one confirmation to the root operator. */
+  restartDialog?: RestartDialog;
 }
 
 export type ApprovalSource =
@@ -111,9 +122,11 @@ export function cancelledResult(): AgentToolResult {
   return { content: [{ type: "text", text: "(aborted)" }], details: { aborted: true } };
 }
 
+type Denial = { allowed: false; source: ApprovalSource; result: AgentToolResult };
+
 export type ApprovalOutcome =
-  | { allowed: true; source: "allowlist" | "model" | "user" }
-  | { allowed: false; source: ApprovalSource; result: AgentToolResult };
+  | { allowed: true; source: "allowlist" | "model" | "user"; commit?: () => AgentToolResult | undefined }
+  | Denial;
 
 /** Per-session in-flight analysis count so parallel calls do not clear each
  *  other's status indicator. */
@@ -150,10 +163,30 @@ export class ApprovalFlow {
     const { config, logger, t } = this.deps;
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.deps.lifetimes?.signal(sessionId);
-    signal = reviewSignal(signal, ctx.signal, lifetime, this.deps.reviewSettingsSignal?.());
+    const turns = this.deps.lifetimes;
+    signal = reviewSignal(signal, ctx.signal, lifetime, turns?.pending(sessionId), this.deps.reviewSettingsSignal?.());
+    // A direct SDK enqueue may precede message_start and skip input entirely.
+    let initiallyQueued: boolean | undefined;
+    try { initiallyQueued = ctx.hasPendingMessages?.(); } catch { return this.aborted(); }
+    const historyChanged = watchReviewHistory(ctx);
+    const stale = () => {
+      if (signal?.aborted || sessionIdOf(ctx) !== sessionId || request.taskChanged?.()) return true;
+      if (historyChanged()) {
+        turns?.invalidateTurn(sessionId);
+        return true;
+      }
+      try {
+        if (initiallyQueued !== false || ctx.hasPendingMessages?.() === false) return false;
+      } catch { /* lost queue visibility */ }
+      turns?.invalidateTurn(sessionId);
+      return true;
+    };
+    const rangeReady = !!(request.semantic?.outputReads || request.semantic?.rawCountRead || request.semantic?.workflowRange || request.semantic?.turnReads);
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
-    const plan = () => reviewPlan(config, ctx.hasUI === true, request.manualReview !== undefined, initialMode);
+    const dialog = request.manualReview === "restart" && !ctx.hasUI ? request.restartDialog : undefined;
+    const hasUI = () => dialog ? !dialog.asked && !dialog.owner.aborted : ctx.hasUI === true;
+    const plan = () => reviewPlan(config, hasUI(), request.manualReview !== undefined || !!request.reviewLogs, initialMode);
     const remember = config.rememberDecisions && request.grants.length > 0;
     const selector = config.model;
     const root = request.semantic ? projectRoot(ctx) : undefined;
@@ -162,44 +195,61 @@ export class ApprovalFlow {
     // Recheck after waiting. Only an explicit grant covering every target
     // can spare the next caller its own review.
     const preflight = (): ApprovalOutcome | undefined => {
-      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+      if (stale()) return this.aborted();
       const invalid = this.validateTargets(request);
       if (invalid) return invalid;
-      const pending = this.pendingGrants(request, sessionId);
+      const pending = request.reviewLogs && !request.childMatch ? request.grants : this.pendingGrants(request, sessionId);
       if (pending === undefined) return this.revokedGrant();
       if (remember && pending.length === 0) {
         logger.log(`${request.toolName}: remembered decision allows review`);
-        return { allowed: true, source: "allowlist" };
+        return { allowed: true, source: "allowlist", commit: () =>
+          this.pendingGrants(request, sessionId)?.length === 0 ? undefined : this.revokedGrant().result };
       }
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
       semantic = undefined;
-      if (initialMode === "interactive" && config.mode === initialMode && remember && config.rememberDecisions &&
+      if ((initialMode === "interactive" || request.semantic?.turnReads) &&
+          config.mode === initialMode && remember && config.rememberDecisions &&
           root && sessionId && ctx.hasUI && ctx.ui.select && !request.manualReview && request.semantic && this.deps.rules) {
         if (selector !== config.model || root !== projectRoot(ctx)) return this.aborted();
-        semantic = this.deps.rules.review(sessionId, request.cwd, request.semantic, selector, root);
-        if (semantic.match) {
-          try {
-            this.deps.rules.use(semantic.match, sessionId);
-          } catch {
-            return this.revokedGrant();
-          }
-          logger.log(`${request.toolName}: confirmed scope ${semantic.match.rule.id}`);
-          return { allowed: true, source: "allowlist" };
+        if (rangeReady && !turns?.workflowReady(ctx)) return this.aborted();
+        const rules = this.deps.rules;
+        semantic = rules.review(sessionId, request.cwd, request.semantic, selector, root, initialMode === "auto" || !!request.reviewLogs);
+        const { match, readMatches = [] } = semantic;
+        if (match || readMatches.length) {
+          return { allowed: true, source: "allowlist", commit: () => {
+            if (config.mode !== initialMode || !config.rememberDecisions || !ctx.hasUI ||
+                config.model !== selector || projectRoot(ctx) !== root) return cancelledResult();
+            if ((readMatches.length || match?.forms?.[0]?.workflow) && !turns?.workflowReady(ctx)) return cancelledResult();
+            try {
+              if (match) rules.use(match, sessionId);
+              else rules.useReads(readMatches, sessionId);
+            } catch {
+              return this.revokedGrant().result;
+            }
+            logger.log(`${request.toolName}: confirmed scope ${match?.rule.id ?? readMatches.map(r => r.rule.id).join(",")}`);
+          } };
         }
       }
     };
 
+    // Queue followers recheck memory only after the caller accepts or cancels
+    // the dispatch. A prompt alone never publishes a grant.
+    let dispatch: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+    const untilDispatch = () => dispatch?.promise;
+    const release = () => dispatch?.resolve();
     const review = async (): Promise<ApprovalOutcome> => {
       const early = preflight();
       if (early) return early;
-      const enabled = usesModel(config.llmAnalysis, plan());
+      const start = plan();
+      const enabled = request.manualReview !== "restart" && request.manualReview !== "task" && !request.reviewLogs && usesModel(config.llmAnalysis, start);
+      const compact = start.kind === "auto" && !start.askOnDeny;
       // Only scope and operation names enter the chat prompt. No stored permissions or IDs.
-      const advice = semantic && {
+      const advice = semantic && initialMode === "interactive" ? {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
-      };
+      } : compact ? "compact" : undefined;
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice) : null;
-      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+      if (stale()) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
       }
@@ -207,14 +257,22 @@ export class ApprovalFlow {
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
       const decision = this.deps.policy.decide(analysis);
-      const prompt = (note?: string) => inReviewTurn(owner, DIALOG, signal, async () => {
+      const prompt = (note?: string) => inReviewTurn(dialog?.owner ?? owner, DIALOG, signal, async () => {
         const stopped = preflight();
         if (stopped) return stopped;
-        if (!ctx.hasUI) return this.noUI(request, "interactive");
-        const offer = semantic?.storageError ? undefined : semantic;
-        return this.askUser(request, analysis, decision, enabled, ctx, signal,
-          semantic?.storageError ? t.ruleStorageError : note, offer);
-      });
+        if (!hasUI()) return this.noUI(request, "interactive");
+        if (dialog) dialog.asked = true;
+        const unavailable = !config.rememberDecisions ? t.scopeMemoryOff
+          : !sessionId ? t.scopeSessionMissing : !ctx.ui.select ? t.scopeSelectorMissing : undefined;
+        const hint = request.semantic?.turnReads?.taskRead ? undefined : request.reviewLogs ? t.logReview : scopeNote(t, request, semantic, config.mode === "auto", unavailable);
+        const answer = await this.askUser(request, analysis, decision, enabled, ctx, stale, signal,
+          [hint, note].filter(Boolean).join("\n"), semantic?.storageError ? undefined : semantic);
+        if (answer.allowed && answer.commit && !signal?.aborted) {
+          dispatch = Promise.withResolvers<void>();
+          signal?.addEventListener("abort", release, { once: true });
+        }
+        return answer;
+      }, untilDispatch);
       if (current.kind === "human") return prompt();
       if (!decision) {
         if (current.askOnMissing) return prompt();
@@ -228,10 +286,29 @@ export class ApprovalFlow {
       return this.applyAutoDecision(request, decision, analysis, ctx);
     };
 
-    if (!remember || plan().kind !== "human") return review();
-    const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
-    const key = JSON.stringify([request.toolName, request.cwd, subjects]);
-    return inReviewTurn(owner, key, signal, review);
+    const reviewOrQueue = () => {
+      if (!remember || plan().kind !== "human") return review();
+      const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
+      return inReviewTurn(owner, JSON.stringify([request.toolName, request.cwd, subjects]), signal, review, untilDispatch);
+    };
+    const outcome = await reviewOrQueue();
+    if (!outcome.allowed) return outcome;
+    // The caller runs commit synchronously just before dispatch. A queued
+    // answer or a grant lookup alone is never the last authorization check.
+    let consumed = false;
+    return { ...outcome, commit: () => {
+      if (consumed) return cancelledResult();
+      consumed = true;
+      try {
+        if (stale()) return cancelledResult();
+        const invalid = this.validateApproval(request, sessionId);
+        if (invalid) return invalid.result;
+        return outcome.commit?.();
+      } finally {
+        signal?.removeEventListener("abort", release);
+        release();
+      }
+    } };
   }
 
   private noUI(request: ApprovalRequest, reason: NoUIReason): ApprovalOutcome {
@@ -252,7 +329,7 @@ export class ApprovalFlow {
     ctx: ExtensionCtx,
     owner: object,
     signal?: AbortSignal,
-    semantic?: SemanticReview,
+    chatReview?: ChatReview,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
@@ -274,7 +351,7 @@ export class ApprovalFlow {
         config.model,
         signal,
         ctx,
-        semantic,
+        chatReview,
       );
     } catch (e) {
       logger.log(
@@ -301,15 +378,9 @@ export class ApprovalFlow {
       ctx.ui.notify?.(t.autoAllowedByModel(request.label, detail), "info");
       return { allowed: true, source: "model" };
     }
-    ctx.ui.notify?.(t.autoBlockedByModel(request.label, detail), "warning");
-    return {
-      allowed: false,
-      source: "model",
-      result: this.error(
-        `${t.autoBlockedByModel(request.label, detail)}\n${request.subjectLabel}: ${request.displaySubject}`,
-        { blocked: true, reason: "auto" },
-      ),
-    };
+    const message = t.autoBlockedByModel(request.label, detail);
+    ctx.ui.notify?.(message, "warning");
+    return this.denied("model", `${message}\n${request.subjectLabel}: ${request.displaySubject}`, { blocked: true, reason: "auto" });
   }
 
   private async askUser(
@@ -318,15 +389,26 @@ export class ApprovalFlow {
     decision: PolicyDecision | null,
     enabled: boolean,
     ctx: ExtensionCtx,
+    stale: () => boolean,
     signal?: AbortSignal,
     reviewNote?: string,
     semantic?: RuleReview,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t, rules } = this.deps;
-    const remember = config.rememberDecisions && request.grants.length > 0;
+    // A host notification failure must not change the result of a completed grant save.
+    const notify = (message: string, level: "info" | "warning") => {
+      try {
+        ctx.ui.notify?.(message, level);
+      } catch {
+        logger.log(`${request.toolName}: unable to display approval notification`);
+      }
+    };
+    const remember = request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0;
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
-    const activity = !semantic?.form.words && semantic?.project && semantic.project === request.cwd && !semantic.storageError && analysis?.activity
+    const mode = config.mode;
+    const reviewChanged = () => config.mode !== mode || config.model !== selector || !ctx.hasUI;
+    const activity = mode === "interactive" && !semantic?.form.words && semantic?.project && semantic.project === request.cwd && !semantic.storageError && analysis?.activity
       ? { scope: semantic.scope, project: semantic.project, model: config.model, activity: analysis.activity }
       : undefined;
     let suggestion;
@@ -341,13 +423,21 @@ export class ApprovalFlow {
           };
         }
       } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
+        notify(t.ruleStorageError, "warning");
       }
     }
-    const body = formatReviewBody(request, analysis, {
-      remember: remember && !!(ctx.ui.select || ctx.ui.approve),
+    const body = (workflowDetails?: string) => formatReviewBody(request, analysis, {
+      workflowDetails,
+      remember: remember && !request.reviewLogs && !!(ctx.ui.select || ctx.ui.approve),
       reviewNote, hasVerdict: !!decision, enabled,
     }, t);
+    // A 1–1 pipeline range is redundant. A one-line read can still be combined.
+    const range = semantic?.turnReads ?? semantic?.workflowRange;
+    const workflow = range && (range.workflow === "ssh-reads-v1" || range.limit.max > 1) ? {
+      label: range.taskRead ? t.taskReadAllow : range.workflow === "ssh-reads-v1" ? t.turnReadsAllow : t.workflowAllow(range.limit.max),
+      body: body([describeForms(t, [range]), t.ruleModel(selector),
+        ...(semantic?.project !== request.cwd ? [`${t.ruleProject} = ${JSON.stringify(semantic?.project)}`] : [])].join("\n")),
+    } : undefined;
     let extension;
     if (semantic?.extension) {
       const { source, option, from, to } = semantic.extension;
@@ -362,75 +452,95 @@ export class ApprovalFlow {
       }
     }
     const outcome = await confirmWithRemember(
-      ctx,
+      request.restartDialog?.host ?? ctx,
       request.title ?? t.confirmTitle(request.label),
-      body,
+      body(),
       t,
-      remember,
+      remember && (!request.reviewLogs || !!(workflow && ctx.ui.select)),
       request.rememberScope,
       signal,
-      semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
+      request.reviewLogs || mode === "auto" ? { workflow, turnOnly: request.reviewLogs } : semantic ? { scope: `${semantic.scope} · ${JSON.stringify(request.cwd)}\n${describeForms(t, [semantic.form])}`,
         text: semantic.form.words ? undefined : analysis?.proposedRule ?? t.ruleDefault,
         word: semantic.form.words?.[0], suggestions: analysis?.suggestedWords,
-        fixed: !semantic.form.limit && !semantic.form.words, extension }
+        fixed: !semantic.form.limit && !semantic.form.words, extension, workflow }
         : undefined,
       suggestion,
     );
-    if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+    if (stale()) return this.aborted();
+    if (range && !this.deps.lifetimes?.workflowReady(ctx)) return this.aborted();
     if (!outcome.ok) {
       logger.log(`${request.toolName}: user denied — ${request.label}`);
-      return {
-        allowed: false,
-        source: "user",
-        result: this.error(t.userDenied(request.label), {
-          denied: true,
-          reason: request.label,
-          source: "user",
-        }),
-      };
+      return this.denied("user", t.userDenied(request.label), { denied: true, reason: request.label, source: "user" });
     }
 
     const invalid = this.validateApproval(request, sessionId);
     if (invalid) return invalid;
-    if (semantic && (config.mode !== "interactive" || selector !== config.model || !ctx.hasUI ||
-        !config.rememberDecisions)) return this.aborted();
+    if (semantic && (reviewChanged() || !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
-    let remembered = outcome.remember;
-    if (outcome.remember === "extend" || outcome.remember === "similar") {
-      if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
-      if (!!semantic.form.words !== !!outcome.words) return this.aborted();
-      const form = outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
-      try {
-        const id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
-          : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
-            outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
-        ctx.ui.notify?.(t.ruleSaved(id), "info");
-      } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
-        return this.revokedGrant();
+    if (request.reviewLogs && outcome.remember !== "none" && outcome.remember !== "workflow") return this.aborted();
+    // Until the caller has validated the actual dispatch, no other call may
+    // see this answer in session rules or the persistent allow-list.
+    return { allowed: true, source: "user", commit: () => {
+      if (outcome.remember !== "none" && !config.rememberDecisions) return cancelledResult();
+      if (semantic && (reviewChanged() || (semantic.project && projectRoot(ctx) !== semantic.project))) return cancelledResult();
+      if (outcome.remember === "workflow" && !this.deps.lifetimes?.workflowReady(ctx)) return cancelledResult();
+      let remembered = outcome.remember;
+      let saved: string | ManagedRule | undefined;
+      if (outcome.remember === "extend" || outcome.remember === "similar" || outcome.remember === "workflow") {
+        if (!semantic || !sessionId || !ctx.hasUI || !rules) return cancelledResult();
+        if (!!semantic.form.words !== !!outcome.words) return cancelledResult();
+        // A workflow range comes only from the local inspection and its dedicated menu choice.
+        const form = outcome.remember === "workflow" ? range
+          : outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
+        if (!form || (outcome.remember === "workflow" && (!workflow || !semantic.project))) return cancelledResult();
+        try {
+          saved = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule)
+            : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
+              !form.workflow && outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
+        } catch {
+          notify(t.ruleStorageError, "warning");
+          return this.revokedGrant(t.ruleStorageError).result;
+        }
+        notify(t.ruleSaved(typeof saved === "string" ? saved : saved.rule.id), "info");
+      } else if (remembered === "session") {
+        for (const subject of request.grants) {
+          allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
+        }
+      } else if (remembered === "permanent" &&
+          !allowList.rememberPermanent(request.toolName, request.grants, request.cwd)) {
+        remembered = "none";
+        logger.log(`${request.toolName}: permanent grant save failed`);
+        notify(t.grantSaveFailed, "warning");
       }
-    } else if (remembered === "session") {
-      for (const subject of request.grants) {
-        allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
-      }
-    } else if (remembered === "permanent" &&
-        !allowList.rememberPermanent(request.toolName, request.grants, request.cwd)) {
-      remembered = "none";
-      logger.log(`${request.toolName}: permanent grant save failed`);
-      ctx.ui.notify?.(t.grantSaveFailed, "warning");
-    }
 
-    if (activity && sessionId && ctx.hasUI && rules) {
-      try {
-        rules.record(activity, sessionId);
-      } catch {
-        ctx.ui.notify?.(t.ruleStorageError, "warning");
+      if (activity && sessionId && ctx.hasUI && rules) {
+        try {
+          rules.record(activity, sessionId);
+        } catch {
+          notify(t.ruleStorageError, "warning");
+        }
       }
-    }
-    logger.log(
-      `${request.toolName}: user allowed (remember=${remembered}, model=${decision ? "verdict" : "no-verdict"})`,
-    );
-    return { allowed: true, source: "user" };
+      logger.log(
+        `${request.toolName}: user allowed (remember=${remembered}, model=${decision ? "verdict" : "no-verdict"})`,
+      );
+      if (saved && sessionId && rules) {
+        if (remembered === "workflow" && !this.deps.lifetimes?.workflowReady(ctx)) return cancelledResult();
+        if (!rules.hasGrant(sessionId, saved)) return this.revokedGrant().result;
+        if (remembered === "workflow" && range?.taskRead && typeof saved === "string") {
+          const id = saved, project = semantic?.project;
+          const read = range.reads![0];
+          this.deps.lifetimes?.bindRead(sessionId, {
+            id, target: read.target!, max: read.limit!.max, cwd: request.cwd, model: selector,
+            command: request.discloseChild ? request.displaySubject : undefined,
+            live: () => logReview(config) === "task" && config.rememberDecisions && config.model === selector &&
+              ctx.hasUI && projectRoot(ctx) === project && rules.hasGrant(sessionId, id),
+          });
+        } else if (remembered === "workflow") this.deps.lifetimes?.bindRead(sessionId, null);
+      }
+      if (remembered === "session" || remembered === "permanent") {
+        if (this.pendingGrants(request, sessionId)?.length !== 0) return this.revokedGrant().result;
+      }
+    } };
   }
 
   private block(
@@ -439,14 +549,8 @@ export class ApprovalFlow {
     reasonText: (label: string) => string,
     sourceText: string,
   ): ApprovalOutcome {
-    return {
-      allowed: false,
-      source,
-      result: this.error(
-        `${reasonText(request.label)}\n${sourceText}\n${request.subjectLabel}: ${request.displaySubject}`,
-        { blocked: true, reason: source },
-      ),
-    };
+    const message = `${reasonText(request.label)}\n${sourceText}\n${request.subjectLabel}: ${request.displaySubject}`;
+    return this.denied(source, message);
   }
 
   /** A missing grant outside the displayed review invalidates the whole batch. */
@@ -463,44 +567,47 @@ export class ApprovalFlow {
     return pending;
   }
 
-  private validateTargets(request: ApprovalRequest): ApprovalOutcome | undefined {
+  private validateTargets(request: ApprovalRequest): Denial | undefined {
     if (request.cwdUnchanged && !request.cwdUnchanged()) return this.changedTarget();
     if (request.writes && !unchangedWrites(request.writes)) return this.changedTarget();
   }
 
-  private validateApproval(request: ApprovalRequest, sessionId?: string): ApprovalOutcome | undefined {
+  private validateApproval(request: ApprovalRequest, sessionId?: string): Denial | undefined {
     const invalid = this.validateTargets(request);
     if (invalid) return invalid;
     if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
   }
 
-  private revokedGrant(): ApprovalOutcome {
-    return {
-      allowed: false,
-      source: "grant-revoked",
-      result: this.error(this.deps.t.grantRevoked, { blocked: true, reason: "grant-revoked" }),
-    };
+  private revokedGrant(message = this.deps.t.grantRevoked): Denial {
+    return this.denied("grant-revoked", message);
   }
 
-  private changedTarget(): ApprovalOutcome {
-    return {
-      allowed: false,
-      source: "target-changed",
-      result: this.error(this.deps.t.targetChanged, { blocked: true, reason: "target-changed" }),
-    };
+  private changedTarget(): Denial {
+    return this.denied("target-changed", this.deps.t.targetChanged);
   }
 
-  private aborted(): ApprovalOutcome {
-    return {
-      allowed: false,
-      source: "aborted",
-      result: cancelledResult(),
-    };
+  private aborted(): Denial {
+    return { allowed: false, source: "aborted", result: cancelledResult() };
   }
 
-  private error(text: string, details: Record<string, unknown>): AgentToolResult {
-    return { content: [{ type: "text", text }], details, isError: true };
+  private denied(source: ApprovalSource, text: string, details: Record<string, unknown> = { blocked: true, reason: source }): Denial {
+    return { allowed: false, source, result: { content: [{ type: "text", text }], details, isError: true } };
   }
+}
+
+/** Local evidence only. A missing reviewer verdict is explained separately. */
+function scopeNote(t: I18n, request: ApprovalRequest, review: RuleReview | undefined, auto: boolean, unavailable?: string): string | undefined {
+  if (request.manualReview || (!request.semantic && !request.scopeExclusion)) return;
+  if (auto && !review?.turnReads) return t.scopeAuto;
+  if (request.scopeExclusion === "unresolved-ssh") return t.sshScopeHint;
+  if (request.scopeExclusion === "loop") return t.scopeLoop;
+  if (request.scopeExclusion === "syntax") return t.scopeSyntax;
+  if (!review) return unavailable;
+  if (review.storageError) return t.ruleStorageError;
+  const limit = review.workflowRange?.limit ?? review.form.limit;
+  if (limit && review.exceededLimit) return t.scopeExceeded(limit.option, review.exceededLimit.requested, review.exceededLimit.max);
+  const note = auto ? t.scopeAuto : review.operations?.length ? t.scopeCompound : t.scopeMiss;
+  return review.firstUncoveredRead ? note + "\n" + t.turnReadMiss(review.firstUncoveredRead) : note;
 }
 
 /** A compact, user-visible fingerprint of the model verdict. */

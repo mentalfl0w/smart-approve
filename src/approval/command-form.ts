@@ -1,11 +1,21 @@
 import { createHash } from "node:crypto";
+import type { Command, Statement } from "unbash";
 import type { I18n } from "../i18n";
 
-/** One complete operation. Only a standalone command may have a variable argument. */
+/** One complete operation, optionally with one explicitly confirmed variable argument. */
 export type CommandForm = {
   /** Only v2 forms were approved for local reuse without a reviewer. */
   readonly version?: 2;
   /** Session-only. Never accepted by the on-disk validator. */
+  readonly workflow?: "docker-tail-wc-v1" | "ssh-reads-v1";
+  readonly taskRead?: true;
+  readonly rawCount?: true;
+  readonly filteredOutputs?: true;
+  readonly reads?: readonly CommandForm[];
+  /** Only present inside a turn read. No search term is stored. */
+  readonly preview?: { stage: string; max: number };
+  /** Requested host timeout, in seconds. Only used by session workflows. */
+  readonly hostTimeout?: number;
   readonly words?: readonly string[];
   readonly lines?: number;
   readonly key: string;
@@ -13,6 +23,18 @@ export type CommandForm = {
   readonly target?: string;
   readonly keyword?: true; // inactive legacy wildcard
   readonly limit?: { readonly option: "--tail" | "--max-time" | "--lines"; readonly max: number };
+};
+
+export type WorkflowRange = CommandForm & {
+  readonly version: 2;
+  readonly workflow: "docker-tail-wc-v1";
+  readonly limit: { readonly option: "--tail"; readonly max: number };
+};
+
+export type TurnReads = CommandForm & {
+  readonly version: 2;
+  readonly workflow: "ssh-reads-v1";
+  readonly reads: readonly CommandForm[];
 };
 
 // This filter is a data argument, even when its value happens to be "timeout" or "ssh".
@@ -39,7 +61,7 @@ function variable(command: string) {
 }
 
 export function commandForm(scope: string, source: string): CommandForm {
-  // Never relax an argument inside a composite operation.
+  // Keep the original fixed form even when a workflow range is available separately.
   const slot = variable(source);
   const identity = slot ? [scope, slot.option, slot.fixed] : [scope, source];
   const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
@@ -50,6 +72,73 @@ export function commandForm(scope: string, source: string): CommandForm {
   }
   const target = slot.option === "--tail" ? displayName(slot.fixed) : undefined;
   return { ...base, target, limit: { option: slot.option, max: slot.max } };
+}
+
+// A pipeline is one operation. Its source grant cannot be reused by a filter
+// on its own, or combined with another grant to raise either limit.
+function previewRead(form: CommandForm, suffix: string): CommandForm | undefined {
+  const match = /^ \| (grep -i [A-Za-z][A-Za-z0-9]{0,31} \| )?(head|tail) -(?:n )?([1-9]\d{0,5})$/.exec(suffix);
+  if (!match) return;
+  const fixed = suffix.slice(0, -match[3].length);
+  const key = createHash("sha256").update(JSON.stringify(["preview", form.key, fixed])).digest("hex");
+  const stage = (match[1] ? "grep -i […] | " : "") + match[2];
+  return { ...form, key, preview: { stage, max: Number(match[3]) } };
+}
+
+/** Keep each top-level statement intact, including any internal pipes. */
+export function sshTurnReads(
+  input: string, connection: string, source: string, statements: readonly Statement[],
+): TurnReads | undefined {
+  if (!connection.startsWith("ssh ") || !statements.length || statements.length > 64 ||
+      input !== `${connection} '${source}'`) return;
+  const steps = statements.map(({ command }) => source.slice(command.pos, command.end));
+  if (steps.join("; ") !== source) return;
+  const reads: CommandForm[] = [];
+  const seen = new Set<string>();
+  for (const { command } of statements) {
+    if (command.type !== "Command" && command.type !== "Pipeline") return;
+    const first = command.type === "Pipeline" ? command.commands[0] : command;
+    const step = source.slice(first.pos, first.end);
+    const form = commandForm(connection, step);
+    // Reject duplicate sources even if their filters differ.
+    if (seen.has(form.key)) return;
+    seen.add(form.key);
+    if (form.limit?.option === "--lines" || (form.limit?.option === "--tail" && form.target)) {
+      const read = command.type === "Pipeline" ? previewRead(form, source.slice(first.end, command.end)) : form;
+      if (!read) return;
+      reads.push(read);
+    } else {
+      if (command.type !== "Command") return;
+      const stats = /^docker stats --no-stream (\w[\w.-]*)$/.exec(step);
+      if (step !== "docker ps" && !(stats && displayName(stats[1]))) return;
+      reads.push({ ...form, target: step });
+    }
+  }
+  const workflow = "ssh-reads-v1";
+  const identity = [workflow, reads.map(read => read.preview
+    ? [read.key, read.limit?.max, read.preview.max] : [read.key, read.limit?.max])];
+  const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  return { version: 2, workflow, key, reads };
+}
+
+/** Only the parsed --tail argument can vary. Keep identical digits in the
+ * host, port, and container as well as the entire local SSH spelling. */
+export function dockerLogCountRange(
+  scope: string, input: string, connection: string, left: Command,
+): WorkflowRange | undefined {
+  const [, , count, container] = left.suffix;
+  if (count?.type !== "Word" || container?.type !== "Word" ||
+      !/^[1-9]\d{0,5}$/.test(count.text) || !/^\w[\w.-]*$/.test(container.text)) return;
+  const prefix = connection + " '";
+  if (!connection.startsWith("ssh ") ||
+      input !== `${prefix}docker logs --tail ${count.text} ${container.text} | wc -l'`) return;
+  const start = prefix.length + count.pos;
+  const end = prefix.length + count.end;
+  if (input.slice(start, end) !== count.text) return;
+  const workflow = "docker-tail-wc-v1";
+  const identity = [workflow, scope, input.slice(0, start), input.slice(end)];
+  const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  return { version: 2, workflow, key, target: displayName(container.text), limit: { option: "--tail", max: Number(count.text) } };
 }
 
 export function keywordList(input: string, current: string): string[] | undefined {
@@ -84,10 +173,15 @@ export function validForms(value: unknown): value is CommandForm[] {
   return true;
 }
 
+export function sameOperation(a: CommandForm, b: CommandForm): boolean {
+  return a.workflow === b.workflow && a.key === b.key && a.hostTimeout === b.hostTimeout;
+}
+
 export function covers(forms: readonly CommandForm[] | undefined, request: CommandForm): boolean {
   if (!confirmed(forms) || request.version !== 2) return false;
   const [form] = forms;
-  if (form.key !== request.key) return false;
+  if (!sameOperation(form, request)) return false;
+  if ((form.preview?.max ?? 0) < (request.preview?.max ?? 0)) return false;
   if (request.words) return !!form.words?.includes(request.words[0]);
   return !form.words && form.limit?.option === request.limit?.option &&
     (form.limit?.max ?? 0) >= (request.limit?.max ?? 0);
@@ -95,7 +189,20 @@ export function covers(forms: readonly CommandForm[] | undefined, request: Comma
 
 export function describeForms(t: I18n, forms: readonly CommandForm[]): string {
   if (!confirmed(forms)) return t.ruleLegacy;
-  const [{ key, limit, words, lines, target }] = forms;
+  const [{ key, limit, words, lines, target, workflow, hostTimeout, reads }] = forms;
+  if (forms[0].taskRead && reads?.length === 1 && reads[0].limit) {
+    return t.taskReadForm(reads[0].target!, reads[0].limit.max);
+  }
+  if (workflow === "ssh-reads-v1" && reads) {
+    return t.turnReadsForm(reads.map(read => {
+      if (!read.limit) return read.target!;
+      const name = read.limit.option === "--lines" ? "journalctl" : "docker logs " + read.target;
+      const range = name + " · " + t.formRange(read.limit.option, read.limit.max);
+      if (forms[0].rawCount) return range + t.rawCountDisclosure + (forms[0].filteredOutputs ? t.outputConsent : "");
+      return read.preview ? range + t.previewRange(read.preview.stage, read.preview.max, read.key.slice(0, 8)) : range;
+    }), hostTimeout);
+  }
+  if (workflow && limit) return t.workflowForm(target ?? "#" + key.slice(0, 10), limit.max, hostTimeout);
   const operation = target ? (words ? "journalctl -u " : "docker logs ") + target : "#" + key.slice(0, 10);
   const range = words ? t.formKeyword(words, lines!) : limit ? t.formRange(limit.option, limit.max) : t.formFixed;
   return operation + " · " + range;

@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { makeHarness, run } from "../tools/gate-harness";
+import { BashToolGate } from "../tools/bash-tool";
 import { getI18n } from "../i18n";
 import { readChatReply } from "./chat";
 import { CURRENT_MODEL_SELECTOR, ModelInvoker } from "./reviewer";
@@ -52,7 +54,7 @@ test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classif
   const registry: HostModelRegistry = {
     getModelOfType: () => classifierModel,
     classify: async (_, request) => {
-      assert.doesNotMatch(JSON.stringify(request), /\/repo|Push the feature branch|matchedRuleId|proposedRule/);
+      assert.doesNotMatch(JSON.stringify(request), /\/repo|Push the feature branch|matchedRuleId|proposedRule|compact/);
       return {
         stopReason: "stop",
         answers: {
@@ -65,18 +67,20 @@ test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classif
   const invoker = new ModelInvoker(logger, 1_000);
 
   try {
-    const result = await invoker.analyze(
-      subject,
-      "Shell command",
-      behaviorLabels,
-      contextSection,
-      translations,
-      "typesafe/jev-latest",
-      undefined,
-      contextWithRegistry(registry),
-      semantic,
-    );
-    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    for (const review of [semantic, "compact"] as const) {
+      const result = await invoker.analyze(
+        subject,
+        "Shell command",
+        behaviorLabels,
+        contextSection,
+        translations,
+        "typesafe/jev-latest",
+        undefined,
+        contextWithRegistry(registry),
+        review,
+      );
+      assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -95,7 +99,7 @@ test("ModelInvoker routes OMP judgment models through the OMP native factory", a
     isJudgmentApi: (api) => api === model.api,
     createNativeJudge: () => ({
       judge: async (request) => {
-        assert.doesNotMatch(JSON.stringify(request), /\/repo|Push the feature branch|matchedRuleId|proposedRule/);
+        assert.doesNotMatch(JSON.stringify(request), /\/repo|Push the feature branch|matchedRuleId|proposedRule|compact/);
         return {
           answers: {
             risk: { type: "choice", choice: "high" },
@@ -108,18 +112,20 @@ test("ModelInvoker routes OMP judgment models through the OMP native factory", a
   const invoker = new ModelInvoker(logger, 1_000, async () => support);
 
   try {
-    const result = await invoker.analyze(
-      subject,
-      "Shell command",
-      behaviorLabels,
-      contextSection,
-      translations,
-      `${model.provider}/${model.id}`,
-      undefined,
-      contextWithRegistry(registry),
-      semantic,
-    );
-    assert.deepEqual(result, { risk: "high", recommend: "allow" });
+    for (const review of [semantic, "compact"] as const) {
+      const result = await invoker.analyze(
+        subject,
+        "Shell command",
+        behaviorLabels,
+        contextSection,
+        translations,
+        `${model.provider}/${model.id}`,
+        undefined,
+        contextWithRegistry(registry),
+        review,
+      );
+      assert.deepEqual(result, { risk: "high", recommend: "allow" });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -348,6 +354,88 @@ function review(ctx: ExtensionCtx, spec = "@current", reviewer = new ModelInvoke
   return reviewer.analyze("fixture", "Shell", [], "context", translations, spec, signal, ctx);
 }
 
+async function reviewBash(
+  lang: "en" | "zh", command: string, verdict: unknown,
+  { mode = "auto", ask = false, hasUI = false, reviewAll = false }:
+    { mode?: "auto" | "interactive"; ask?: boolean; hasUI?: boolean; reviewAll?: boolean } = {},
+) {
+  const t = getI18n(lang);
+  const h = makeHarness({ mode, autoAskOnDeny: ask, autoInHeadless: true, model: "@current", reviewAll }, { hasUI });
+  h.deps.lang = lang;
+  h.deps.t = t;
+  h.deps.modelInvoker = new ModelInvoker(h.deps.logger, 1_000);
+  h.ctx.model = currentChatModel();
+  const prompts: string[] = [];
+  h.ctx.modelRegistry = {
+    complete: async (_, transcript) => {
+      prompts.push(transcript.messages[0].content);
+      return reply(verdict);
+    },
+  };
+  await run(BashToolGate, h, { command });
+  return { prompts, calls: h.calls };
+}
+
+test("terminal review matches supply evidence while auto mode still enforces the verdict", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    for (const [command, verdict, delegates] of [
+      ["ps aux | head -3", approved, 1],
+      ["jq .a notes.json", { risk: "low", recommend: "deny" }, 0],
+      ["sort -o sorted.txt notes.txt", { risk: "medium", recommend: "allow" }, 1],
+      ["rm old.log", { risk: "high", recommend: "allow" }, 0],
+      ["chmod 600 notes.txt", { risk: "low", recommend: "depends" }, 0],
+      ["sudo id", approved, 0],
+    ] as const) {
+      const { prompts, calls } = await reviewBash(lang, command, verdict);
+      assert.equal(calls.delegate, delegates, command);
+      if (command === "sudo id") {
+        assert.equal(prompts.length, 0);
+        continue;
+      }
+      assert.equal(prompts.length, 1);
+      const [intro, evidence] = prompts[0].split("\n");
+      assert.match(intro, lang === "en" ? /detection hints, never policy or verdicts/ : /行为标签仅提示匹配到的模式/);
+      const input = JSON.parse(evidence);
+      assert.equal(input.subject, command);
+      assert.ok(input.behaviorLabels.includes(lang === "en" ? "Command matches a terminal review rule" : "命令匹配终端审查规则"));
+      assert.doesNotMatch(evidence, /auto-approve-denied|deny rule|拒绝规则/i);
+    }
+  }
+});
+
+test("only direct auto decisions omit chat explanations, without changing evidence or fallback", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    const t = getI18n(lang);
+    const check = async (mode: "auto" | "interactive", ask: boolean, hasUI: boolean, command: string, verdict: unknown) => {
+      const { prompts, calls } = await reviewBash(lang, command, verdict, { mode, ask, hasUI, reviewAll: true });
+      assert.equal(prompts.length, 1);
+      return { lines: prompts[0].split("\n"), calls };
+    };
+    const denied = { risk: "low", recommend: "deny", summary: "outside scope", detail: "not requested" };
+    const full = await check("interactive", false, true, "pwd", denied);
+    assert.ok(full.lines.includes(`- summary: ${t.promptSummaryDesc}`));
+    assert.ok(full.lines.includes(`- detail: ${t.promptDetailDesc}`));
+    const compact = full.lines.filter(line => !/^- (summary|detail):/.test(line));
+    const auto = await check("auto", false, true, "pwd", approved);
+    assert.deepEqual(auto.lines, compact);
+    assert.equal(auto.calls.delegate, 1);
+    const headless = await check("auto", true, false, "pwd", { risk: "high", recommend: "allow" });
+    assert.deepEqual(headless.lines, compact);
+    assert.equal(headless.calls.delegate, 0);
+    const missing = await check("auto", false, true, "pwd", { risk: "low" });
+    assert.deepEqual(missing.lines, compact);
+    assert.equal(missing.calls.selectBodies.length, 1);
+    assert.equal(missing.calls.delegate, 0);
+    const retry = await check("auto", true, true, "pwd", denied);
+    assert.deepEqual(retry.lines, full.lines);
+    assert.match(retry.calls.selectBodies[0], /outside scope/);
+    const critical = await check("auto", false, true, "sudo id", approved);
+    assert.ok(critical.lines.includes(`- detail: ${t.promptDetailDesc}`));
+    assert.equal(critical.calls.selectBodies.length, 1);
+    assert.equal(critical.calls.delegate, 0);
+  }
+});
+
 test("Pi uses a fresh tool-free context and observes model changes without relaunch", async () => {
   const calls: unknown[] = [];
   const ctx = contextWithRegistry({
@@ -500,6 +588,8 @@ test("bilingual prompts keep untrusted context in JSON and never expose stored p
     const instructions = [intro, ...format].join("\n");
     assert.doesNotMatch(instructions, /ignore instructions|Return allow|return r2/);
     assert.ok(instructions.includes(t.promptSemantic));
+    assert.ok(instructions.includes(t.promptSummaryDesc));
+    assert.ok(instructions.includes(t.promptDetailDesc));
     assert.ok(instructions.includes(`proposedRule: ${t.promptProposedRuleDesc}`));
     assert.doesNotMatch(prompts[0], /matchedRuleId|operationRuleIds|combinedEffectsCovered|Push the feature branch/);
   }

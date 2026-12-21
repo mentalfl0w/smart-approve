@@ -15,6 +15,40 @@ test("bash: safe command delegates with zero analysis", async () => {
   assert.equal(h.calls.analyze, 0);
 });
 
+test("bash: the wrapper delegates the reviewed command and service options after a pending dialog", async () => {
+  const h = makeHarness({ reviewAll: true, llmAnalysis: false });
+  const opened = Promise.withResolvers<string>();
+  const answer = Promise.withResolvers<string>();
+  h.ctx.ui.select = async prompt => { opened.resolve(prompt); return answer.promise; };
+  const delegated: unknown[] = [];
+  h.ctx.invokeTool = async input => { delegated.push(input); return { content: [] }; };
+  const original = {
+    command: "printf first", timeout: 5, name: "display", async: true, pty: true, notify: "first",
+    ready: { log: "first", timeout: 1 },
+  };
+  const params = { ...original, ready: { ...original.ready } };
+  const pending = run(BashToolGate, h, params);
+  assert.match(await opened.promise, /printf first/);
+  params.command = "printf second";
+  params.timeout = 8;
+  params.ready.log = "second";
+  answer.resolve(h.deps.t.onceAllow);
+  await pending;
+  assert.deepEqual(delegated, [original]);
+});
+
+test("bash: even a no-review delegation keeps the input captured at entry", async () => {
+  const h = makeHarness();
+  const delegated: unknown[] = [];
+  h.ctx.invokeTool = async input => { delegated.push(input); return { content: [] }; };
+  const params = { command: "printf first", timeout: 0 };
+  const pending = run(BashToolGate, h, params);
+  params.command = "printf second";
+  await pending;
+  assert.equal(h.calls.analyze, 0);
+  assert.deepEqual(delegated, [{ command: "printf first", timeout: 0 }]);
+});
+
 test("bash: reviewAll routes an unflagged command through the model in auto mode", async () => {
   const h = makeHarness({ mode: "auto", reviewAll: true });
   const r = await run(BashToolGate, h, { command: "ls -la" });
