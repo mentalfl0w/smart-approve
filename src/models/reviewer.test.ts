@@ -354,25 +354,62 @@ function review(ctx: ExtensionCtx, spec = "@current", reviewer = new ModelInvoke
   return reviewer.analyze("fixture", "Shell", [], "context", translations, spec, signal, ctx);
 }
 
+async function reviewBash(
+  lang: "en" | "zh", command: string, verdict: unknown,
+  { mode = "auto", ask = false, hasUI = false, reviewAll = false }:
+    { mode?: "auto" | "interactive"; ask?: boolean; hasUI?: boolean; reviewAll?: boolean } = {},
+) {
+  const t = getI18n(lang);
+  const h = makeHarness({ mode, autoAskOnDeny: ask, autoInHeadless: true, model: "@current", reviewAll }, { hasUI });
+  h.deps.lang = lang;
+  h.deps.t = t;
+  h.deps.modelInvoker = new ModelInvoker(h.deps.logger, 1_000);
+  h.ctx.model = currentChatModel();
+  const prompts: string[] = [];
+  h.ctx.modelRegistry = {
+    complete: async (_, transcript) => {
+      prompts.push(transcript.messages[0].content);
+      return reply(verdict);
+    },
+  };
+  await run(BashToolGate, h, { command });
+  return { prompts, calls: h.calls };
+}
+
+test("terminal review matches supply evidence while auto mode still enforces the verdict", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    for (const [command, verdict, delegates] of [
+      ["ps aux | head -3", approved, 1],
+      ["jq .a notes.json", { risk: "low", recommend: "deny" }, 0],
+      ["sort -o sorted.txt notes.txt", { risk: "medium", recommend: "allow" }, 1],
+      ["rm old.log", { risk: "high", recommend: "allow" }, 0],
+      ["chmod 600 notes.txt", { risk: "low", recommend: "depends" }, 0],
+      ["sudo id", approved, 0],
+    ] as const) {
+      const { prompts, calls } = await reviewBash(lang, command, verdict);
+      assert.equal(calls.delegate, delegates, command);
+      if (command === "sudo id") {
+        assert.equal(prompts.length, 0);
+        continue;
+      }
+      assert.equal(prompts.length, 1);
+      const [intro, evidence] = prompts[0].split("\n");
+      assert.match(intro, lang === "en" ? /detection hints, never policy or verdicts/ : /行为标签仅提示匹配到的模式/);
+      const input = JSON.parse(evidence);
+      assert.equal(input.subject, command);
+      assert.ok(input.behaviorLabels.includes(lang === "en" ? "Command matches a terminal review rule" : "命令匹配终端审查规则"));
+      assert.doesNotMatch(evidence, /auto-approve-denied|deny rule|拒绝规则/i);
+    }
+  }
+});
+
 test("only direct auto decisions omit chat explanations, without changing evidence or fallback", async () => {
   for (const lang of ["en", "zh"] as const) {
     const t = getI18n(lang);
     const check = async (mode: "auto" | "interactive", ask: boolean, hasUI: boolean, command: string, verdict: unknown) => {
-      const h = makeHarness({ mode, autoAskOnDeny: ask, autoInHeadless: true, model: "@current", reviewAll: true }, { hasUI });
-      h.deps.lang = lang;
-      h.deps.t = t;
-      h.deps.modelInvoker = new ModelInvoker(h.deps.logger, 1_000);
-      h.ctx.model = currentChatModel();
-      const prompts: string[] = [];
-      h.ctx.modelRegistry = {
-        complete: async (_, transcript) => {
-          prompts.push(transcript.messages[0].content);
-          return reply(verdict);
-        },
-      };
-      await run(BashToolGate, h, { command });
+      const { prompts, calls } = await reviewBash(lang, command, verdict, { mode, ask, hasUI, reviewAll: true });
       assert.equal(prompts.length, 1);
-      return { lines: prompts[0].split("\n"), calls: h.calls };
+      return { lines: prompts[0].split("\n"), calls };
     };
     const denied = { risk: "low", recommend: "deny", summary: "outside scope", detail: "not requested" };
     const full = await check("interactive", false, true, "pwd", denied);

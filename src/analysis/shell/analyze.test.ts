@@ -35,6 +35,28 @@ test("legacy high-risk executables stay reviewable without forced confirmation",
   }
 });
 
+test("review labels preserve the trigger without assuming a risk level, signal or Git effect", () => {
+  for (const [command, id, unsupported] of [
+    ["curl --version", "high-risk-executable", /high.risk|高风险/i],
+    ["ssh -V", "high-risk-executable", /high.risk|高风险/i],
+    ["kill -0 $$", "force-kill", /SIGKILL|强杀/],
+    ["kill -15 1234", "force-kill", /SIGKILL|强杀/],
+    ["git config --global --get user.name", "git-config-global", /change|改/],
+    ["git checkout -- README.md", "git-checkout-discard", /discard all|所有/],
+    ["git restore --staged README.md", "git-restore-discard", /discard worktree|丢工作区/],
+    ["git rebase --show-current-patch", "git-rebase", /rewrite history|重写历史/],
+    ["git push origin :refs/tags/v1", "git-push-colon-ref", /branch|分支/],
+    ["pip uninstall demo", "pkg-global-uninstall", /global|全局/i],
+  ] as const) {
+    const result = analyzeCommand(command);
+    const index = result.behaviors.indexOf(id);
+    assert.ok(index >= 0, command);
+    assert.equal(result.requiresUserApproval, false, command);
+    for (const label of Object.values(result.labels[index])) assert.doesNotMatch(label, unsupported, command);
+  }
+  assert.ok(analyzeCommand("kill -9 1234").behaviors.includes("force-kill"));
+});
+
 test("textual sudo in data stays safe while sudo launches require approval", () => {
   for (const command of ["echo 'sudo id'", "printf '%s\\n' 'sudo id'"]) {
     const result = analyzeCommand(command);
