@@ -100,6 +100,7 @@ export async function reviewSuggestion(
       example = { command, form: inspection.form };
     }
     if (example.form.words) return ctx.ui.notify?.(t.wordsSessionOnly, "warning");
+    if (example.form.workflow) return ctx.ui.notify?.(t.workflowSessionOnly, "warning");
     const details = [location(t, level, project, undefined, "."), t.ruleModel(suggestion.model),
       t.fixedScope(suggestion.scope), describeForms(t, [example.form]), JSON.stringify(example.command)].join("\n");
     const text = await confirm(details, draft?.trim() === suggestion.activity ? undefined : draft);
@@ -156,6 +157,7 @@ export async function handleRuleCommand(
       let level = source.level;
       if (action === "promote") {
         if (source.forms[0].words) return ctx.ui.notify?.(t.wordsSessionOnly, "warning");
+        if (source.forms[0].workflow) return ctx.ui.notify?.(t.workflowSessionOnly, "warning");
         if (level === "global") return ctx.ui.notify?.(t.ruleAlreadyGlobal, "info");
         if (level === "session" && (!project || source.project !== project)) {
           return ctx.ui.notify?.(t.ruleOutsideProject, "warning");

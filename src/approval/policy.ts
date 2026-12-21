@@ -1,6 +1,13 @@
 import type { RiskAnalysis } from "../types";
 import type { SmartApproveConfig } from "../runtime/config";
 
+// This is the longest permitted lifetime. The call must still qualify.
+export function logReview(config: SmartApproveConfig): "normal" | "turn" | "task" {
+  if (config.requireTurnApprovalForLogs === true) return "turn";
+  if (config.taskScopedApprovals !== true) return "normal";
+  return config.mode === "interactive" && !config.reviewAll ? "task" : "turn";
+}
+
 export type NoUIReason = "mandatory" | "interactive" | "headless-disabled";
 
 type ReviewPlan =

@@ -8,6 +8,9 @@ import { NativeDecisionProtocol, type NativeDecisionInput } from "./native-decis
 import { OmpNativeJudgeDecisionAdapter, type OmpNativeJudgmentSupportLoader } from "./omp-native-judge-adapter";
 import { PiClassifierDecisionAdapter } from "./pi-classifier-adapter";
 
+/** Omit for ordinary reviews that may need a human-readable explanation. */
+export type ChatReview = "compact" | SemanticReview;
+
 export const CURRENT_MODEL_SELECTOR = "@current";
 
 /** Check host capabilities without loading credentials or resolving a model. */
@@ -45,7 +48,7 @@ export class ModelInvoker {
     model: string,
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
-    semantic?: SemanticReview,
+    review?: ChatReview,
   ): Promise<RiskAnalysis | null> {
     const registry = ctx?.modelRegistry;
     if (!registry || !ctx) return null;
@@ -63,7 +66,9 @@ export class ModelInvoker {
         const omp = await this.omp.tryAnalyze(registry, spec, input, t, requestSignal, live);
         if (omp.matched) return omp.analysis;
         if (requestSignal.aborted) return null;
-        const prompt = chatPrompt(input, t, semantic);
+        const compact = review === "compact";
+        const semantic = compact ? undefined : review;
+        const prompt = chatPrompt(input, t, compact, semantic);
         return completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, semantic);
       });
     } catch {
@@ -74,16 +79,15 @@ export class ModelInvoker {
 }
 
 /** Keep all user-controlled evidence inside one JSON value, separate from the verdict format. */
-function chatPrompt(input: NativeDecisionInput, t: I18n, semantic?: SemanticReview): string {
+function chatPrompt(input: NativeDecisionInput, t: I18n, compact: boolean, semantic?: SemanticReview): string {
   const lines = [
     semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
     JSON.stringify(semantic ? { ...input, scope: semantic.scope, operations: semantic.operations } : input),
     t.promptOutput,
     '- risk: "low" | "medium" | "high"',
     `- recommend: ${t.promptRecommendDesc}`,
-    `- summary: ${t.promptSummaryDesc}`,
-    `- detail: ${t.promptDetailDesc}`,
   ];
+  if (!compact) lines.push(`- summary: ${t.promptSummaryDesc}`, `- detail: ${t.promptDetailDesc}`);
   if (semantic) {
     if (semantic.suggestWords) lines.push(`- suggestedWords: ${t.promptWords}`);
     lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`, `- activity: ${t.promptActivityDesc}`);

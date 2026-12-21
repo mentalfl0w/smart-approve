@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import smartApprove from "../index";
 import { detectLang, getI18n } from "../i18n";
-import { builtin, makeContext, makeHost, withTemporaryHome } from "../testing/host";
+import { testBranch, builtin, makeContext, makeHost, withTemporaryHome } from "../testing/host";
 import { commandForm } from "./command-form";
 import { inspectCommand } from "./semantic-scope";
 import { ruleFamilies } from "./rule-types";
@@ -1495,5 +1495,69 @@ test("a confirmed scope works with analysis off but cannot authorize a headless 
     assert.equal((await h.run(similar)).isError, true);
     assert.deepEqual(h.host.delegated, [{ command: original }, { command: similar }]);
     assert.equal(h.prompts.length, 0);
+  });
+});
+
+test("the rules command shows the confirmed pipeline range and keeps reviewer advice out of it", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const branch = testBranch();
+    Object.assign(h.ctx.sessionManager!, branch);
+    await h.host.handlers.get("input")![0]({}, h.ctx);
+    branch.append();
+    const list = h.ctx.ui.select;
+    const command = (n: number) => `ssh ops@node-a.invalid 'docker logs --tail ${n} web | wc -l'`;
+    h.ctx.ui.select = async (_, labels) => labels.find(label => label === t.workflowAllow(50));
+    assert.ok(!(await h.run(command(50))).isError);
+    h.ctx.ui.select = list;
+    const summary = await h.manage("rules");
+    assert.ok(summary.includes(t.workflowForm("web", 50)) && summary.includes("ops@node-a.invalid"));
+    assert.ok(!summary.includes("Inspect services on server01"));
+    assert.equal(await h.manage("promote r1"), t.workflowSessionOnly);
+    h.ctx.ui.select = async () => t.deny;
+    assert.ok(!(await h.run(command(10))).isError);
+    assert.ok((await h.run(command(51))).isError);
+    assert.equal(h.prompts.length, 2);
+    assert.ok(!h.prompts[1].includes(t.scopeExceeded("--tail", 51, 50)));
+    await h.manage("revoke r1");
+    assert.ok((await h.run(command(10))).isError);
+    assert.equal(fs.existsSync(path.join(home, ".omp/agent/smart-approve-rules.json")), false);
+  });
+});
+
+test("tree navigation and compaction expire ranges even if the original leaf returns", async () => {
+  for (const event of ["session_tree", "session_compact"]) {
+    await withTemporaryHome(async home => {
+      const h = await setup(home);
+      const branch = testBranch();
+      Object.assign(h.ctx.sessionManager!, branch);
+      await h.host.handlers.get("input")![0]({}, h.ctx);
+      branch.append();
+      h.ctx.ui.select = async () => t.workflowAllow(50);
+      const count = (n: number) => h.run(`ssh ops@node-a.invalid 'docker logs --tail ${n} web | wc -l'`);
+      await count(50);
+      await h.host.handlers.get(event)![0]({}, h.ctx);
+      h.ctx.ui.select = async () => t.deny;
+      assert.ok((await count(10)).isError);
+      assert.equal(h.host.delegated.length, 1);
+    });
+  }
+});
+
+test("only a delivered user message cancels an approval when the SDK omits input", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const deliver = (role: string) => h.host.handlers.get("message_start")![0]({ message: { role } }, h.ctx);
+    const command = "ssh ops@node-a.invalid 'docker ps'";
+    for (const role of ["user", "assistant", "toolResult"]) {
+      h.ctx.ui.select = async () => {
+        await deliver(role);
+        return role === "user" ? t.exactSession : t.onceAllow;
+      };
+      const result = await h.run(command);
+      if (role === "user") assert.deepEqual(result.details, { aborted: true });
+    }
+    assert.equal(h.prompts.length, 3);
+    assert.equal(h.host.delegated.length, 2);
   });
 });

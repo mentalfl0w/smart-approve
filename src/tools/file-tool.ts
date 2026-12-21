@@ -3,7 +3,7 @@ import type { ToolCallEvent, ExtensionCtx } from "../types";
 import type { ProtectedPathMatcher } from "../analysis/paths";
 import { inspectWrite, describePath } from "../analysis/write-scope";
 import { reviewPlan, usesModel } from "../approval/policy";
-import { sessionIdOf } from "../runtime/session";
+import { reviewSignal, sessionIdOf } from "../runtime/session";
 import { ApprovalFlow, type ApprovalDeps } from "../approval/flow";
 
 function collectProtectedTargets(event: ToolCallEvent): string[] {
@@ -99,6 +99,11 @@ export class FileToolGate {
     event: ToolCallEvent,
     ctx: ExtensionCtx,
   ): Promise<void | { block: true; reason: string }> {
+    const life = this.deps.lifetimes;
+    const linked = life?.linked(ctx);
+    const parent = linked ? life?.taskGuard(ctx) : undefined;
+    if (linked && !parent?.signal) return { block: true, reason: "(aborted)" };
+    if (parent?.delegateLogsOnly) return { block: true, reason: this.deps.t.delegateLogsOnly };
     const config = this.deps.config;
     const cwd = ctx.cwd || process.cwd();
     const writes = collectProtectedTargets(event)
@@ -132,6 +137,10 @@ export class FileToolGate {
     const outcome = await this.approvalFlow.decide(
       {
         toolName: event.toolName,
+        taskChanged: linked ? () => {
+          const current = life?.taskGuard(ctx);
+          return !current?.signal || !!current.delegateLogsOnly;
+        } : undefined,
         label: system ? t.systemSensitivePathLabel : t.protectedPathLabel,
         subjectLabel: t.filePath,
         promptSubject: () => formatProtectedReviewSubject(event, targets, change, t),
@@ -148,12 +157,13 @@ export class FileToolGate {
         manualReview: system ? "critical" : pathOnly ? "path-only" : undefined,
       },
       ctx,
-      ctx.signal,
+      reviewSignal(ctx.signal, parent?.signal),
     );
-    if (outcome.allowed) return;
+    const result = outcome.allowed ? outcome.commit?.() : outcome.result;
+    if (!result) return;
     return {
       block: true,
-      reason: outcome.result.content[0]?.text || t.userDenied(targetLabel),
+      reason: result.content[0]?.text || t.userDenied(targetLabel),
     };
   }
 }

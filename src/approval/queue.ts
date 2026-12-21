@@ -12,6 +12,7 @@ export async function inReviewTurn<T>(
   key: string,
   signal: AbortSignal | undefined,
   review: () => Promise<T>,
+  untilDispatch?: () => Promise<void> | undefined,
 ): Promise<T> {
   const turns = pending.get(owner) ?? new Map<string, Promise<void>>();
   pending.set(owner, turns);
@@ -29,6 +30,6 @@ export async function inReviewTurn<T>(
     // The caller checks cancellation, session and target identity after waiting.
     return await review();
   } finally {
-    done.resolve();
+    done.resolve(untilDispatch?.());
   }
 }

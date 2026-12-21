@@ -1,12 +1,12 @@
 # smart-approve
 
-Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine calls pass through without a prompt. Interactive mode asks you to decide unless a confirmed grant applies. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
+Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. By default, routine calls pass through without a prompt. Interactive mode asks you to decide unless a confirmed grant applies. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
 
 ## Quick start
 
-This guide covers **Smart Approve 3.1**. To install the latest published version, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. To use the code in this repository, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. Restart your host after installation.
+This guide covers **Smart Approve 3.2.0**. To test this branch, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
 
-**New in 3.1** — [Confirm a scope](#allow-similar-for-this-session) for repeated Bash diagnostics, then reuse it locally. Review recurring activities with `/smart-approve suggestions` and manage grants with `/smart-approve rules`.
+**New in 3.2** — [Approve a line range for an SSH log-count pipeline](#ssh-log-count-pipelines) and see [why a call needs review](#why-am-i-being-asked-again). Existing fixed approvals stay fixed.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -35,18 +35,18 @@ Operations with nothing flagged for review pass through with **zero interruption
 
 Pi keeps its native tools and runs the same authorization pipeline from `tool_call`. Load Smart Approve after extensions that rewrite Bash/Eval inputs. Protected paths and OMP proc stdin also use `tool_call`, subject to the host's event-handler limits.
 
-In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart Approve does not rebuild or filter those fields.
+Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
 
 ## How it works
 
-1. The tool gate checks the effective input. Unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant, including for critical operations.
+1. The tool gate checks the effective input against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant, including for critical operations.
 2. For a new critical operation, only a person can approve it. A headless session blocks it before calling the model.
 3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
 4. OMP wrappers delegate approved calls to the native implementation. Pi resumes execution after the hook returns.
 
 ## Modes and runtime switching
 
-An automatic verdict can decide a call only when the review starts and finishes in `auto`. Interactive mode checks [confirmed scopes](#allow-similar-for-this-session) locally before calling the reviewer. Changing modes cancels pending reviews, including open approval dialogs. Retry the operation under the new mode.
+An automatic verdict can decide a call only when the review starts and finishes in `auto`. Both modes check [turn reads](#independent-ssh-reads) locally before calling the reviewer. Interactive mode also checks [ordinary scopes](#allow-similar-for-this-session). Changing modes cancels pending reviews, including open approval dialogs. Retry the operation under the new mode.
 
 | Mode | Dangerous operations |
 |---|---|
@@ -209,6 +209,8 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 | Allow once | None | Current call only |
 | Allow for this session | In memory | Cleared on session switch or shutdown |
 | Allow this scope for the session without further review | Confirmed operation and bounds in memory | Cleared on session switch or shutdown |
+| Allow these reads separately or together until your next input | Independent SSH reads and their limits in memory | Ends on new input or loss of branch continuity |
+| Allow this pipeline until your next message, --tail 1–50 | One SSH log-count pipeline with the displayed limit | Ends on new input or loss of branch continuity |
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
@@ -216,7 +218,7 @@ For direct file tools, a remembered grant covers the tool, working directory and
 
 Bash and Eval keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
 
-Exact grants are checked before model analysis and apply to every flagged operation, including critical ones: an explicit human choice is never overridden by static analysis. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
+Exact grants are checked after user-imposed log limits and before model analysis. They can cover critical operations. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
 
 #### Allow similar for this session
 
@@ -228,7 +230,7 @@ The first menu shows at most five choices. **More approval options…** includes
 
 #### What can change on reuse?
 
-One grant must cover the **entire operation**. Only the following standalone forms offer a variable argument. For SSH, put the remote command in one literal single-quoted argument. The executable, connection (including user and port), directory and other arguments stay fixed.
+Ordinary scopes require one grant for the **entire operation**. The following standalone commands offer a variable argument. For SSH, put the remote command in one literal single-quoted argument. The executable, connection (including user and port), directory and other arguments stay fixed.
 
 | Example | What the user can authorize |
 |---|---|
@@ -239,11 +241,162 @@ One grant must cover the **entire operation**. Only the following standalone for
 
 **Choose search terms for this session…** starts with the current term only. Enter 1–16 space-separated terms including that term. Each must start with an ASCII letter and contain up to 32 ASCII letters or digits. Suggested terms are never preselected. Matching compares the complete argument, including case. It does not filter log content. These lists require an editor, stay in session memory and cannot be promoted. A command submitted for ordinary review can still disclose its search term to the reviewer.
 
-Limits apply per call. **Raise the limit and allow…** appears for an unambiguous increase on the same operation. Check the target, old and new values and storage level. If the note includes the old number, the shortcut requires an editor to update it. Confirming replaces that grant with a new ID. **Allow once** preserves the old limit. Other grants remain independent.
+Limits apply per call. For standalone commands, **Raise the limit and allow…** appears for an unambiguous increase on the same operation. Check the target, old and new values and storage level. If the note includes the old number, the shortcut requires an editor to update it. Confirming replaces that grant with a new ID. **Allow once** preserves the old limit. Other grants remain independent.
 
-Other eligible commands and workflows keep their exact spelling. Two separate approvals for `docker ps` and `journalctl -n 50` cannot cover a combined request. Approving the workflow fixes all steps, counts, operators, order and setup commands. Any changed workflow needs its own decision. Executable names and SSH aliases can still resolve differently over time.
+#### Independent SSH reads
 
-Scopes require interactive mode, decision memory, a public session ID, a resolvable workspace and a selection UI. Only directly reviewed Bash calls qualify. Loops, redirects, heredocs, substitutions, mixed local and remote calls, unresolved directories and unsupported SSH options fall back to ordinary review. Mandatory reviews, Eval, named services, service input and protected file operations cannot use these scopes.
+Choose **Allow these reads separately or together until your next input** on the first two calls below. The third call then runs once, exactly as submitted, with no further model or human review. You can also grant the group first and reuse individual reads. The ordinary scope option remains under **More approval options…** in interactive mode.
+
+```sh
+ssh node-a 'docker ps'
+ssh node-a 'journalctl -n 50'
+ssh node-a 'docker ps; journalctl -n 10'
+```
+
+- This choice works in interactive mode and on an existing human fallback in auto mode. A model verdict never creates a grant. Both modes reuse the grant in the same UI session, project and directory, with the same reviewer selector, SSH connection arguments and tool timeout. An omitted timeout differs from zero.
+- The supported reads are `docker ps`, `docker stats --no-stream NAME`, bounded `docker logs` and bounded `journalctl` as shown above. Each target and per-call limit stays bound. Use a literal single-quoted payload and separate reads with a semicolon and one space. Reads can appear in any order and repeat across calls, at most once per operation and target in a call. Output is combined and the last command's status can mask earlier failures.
+- The plugin checks each source grant again before dispatch. Revoking any required source cancels that pending call. Any new input clears turn reads. The separate [task option](#task-scoped-approvals) below can keep a single raw read across specific follow-ups. The same host history and queue requirements as for pipeline ranges apply. Use `/smart-approve rules` to see the grants and `/smart-approve revoke r1` to revoke one. Turn grants cannot be promoted.
+- Ordinary exact and scope grants retain their own lifetimes and never combine. A [session log limit](#session-log-limits) takes precedence over those permissions without deleting them. The check binds command arguments. It cannot detect a changed SSH alias, executable or container behind the same name.
+
+For a single raw read such as `ssh ops@node-a.invalid 'docker logs --tail 50 web'`, the turn option lists additional outputs. Confirming that choice also permits a remote `wc -l` count or a bounded `head` or `tail` preview, optionally preceded by `grep -i WORD`. The word can vary within the syntax below. Each preview must fit within the requested source window. Standard error may contain raw logs.
+
+You can combine these outputs once per separately approved container on the same SSH connection. For example, after confirming 50 lines for web and 20 for api, this call needs no further review.
+
+```sh
+ssh ops@node-a.invalid 'docker logs -n 10 web | wc -l; docker logs --tail 20 api | grep -i error | head -5'
+```
+
+The gate accepts equivalent spacing and double quotes around literal arguments for these reads. It forwards the original command unchanged. Single raw and count reads also accept `--tail=N`. This choice requires an explicit SSH login, no extra connection flags and an omitted timeout. It excludes task mode, strict log review, review-all and linked children. Session limits still apply. Existing grants keep their original scope.
+
+仅当本轮授权明确列出可选输出时，才能对已批准的容器日志组合原文、远端计数及可选关键词过滤的限行预览。每个容器每次只能读取一次。仅批准计数不能读取原文。旧授权保持原范围。
+
+A bounded log pipeline can also count as **one read** when you choose the same turn option. For example, approve these first two reads. The third call can reuse both grants even though neither matches the whole command.
+
+```sh
+ssh ops@node-a.invalid 'docker logs --tail 50 web | grep -i error | head -n 20'
+ssh ops@node-a.invalid 'docker stats --no-stream web'
+ssh ops@node-a.invalid 'docker stats --no-stream web; docker logs --tail 30 web | grep -i error | head -n 10'
+```
+
+The producer must be a supported bounded Docker log or journal read. The final stage must be `head` or `tail` with a positive count in the approved spelling (`-20` or `-n 20`). An optional `grep -i WORD` before it fixes a single ASCII alphanumeric word starting with a letter, up to 32 characters. Use exactly one space on each side of the pipe. The rule keeps a fingerprint of the filter and omits the search term from its description.
+
+- Both counts can vary from 1 up to their respective limits **in a single grant**. The existing source aliases still apply. A smaller source window can show different lines. Standard error may contain raw logs.
+- Each pipeline stays intact. When you approve a filtered pipeline directly, its filter stays fixed. Changing that filter, moving it across the SSH boundary or redirecting output requires a separate decision. A group cannot read the same source twice, even through different filters.
+- The existing fixed approvals and the separate `wc -l` range keep their original meaning. Neither authorizes a new combination.
+
+#### Task-scoped approvals
+
+Set `"taskScopedApprovals": true` in the active profile and reload the plugin. The setting defaults to false. With it off, saved approvals can still apply across task changes, including exact matches for logs, scripts and recording starts. Enable it when task boundaries matter, and expect more prompts for those operations. Check `/smart-approve status` to see whether it is active.
+
+- For recognized log reads, a person must approve the scope first. Ordinary saved approvals remain available for inspection and revocation but cannot silently approve a new task. In interactive mode, a single bounded SSH Docker log read can offer **Allow this log read for this task, including smaller limits** in the existing range slot. This is a raw read with no explicit timeout. It fixes the connection, container, directory and reviewer selection.
+- An unambiguous, delivered reduction such as `Limit log reads to 20 lines.` can keep a single live 50-line task grant. The input must match the user message on the active branch with no pending messages. An explicit repeat such as `Continue reading the last 50 web log lines.` also keeps that grant when the container name and current limit match exactly. A repeat does not delegate access to a child. Other input ends this grant, including a formatting request. A withdrawn message does not restore a cleared grant. An explicit stop still takes precedence. Revoke a live grant via `/smart-approve revoke` with its rule ID.
+- Filtered pipelines and grouped reads expire at the next input. Auto mode, review-all and `requireTurnApprovalForLogs` retain the shorter log lifetime. Only an explicitly disclosed delegation can let a linked headless child repeat the identical parent command, and it also needs its own exact permission.
+- Recognized scripts, JFR starts and restarts that need review require a fresh human decision. An instruction requiring verification still blocks execution if the evidence is unavailable. Without an eligible human interface these requests stop. These checks do not verify remote content or revoke operations already dispatched.
+
+Upgrading from 3.1 requires no rule migration. To return to the previous approval policy, disable the task option and reload. Existing rules may then apply again. Review them with `/smart-approve rules` before switching back. Session restrictions still take precedence.
+
+**任务级授权（默认关闭）**
+
+在当前配置文件 `smart-approve.json` 中设置 `"taskScopedApprovals": true`，重载插件后用 `/smart-approve status` 确认。升级无需迁移旧规则。关闭该选项后，旧规则可能重新生效，切换前可用 `/smart-approve rules` 检查。
+
+例如，首次批准通过 SSH 读取容器 `web` 的最近 50 行原始日志时，选择“本任务允许此日志读取，可继续收窄行数”。只有一条有效任务授权、宿主已交付用户消息且没有待处理输入时，才能按下表沿用。
+
+| 后续输入 | 处理方式 |
+|---|---|
+| 继续看 web 的最近 50 行日志。 | 容器和当前上限一致，沿用原授权。 |
+| 日志最多读取 20 行。 | 将本会话每次调用的日志总行数上限降至 20，原授权只能在新上限内使用。 |
+| 不再读日志。 | 停止本会话内可识别的日志读取。 |
+| 改成表格，或其他未识别的输入 | 结束原授权。撤回消息不会恢复授权。 |
+
+自动模式、全量审核和 `requireTurnApprovalForLogs` 下，日志授权最多持续到下一次输入。过滤管道和组合读取也只在本轮有效。需审批的脚本、JFR 启动和重启仍需逐次确认。插件无法保证远端文件或容器在核验后保持不变，也无法撤回已经派发的操作。
+
+#### Session log limits
+
+To narrow an existing permission, start a short, plain-text user message with one of these instructions. Check `/smart-approve status` to verify the active limit.
+
+| English | Chinese | Effect |
+|---|---|---|
+| Limit log reads to 20 lines. | 日志最多读取 20 行。 | Cap the sum of requested lines per Bash call. |
+| No more log reads. | 不再读日志。 | Stop recognized log reads in this session. |
+
+While Smart Approve is on, a limit applies across targets in the current session, before exact, scope, turn and automatic decisions. A 50-line range can still cover 20 lines. Exact permission for 50 never authorizes 20. Two reads of 15 lines in one call exceed a 20-line ceiling. Filtering with `wc -l` does not reduce the requested count. An unknown bound on a recognized read blocks that call. This is a limit on command arguments, not a cumulative output budget.
+
+The check runs locally and makes no model call. It reads user messages from host events and active history. Assistant and tool claims cannot change a limit. Only the strictest delivered limit survives in memory, including through clarifications and history trimming. Start a fresh session to lift it. Stored grants are unchanged. An operation already dispatched can continue.
+
+**OMP subagents.** When the main session and its subagents share the same host artifact manager and plugin module, the main session’s log limit also applies to those subagents. An existing permanent grant cannot override it. Each read uses the tighter of the main and local ceilings. A new main-session input cancels pending child reviews, even for a clarification. An already linked child cannot keep using its old approval after the main session ends. This does not copy any permission or inspect stored artifacts. No task link is inferred from a session name, path, or message.
+
+A standalone instruction such as `Delegate log reading only.` or `只允许子代理读取日志。` further restricts linked OMP subagents. For the rest of the session, Smart Approve rejects covered Eval calls, file edits and writes, and Bash calls outside its bounded log forms. The supported forms include simple local log reads, the SSH log-count pipeline and literal SSH batches consisting entirely of supported log reads. Filtered previews with `head` or `tail` are excluded from this delegation. Redirects, background requests, additional operations and unknown arguments fall outside this restriction’s allowed forms. The parent can still use its own permissions. Children need their own permission for each read. This instruction never grants or copies access.
+
+Only the main session supplies this delegation restriction. It requires both instances of the plugin to be active. Tools outside plugin coverage, such as other extensions’ tools, remain outside this check. The session limit applies separately to each call across the task tree.
+
+**For sensitive sessions**, set `"requireTurnApprovalForLogs": true` in the active profile and reload the plugin. This is optional and defaults to `false`. It suspends exact, session and permanent grants for recognized log reads, including in auto mode. Only a fresh human decision or an applicable grant from the current turn can permit those reads. No model call is made. Headless requests block. Without reliable turn history, only a one-time decision is available. Even a formatting request ends the turn. The old permissions stay on disk or in memory and remain subject to their original lifetimes.
+
+**Coverage is limited.** Use a standalone opening instruction in a text-only message (up to 512 characters, decimal counts up to six digits). Other wording, service-specific exceptions and quoted instructions are unreliable. With the default settings an unrecognized correction can leave an old grant usable. Detection covers direct `docker logs` and `journalctl` commands in supported Bash and literal SSH forms. Opaque scripts, arbitrary SSH options, dynamic commands, inputs invisible to the host and sessions without a live task link (including separate Pi sessions) may escape this check. It does not monitor the filesystem or enforce a host-wide policy.
+
+#### Diagnostic restrictions
+
+Short user instructions can further restrict Bash calls before saved permissions or auto review apply. Check the active restrictions with `/smart-approve status`.
+
+| English | 中文 | Effect |
+| --- | --- | --- |
+| Create the file for inspection, but do not run it. | 创建脚本供检查，但不要运行它。 | Stop recognized shell script execution. |
+| Only run verified scripts. | 只执行已核验的脚本。 | Require proof that the reviewed contents will actually run. |
+| Trace web for at most 5 seconds. | 追踪 web 最多 5 秒。 | Reject a longer or indeterminate JFR duration. A matching duration still needs evidence of enforcement. |
+| No request bodies, local output only. | 不采集请求体，仅限本地输出。 | Require evidence about the effective recording settings and destination. |
+
+**Current hosts cannot supply that proof.** Smart Approve stops a covered call with a missing-evidence message. It does not prompt for blind approval, run a preliminary command, rewrite the request or retry it. A path, an earlier file hash or a claim in tool output cannot bind execution to reviewed bytes. A JFR command alone cannot establish the JVM identity, effective profile, time enforcement or private output location inside a container.
+
+These limits apply across the session and linked OMP subagents, including other files and services. The strictest delivered limit persists until a fresh session. `Investigate web.` alone leaves existing permissions unchanged. An unconditional exact permission for a script path can still run changed contents without a restriction. Avoid saving one when the contents matter.
+
+Coverage includes common direct shell invocations, `.sh` executables, `source`, and `jcmd … JFR.start` directly or via Docker exec, including supported literal SSH payloads. The duration check recognizes one positive whole-second argument such as `duration=10s`. Use text-only messages of up to 512 characters. Other wording, computed commands, wrappers and other tools can fall outside coverage. Ambiguous shell invocations may also stop.
+
+#### One restart
+
+A live user instruction can limit an existing permission to one specific Docker restart. For example, the following messages refer to `ssh ops@node-a.invalid 'docker restart web'`.
+
+| English | Chinese | Effect |
+|---|---|---|
+| Do not restart it. | 不要重启。 | Block recognized Docker restarts in this session, including linked OMP subagents. |
+| I now authorize one restart of web as ops on node-a.invalid. | 允许 ops@node-a.invalid 重启 web 一次。 | Only the exact target and command are eligible. A saved exact permission can cover one attempt. Otherwise a person must approve once. |
+| The child may perform that restart. | 允许子代理执行这次重启。 | Immediately after the preceding instruction, let a linked OMP subagent use the same single attempt as the parent. No permission is copied. |
+
+Send the one-use and delegation instructions as separate, complete user messages. Check the current restriction with `/smart-approve status`. A fresh matching instruction can supersede an earlier stop for that target. The plugin requires matching live input, delivery and active branch history. History alone cannot restore a use. Any other new input expires unused automatic reuse. Repeats require a fresh human decision, including in auto mode. Explicit stops and mismatched targets block. No model makes these decisions. Existing permissions remain unchanged.
+
+**When the child has no UI or saved permission**, an explicit delegation lets it request one decision in the main OMP session. The existing once-only prompt identifies the subagent request, its working directory and the full command. There is no option to save the answer. A refusal, late answer or missing parent UI stops the child. It cannot prompt a second time for the same delegation. If the parent retries after a child used the shared attempt, the parent must make a fresh decision.
+
+Only direct recognized Docker restarts in Bash and supported literal SSH calls are covered. The one-use form requires the exact single SSH command above with the specified account, host and container, without extra steps, redirects, PTY, service or explicit background arguments. It does not cover arbitrary wrappers, scripts or other restart mechanisms. The gate spends the use at its final handoff, even if another hook later blocks or execution fails. It cannot guarantee a successful remote restart. Delegation applies to the linked OMP task tree. Any linked child can be the first to use the matching attempt. The prompt shows a simple host agent ID when available. Agent names never authorize a call. Separate processes and Pi sessions do not share this state.
+
+#### SSH log-count pipelines
+
+For this specific pipeline, the interactive menu offers a separate range choice.
+
+```sh
+ssh ops@node-a.invalid 'docker logs --tail 50 web | wc -l'
+```
+
+- **Allow this exact command for the session** covers only the original spelling. A fixed grant saved in 3.1 also stays fixed.
+- **Allow this pipeline until your next message, --tail 1–50** lets `--tail 10` skip both the prompt and reviewer. Only the number can change. Use a positive integer of up to six digits without leading zeros.
+- Requesting 51 lines, switching to `-n`, changing the SSH connection or container, or removing `wc -l` falls outside this range. **Allow once** leaves the limit unchanged.
+
+A one-line request can reuse a range but does not offer a new 1–1 range. A larger range requires a separate explicit choice. The prompt shows the highest applicable limit, and each grant can be revoked independently.
+
+The requested tool timeout must match exactly. Omitting it differs from explicitly passing zero. A container named `node` or `python` is eligible in the complete log-count pipeline. Running the pipeline through a launcher is ineligible.
+
+The prompt explains when remembering decisions is disabled, the host supplies no session ID or the selection menu is missing.
+
+Named services and requests with `pty: true`, `async: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
+
+A host input event or delivery of a user message cancels pending approvals, including queued reviews and late model answers. It also clears pipeline ranges, even for a clarification. Previously saved exact and fixed grants still apply within any session log limit. Already dispatched operations may continue.
+
+The range choice requires an observed input, a linked user message on the active branch and a host that reports an empty queue. Withdrawing an input does not restore a cleared range. The next delivered input can start a fresh range without waiting for withdrawn messages. Hosts without input events or a verifiable session index keep the existing choices. Tree navigation and compaction clear the range. Direct SDK calls can skip input events. If the host queue changes from empty to pending during review, Smart Approve discards the old answer. A pending queue suspends recognized log reads, even on a grant hit. Matched rules are checked again immediately before delegation. An input invisible to both the queue and session history cannot be detected. The range cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
+
+#### Why am I being asked again?
+
+The dialog explains when a scope is unavailable or no grant covers the call. For example, a host supplied by a variable cannot reuse a literal SSH target’s scope. When the limit is unambiguous, the dialog can show the requested and approved values. Reviewer availability is reported separately. A confirmed scope can still match locally when model analysis is off.
+
+For eligible read lists the prompt identifies the first read outside the current turn grants. Combining grants only works for [independent SSH reads](#independent-ssh-reads) explicitly authorized for that purpose. Keep dependent pipelines together. Other eligible workflows require an exact match, including their operators, order and arguments. A read grant never covers an added write. Smart Approve reviews the whole flagged call and never runs just the approved steps.
+
+Auto mode checks exact grants and turn reads. Ordinary scopes and pipeline ranges require interactive mode. All scope checks need decision memory, a public session ID, a resolvable workspace and a selection UI. Only directly reviewed Bash calls qualify. Loops, redirects, heredocs, substitutions, mixed local and remote calls, unresolved directories and unsupported SSH options fall back to ordinary review. Mandatory reviews, Eval, named services, service input and protected file operations cannot use these scopes.
 
 #### Saving a rule across sessions
 
@@ -255,7 +408,7 @@ Use `/smart-approve rules` to see IDs, scopes, notes, model selectors and usage 
 | Project (`p…`) | Same canonical workspace root and same relative working directory |
 | Global (`g…`) | Same relative working directory in any project in the active profile |
 
-Use `/smart-approve promote r1` to choose a wider scope and confirm it. For an opaque fingerprint, re-enter the command so the plugin can verify and display the target. The example is never executed or saved as command text. Keep secrets out of notes. Promotion preserves the configured selector (for example, `@tiny`) and relative directory. A grant issued in `test` cannot cover `production` or `test/child`. Edits and promotions replace the old ID. The plugin rechecks persistent grants under the writer lock before use, without rewriting the file on a hit.
+For eligible rules, use `/smart-approve promote r1` to choose a wider scope and confirm it. For an opaque fingerprint, re-enter the command so the plugin can verify and display the target. The example is never executed or saved as command text. Keep secrets out of notes. Promotion preserves the configured selector (for example, `@tiny`) and relative directory. A grant issued in `test` cannot cover `production` or `test/child`. Edits and promotions replace the old ID. The plugin rechecks persistent grants under the writer lock before use, without rewriting the file on a hit.
 
 **Upgrading from model-mediated rules** leaves those rules inactive. You can inspect and revoke them. Confirm a new scope at the next request to enable local reuse. Only newly confirmed command forms carry `version: 2`. Exact grants are unaffected.
 
@@ -340,7 +493,9 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
 }
 ```
 
-Set `reviewAll: true` to force every covered call with a subject through the review flow, including calls static analysis does not flag. To have the model decide them, combine it with `"mode": "auto"` and `"llmAnalysis": true`; in interactive mode the model gives advice before your dialog. Set `rememberDecisions: false` if remembered approvals should not skip the model.
+With `reviewAll: true`, even unflagged Bash commands, Eval cells and tracked `proc://` input enter review. Existing grants and confirmed scopes can still skip review. Set `rememberDecisions: false` to disable that reuse. Direct file tools keep their own [protected-path rules](#4-protected-paths-and-eval-file-writes).
+
+**Privacy and cost.** When model analysis runs, the configured reviewer may receive routine commands, code, tracked process input and conversation excerpts. Even a simple command can contain a secret. `shareProtectedContent: false` does not redact these inputs. More requests can increase token usage, cost and latency. Use `/smart-approve analysis off` to keep manual review without sending requests to the reviewer.
 
 Omit `protectedPaths` to keep the [built-in protections](#4-protected-paths-and-eval-file-writes). A valid array replaces the entire list. An empty list turns off configurable matches, while system-sensitive writes still require confirmation.
 
@@ -352,6 +507,8 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 |---|---|---|
 | `enabled` | `true` | Master switch. `false` bypasses all gates. Use `/smart-approve off` or `on` for this session. Add `--persist` to change the default |
 | `mode` | `"interactive"` | `"interactive"` (model recommendation + dialog) or `"auto"` (valid model verdict decides ordinary operations; critical operations always ask). Switchable at runtime via `/smart-approve` |
+| `taskScopedApprovals` | `false` | [Task-scoped approvals](#task-scoped-approvals) for bounded reads and fresh decisions for reviewed scripts, recording starts and restarts. |
+| `requireTurnApprovalForLogs` | `false` | Require a human decision in the current turn for [recognized log reads](#session-log-limits). Applies in both modes. |
 | `reviewAll` | `false` | Force every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing. Static behaviors remain evidence; critical operations still require human confirmation; grants and confirmed scopes still apply. Combine with `mode`, `llmAnalysis`, and `autoInHeadless`; set `rememberDecisions` to `false` if remembered approvals should not skip the model |
 | `autoBlockRisk` | `"high"` | Auto mode: a valid model verdict with risk at or above this level blocks (`"high"` or `"medium"`) |
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
@@ -361,7 +518,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total conversation excerpt budget across the original task and recent assistant messages. Zero skips history for all reviews |
+| `contextMaxChars` | `3000` | Total excerpt budget, in priority order: latest user message, original task if different (up to 1,000 characters each), then up to two assistant messages since the latest user message. Zero skips history for all reviews |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 

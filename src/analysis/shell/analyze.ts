@@ -123,7 +123,7 @@ const HIGH_RISK_EXECUTABLES: Record<string, true> = {
 
 const PRIVILEGE_ESCALATION: Record<string, true> = { sudo: true, doas: true };
 
-const SHELL_INTERPRETERS: Record<string, true> = {
+export const SHELL_INTERPRETERS: Readonly<Record<string, true>> = {
   sh: true,
   bash: true,
   zsh: true,
