@@ -82,6 +82,23 @@ export const possibleTaskAction = /docker|journalctl|jcmd|\b(?:sh|bash|dash|ash|
  * never verify file contents, recording settings or permission. */
 type TaskEvidence = { logLines?: number; restart?: true; script?: true; traceSeconds?: number };
 
+const rawCountPattern = /^docker logs (?:--tail |--tail=|-n )([1-9]\d{0,5}) (\w[\w.-]*)(?: \| wc -l)?$/;
+
+function literalArgs(source: string, node: Command) {
+  if (!node.name || node.prefix.length) return;
+  const argv = [node.name.text];
+  let end = node.name.end;
+  for (const arg of node.suffix) {
+    if (arg.type !== "Word" || !/^[ \t]+$/.test(source.slice(end, arg.pos))) return;
+    const m = /^(?:([\w.-]+)|"([\w.-]+)")$/.exec(source.slice(arg.pos, arg.end));
+    if (!m) return;
+    argv.push(m[1] ?? m[2]);
+    end = arg.end;
+  }
+  if (end !== node.end) return;
+  return argv;
+}
+
 function observeCommand(facts: TaskEvidence, source: string, node: Command, loop: boolean, inline = false): void {
   if (!node.name) return;
   const name = program(node.name.value);
@@ -117,8 +134,11 @@ function observeCommand(facts: TaskEvidence, source: string, node: Command, loop
     if (subcommand === "restart" || (options && args.includes("restart"))) facts.restart = true;
     if (subcommand !== "logs" && !(options && args.includes("logs"))) return;
   } else if (name !== "journalctl") return;
-  const form = commandForm(name, source.slice(node.pos, node.end));
-  const lines = form.lines ?? form.limit?.max ?? Infinity;
+  // Count the source before filtering. Never normalize the executed input or a stored grant.
+  const raw = source.slice(node.pos, node.end);
+  const argv = name === "docker" ? literalArgs(source, node) : undefined;
+  const form = commandForm(name, argv?.join(" ") ?? raw);
+  const lines = form.lines ?? form.limit?.max ?? Number(rawCountPattern.exec(raw)?.[1] ?? Infinity);
   facts.logLines = loop ? Infinity : (facts.logLines ?? 0) + lines;
 }
 
@@ -134,18 +154,11 @@ function outputReads(connection: string, source: string, statements: readonly St
     let limit = 0;
     for (const [i, node] of nodes.entries()) {
       const gap = source.slice(end, node.pos);
-      if (node.type !== "Command" || node.prefix.length || !node.name ||
+      if (node.type !== "Command" ||
           !(i ? /^[ \t]*\|[ \t]*$/ : end ? /^[ \t]*;[ \t]*$/ : /^$/).test(gap)) return;
-      const argv = [node.name.text];
-      end = node.name.end;
-      for (const arg of node.suffix) {
-        if (arg.type !== "Word" || !/^[ \t]+$/.test(source.slice(end, arg.pos))) return;
-        const m = /^(?:([\w.-]+)|"([\w.-]+)")$/.exec(source.slice(arg.pos, arg.end));
-        if (!m) return;
-        argv.push(m[1] ?? m[2]);
-        end = arg.end;
-      }
-      if (end !== node.end) return;
+      const argv = literalArgs(source, node);
+      if (!argv) return;
+      end = node.end;
       if (!i) {
         const form = commandForm(connection, argv.join(" "));
         if (form.limit?.option !== "--tail" || !form.target || seen.has(form.key)) return;
@@ -218,7 +231,7 @@ function staticRemoteList(source: string, destination: string, logs: TaskEvidenc
     }
     // Normalize only the lookup key. Keep the executed command and fixed grants intact.
     if (result?.scope && input === `${destination} '${source}'` && /^ssh [\w.-]+@[\w.-]+$/.test(destination)) {
-      const match = /^docker logs (?:--tail |--tail=|-n )([1-9]\d{0,5}) (\w[\w.-]*)(?: \| wc -l)?$/.exec(source);
+      const match = rawCountPattern.exec(source);
       if (!match) result.outputReads = outputReads(destination, source, script.commands);
       if (match) {
         const read = commandForm(destination, `docker logs --tail ${match[1]} ${match[2]}`);

@@ -385,3 +385,28 @@ test("raw and count consent alone cannot add a preview", () => withTemporaryHome
   assert.ok(!(await send(ssh("docker logs -n 10 web | wc -l"))).isError);
   assert.ok((await send(ssh("docker logs -n 10 web | head -5"))).isError);
 }));
+
+test("session caps use the source line count for equivalent Docker reads", () => withTemporaryHome(async home => {
+  const { branch, life, grant, send, calls, delegated } = setup(home);
+  const text = "Limit log reads to 20 lines.";
+  Object.assign(branch.getEntry(branch.getLeafId()!)!.message, { content: [{ type: "text", text }], attribution: "user" });
+  life.delivered("s");
+  await grant([ssh("docker logs --tail 20 web")]);
+  const prompts = calls.selectBodies.length;
+  const reviews = calls.analyze;
+  for (const args of ["--tail=20 web", '--tail 10 "web"', ' -n\t"10" web']) {
+    for (const suffix of ["", " | wc -l"]) {
+      const command = ssh("docker logs " + args + suffix);
+      assert.ok(!(await send(command)).isError, command);
+      assert.deepEqual(delegated.at(-1), { command });
+    }
+  }
+  for (const body of [
+    "docker logs --tail=21 web | wc -l", 'docker logs --tail "21" web | head -5',
+    "docker logs --tail  11 web; docker logs -n 10 api", "docker logs --tail 10 --tail 30 web",
+    'docker logs --tail "$N" web', 'docker logs "--tail 10" web', "docker logs --tail=all web",
+  ]) assert.equal(reasonOf(await send(ssh(body))), "task-limit", body);
+  assert.equal(calls.selectBodies.length, prompts);
+  assert.equal(calls.analyze, reviews);
+  assert.equal(delegated.length, 7);
+}));
