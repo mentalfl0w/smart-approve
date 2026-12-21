@@ -4,9 +4,9 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. By defa
 
 ## Quick start
 
-This guide covers **Smart Approve 3.2.0**. To test this branch, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
+This guide covers **Smart Approve 3.2.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
 
-**New in 3.2** — [Approve a line range for an SSH log-count pipeline](#ssh-log-count-pipelines) and see [why a call needs review](#why-am-i-being-asked-again). Existing fixed approvals stay fixed.
+**[New in 3.2](https://github.com/mentalfl0w/smart-approve/blob/main/CHANGELOG.md)** — [Approve a line range for an SSH log-count pipeline](#ssh-log-count-pipelines) and see [why a call needs review](#why-am-i-being-asked-again). Existing fixed approvals stay fixed.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -266,7 +266,9 @@ You can combine these outputs once per separately approved container on the same
 ssh ops@node-a.invalid 'docker logs -n 10 web | wc -l; docker logs --tail 20 api | grep -i error | head -5'
 ```
 
-The gate accepts equivalent spacing and double quotes around literal arguments for these reads. It forwards the original command unchanged. Single raw and count reads also accept `--tail=N`. This choice requires an explicit SSH login, no extra connection flags and an omitted timeout. It excludes task mode, strict log review, review-all and linked children. Session limits still apply. Existing grants keep their original scope.
+For `--tail N` and `-n N`, extra spaces or tabs between arguments and double quotes around individual literal arguments are accepted. The gate forwards the original command unchanged. The compact spelling `docker logs --tail=N NAME` is also eligible on its own or with ` | wc -l` using the exact spacing shown and an unquoted name. It does not extend to grouped reads or previews.
+
+This choice requires an explicit SSH login, no extra connection flags and an omitted timeout. It excludes task mode, strict log review, review-all and linked children. Session limits still apply. Existing grants keep their original scope.
 
 仅当本轮授权明确列出可选输出时，才能对已批准的容器日志组合原文、远端计数及可选关键词过滤的限行预览。每个容器每次只能读取一次。仅批准计数不能读取原文。旧授权保持原范围。
 
@@ -319,7 +321,7 @@ To narrow an existing permission, start a short, plain-text user message with on
 | Limit log reads to 20 lines. | 日志最多读取 20 行。 | Cap the sum of requested lines per Bash call. |
 | No more log reads. | 不再读日志。 | Stop recognized log reads in this session. |
 
-While Smart Approve is on, a limit applies across targets in the current session, before exact, scope, turn and automatic decisions. A 50-line range can still cover 20 lines. Exact permission for 50 never authorizes 20. Two reads of 15 lines in one call exceed a 20-line ceiling. Filtering with `wc -l` does not reduce the requested count. An unknown bound on a recognized read blocks that call. This is a limit on command arguments, not a cumulative output budget.
+While Smart Approve is on, a limit applies across targets in the current session, before exact, scope, turn and automatic decisions. A 50-line range can still cover 20 lines. Exact permission for 50 never authorizes 20. Two reads of 15 lines in one call exceed a 20-line ceiling. The limit counts source lines before filtering. For example, `docker logs --tail=20 web | wc -l` fits a 20-line limit, but `docker logs --tail 21 "web" | head -5` exceeds it. Fitting the limit does not grant permission. An unknown bound on a recognized read blocks that call. This is a limit on command arguments, not a cumulative output budget.
 
 The check runs locally and makes no model call. It reads user messages from host events and active history. Assistant and tool claims cannot change a limit. Only the strictest delivered limit survives in memory, including through clarifications and history trimming. Start a fresh session to lift it. Stored grants are unchanged. An operation already dispatched can continue.
 
