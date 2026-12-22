@@ -55,7 +55,7 @@ async function check(totals: Counts, source: string, expected: Expected, id: str
     reviews++;
     return { risk: "low", recommend: "allow" };
   };
-  h.ctx.invokeTool = async params => {
+  h.dispatch = async params => {
     hostInput = params;
     delegated++;
     return { content: [] };

@@ -1,24 +1,8 @@
-/**
- * Smart Approve — shared approval gate (template method).
- *
- * ToolGate owns the decision pipeline that was previously bash-only:
- *
- *   safe pass-through (unless reviewAll) -> allow-list/user decision -> model review
- *   -> remember -> delegate
- *
- * Concrete gates (bash, eval) supply the tool-specific hooks:
- * analyze() / buildKey() / delegate(), plus the schema and subject
- * extraction.  The flow itself never varies, so every covered tool gets
- * identical approval semantics. User-imposed task limits precede all grants
- * and review modes. A limit can never authorize a command.
- */
-
+/** Shared Bash and Eval checks. Native execution belongs to the host. */
 import type {
-  ExtensionAPI,
   ExtensionCtx,
   AgentToolResult,
   DangerAnalysis,
-  ZodLike,
   HostToolInfo,
 } from "../types";
 import { describePath, type PathMatcher } from "../analysis/write-scope";
@@ -48,10 +32,6 @@ export type GateAuthorization =
   | { allowed: true; commit?: () => AgentToolResult | undefined }
   | { allowed: false; result: AgentToolResult };
 
-/** Tool update callback, matching ToolDefinition.execute's onUpdate. */
-export type ToolUpdateCallback =
-  ((update: { content: unknown[]; details?: unknown }) => void) | undefined;
-
 function taskStop(reason: string, text: string, missing?: "script" | "trace"): AgentToolResult {
   return {
     content: [{ type: "text", text }], isError: true,
@@ -79,19 +59,12 @@ export abstract class ToolGate {
 
   // ── Tool identity (per concrete gate) ──────────────────────────────
 
-  /** Tool name; must shadow a native built-in for delegation to work. */
   abstract readonly toolName: string;
-  protected abstract readonly toolLabel: string;
-  protected abstract readonly toolDescription: string;
-  /** Mirrors the native tool's strict flag (undefined = not set). */
-  protected get strict(): boolean | undefined { return undefined; }
   /** "both" = session+permanent remember; "session" = session only. */
   protected abstract readonly rememberScope: "session" | "both";
 
   // ── Tool-specific hooks (per concrete gate) ────────────────────────
 
-  /** zod schema builder (the host-injected zod is passed in). */
-  protected abstract buildSchema(z: ZodLike): unknown;
   /** Extract the analyzable subject string from raw tool params. */
   protected abstract extractSubject(params: unknown): string;
   /** Working directory used for allowlist scoping. */
@@ -104,48 +77,13 @@ export abstract class ToolGate {
   protected abstract subjectDisplayLabel(): string;
   /** LLM prompt section label for the subject. */
   protected abstract promptSubjectLabel(): string;
-  /** Run the native tool with the original params. */
-  protected abstract delegate(
-    params: unknown,
-    signal: AbortSignal | undefined,
-    onUpdate: ToolUpdateCallback,
-    ctx: ExtensionCtx,
-  ): Promise<AgentToolResult>;
-  /** Empty-subject path; default passes through to the native tool. */
-  protected onEmpty(
-    params: unknown,
-    signal: AbortSignal | undefined,
-    onUpdate: ToolUpdateCallback,
-    ctx: ExtensionCtx,
-  ): Promise<AgentToolResult> {
-    return this.delegate(params, signal, onUpdate, ctx);
-  }
-
-  // ── Registration ───────────────────────────────────────────────────
-
-  /** Register a same-name tool gate, reusing the native tool's live schema when supplied. */
-  register(pi: ExtensionAPI, nativeTool?: Pick<HostToolInfo, "description" | "parameters">): void {
-    pi.registerTool({
-      name: this.toolName,
-      label: this.toolLabel,
-      description: nativeTool?.description
-        ? `${nativeTool.description}\n\n${this.toolDescription}`
-        : this.toolDescription,
-      parameters: nativeTool?.parameters ?? this.buildSchema(pi.zod),
-      approval: "exec",
-      strict: this.strict,
-      execute: (_toolCallId, params, signal, onUpdate, ctx) =>
-        this.execute(params, signal, onUpdate, ctx),
-    });
-  }
-
-  // ── Template method: the shared decision pipeline ──────────────────
 
   async authorize(
     params: unknown,
     signal: AbortSignal | undefined,
     ctx: ExtensionCtx,
     origin: "tool" | "proc" = "tool",
+    afterSuccess?: (save: () => void) => void,
   ): Promise<GateAuthorization> {
     if (signal?.aborted || ctx.signal?.aborted) return { allowed: false, result: cancelledResult() };
     if (!(this.deps.isEnabled?.(ctx) ?? this.deps.config.enabled)) return { allowed: true };
@@ -283,6 +221,7 @@ export abstract class ToolGate {
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
+        afterSuccess,
         reviewLogs, childMatch, discloseChild: !!(scoped && !linked && guard?.delegateLogsOnly && life?.canDelegateRead(ctx)),
         restartDialog,
         taskChanged: parentSignal || restart || diagnostic ? () => !!checkLimit() : undefined,
@@ -330,25 +269,5 @@ export abstract class ToolGate {
       if (use) use.spent = true;
       committed = true;
     } };
-  }
-
-  async execute(
-    params: unknown,
-    signal: AbortSignal | undefined,
-    onUpdate: ToolUpdateCallback,
-    ctx: ExtensionCtx,
-  ): Promise<AgentToolResult> {
-    signal = reviewSignal(signal, ctx.signal, this.deps.lifetimes?.signal(sessionIdOf(ctx)));
-    const authorization = await this.authorize(params, signal, ctx);
-    if (!authorization.allowed) return authorization.result;
-    if (signal?.aborted) return cancelledResult();
-    const stopped = authorization.commit?.();
-    if (stopped) return stopped;
-    if (!this.extractSubject(params).trim()) {
-      this.deps.logger.log(`${this.toolName}: empty subject, passing through`);
-      return this.onEmpty(params, signal, onUpdate, ctx);
-    }
-    this.deps.logger.log(`${this.toolName}: approved, delegating to native`);
-    return this.delegate(params, signal, onUpdate, ctx);
   }
 }

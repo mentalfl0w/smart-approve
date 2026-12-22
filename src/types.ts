@@ -35,7 +35,7 @@ export interface ExtensionAPI {
   ): void;
   on(event: "message_start", handler: (event: { message?: SessionMessage }, ctx: ExtensionCtx) => void): void;
   on(
-    event: "input" | "session_tree" | "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
+    event: "turn_end" | "input" | "session_tree" | "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
     handler: (event: unknown, ctx: ExtensionCtx) => void | Promise<void>,
   ): void;
   /** Register a slash command callable from the TUI/RPC host. */
@@ -49,13 +49,10 @@ export interface ExtensionAPI {
   ): void;
   /** Execute a shell command. */
   exec(command: string, args: string[], options?: ExecOptions): Promise<ExecResult>;
-  /** Register a custom tool callable by the LLM. */
-  registerTool<TParams = unknown, TDetails = unknown>(tool: ToolDefinition<TParams, TDetails>): void;
   /** Return the current configured tool schemas and source metadata when supported. */
   getAllTools?: () => HostToolInfo[];
-  /** Injected zod module for tool parameter schemas (runtime-injected by host). */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  zod: any;
+  /** Only used to recognize legacy OMP profiles. */
+  zod?: unknown;
 }
 
 /** Minimal exec options (subset of Node/Bun exec). */
@@ -74,27 +71,6 @@ export interface ExecResult {
   killed?: boolean;
 }
 
-/** Tool definition for registerTool. */
-export interface ToolDefinition<TParams = unknown, TDetails = unknown> {
-  name: string;
-  label?: string;
-  description: string;
-  parameters: unknown;
-  approval?: string;
-  deferrable?: boolean;
-  hidden?: boolean;
-  strict?: boolean;
-  execute(
-    toolCallId: string,
-    params: TParams,
-    signal: AbortSignal | undefined,
-    onUpdate: ((update: { content: unknown[]; details?: unknown }) => void) | undefined,
-    ctx: ExtensionCtx,
-  ): Promise<AgentToolResult<TDetails>>;
-  onSession?: (event: { reason: string }, ctx: ExtensionCtx) => void | Promise<void>;
-}
-
-/** Tool result returned by custom tool execute(). */
 export interface AgentToolResult<TDetails = unknown> {
   content: Array<{ type: "text"; text: string }>;
   details?: TDetails;
@@ -207,27 +183,6 @@ export interface ExtensionCtx {
     setStatus: (id: string, text: string | undefined) => void;
     notify?: (msg: string, level: "info" | "warning") => void;
   };
-  /** Delegate to the native built-in tool of the same name. */
-  invokeTool?: <TDetails = unknown>(
-    params: Record<string, unknown>,
-    options?: { signal?: AbortSignal; onUpdate?: unknown },
-  ) => Promise<AgentToolResult<TDetails>>;
-
-}
-
-/** Minimal chainable zod surface used by gate tool schemas. */
-export interface ZodFieldBuilder {
-  describe(text: string): ZodFieldBuilder;
-  optional(): ZodFieldBuilder;
-}
-
-/** The host-injected zod builder, narrowed to what gates need. */
-export interface ZodLike {
-  object(spec: Record<string, unknown>): unknown;
-  string(): ZodFieldBuilder;
-  number(): ZodFieldBuilder;
-  boolean(): ZodFieldBuilder;
-  enum(values: readonly string[]): unknown;
 }
 
 // ── Domain value objects ─────────────────────────────────────────────

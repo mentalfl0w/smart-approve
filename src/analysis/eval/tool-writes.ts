@@ -20,9 +20,6 @@ import {
 // consts, whose `TG_PROTOCOL` is the Task Group wire protocol, and whose
 // `TG_GROUP` is a newGroupId() value explicitly spliced into the target.
 
-/** Tool-description marker Task Group may inspect on the registered Eval tool. */
-export const TASK_GROUP_PROC_CANCEL_MARKER = "omp-task-group-pool-proc-cancel:v1";
-
 /** Wire protocol embedded in every compiled Task Group eval program. */
 const TASK_GROUP_PROTOCOL = "omp-task-group/eval-result-v1";
 

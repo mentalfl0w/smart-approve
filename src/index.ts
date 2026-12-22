@@ -1,16 +1,9 @@
-/**
- * Smart Approve extension entry point.
- *
- * OMP Bash/Eval use same-name native wrappers. Pi keeps native tools and gates
- * them through tool_call; protected paths and tracked proc stdin use the same
- * pre-execution hook on both hosts.
- */
-
+/** Hosts retain native execution and permission checks for both Bash and Eval. */
+import { isDeepStrictEqual } from "node:util";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionCtx,
-  HostToolInfo,
   ToolCallEvent,
   ToolResultEvent,
 } from "./types";
@@ -33,17 +26,6 @@ import { onServiceResult, serviceCall } from "./tools/proc-events";
 import { forgetSessionServices } from "./tools/proc-input-guard";
 import type { ToolGate } from "./tools/gate";
 
-function findNativeTool(tools: HostToolInfo[] | undefined, name: string): HostToolInfo | undefined {
-  return tools?.find((tool) => tool.name === name && tool.sourceInfo?.source === "builtin");
-}
-
-/**
- * Smart Approve extension orchestrator.
- *
- * Thin by design: each concern lives in its own class; this class only
- * constructs the collaborators and routes the two interception surfaces
- * (shadowed tools + tool_call events) through them.
- */
 class SmartApprove {
   private readonly logger: Logger;
   private readonly command: ApprovalCommand;
@@ -56,7 +38,7 @@ class SmartApprove {
   private readonly modeManager: ModeManager;
   private readonly bashGate: BashToolGate;
   private readonly evalGate: EvalToolGate;
-  private readonly eventGate = { bash: false, eval: false };
+  private readonly pending = new Map<string, (input: unknown) => void>();
   private procInputEnabled = false;
   private hostSessionId: string | undefined;
   private toolsInitialized = false;
@@ -97,16 +79,28 @@ class SmartApprove {
   private async beforeCall(event: ToolCallEvent, ctx: ExtensionCtx) {
     const { toolName, input } = event;
     const check = async (gate: ToolGate, params: unknown) => {
-      const result = await gate.authorize(params, ctx.signal, ctx, event.toolName === "write" ? "proc" : "tool");
+      const id = event.toolCallId;
+      const key = id && JSON.stringify([sessionIdOf(ctx), toolName, id]);
+      if (key) this.pending.delete(key);
+      const original = structuredClone(input);
+      const invalidated = new AbortController();
+      const defer = (save: () => void) => {
+        if (key) this.pending.set(key, actual => { if (isDeepStrictEqual(original, actual)) save(); });
+      };
+      const result = await gate.authorize(params, invalidated.signal, ctx, toolName === "write" ? "proc" : "tool", defer);
       if (result.allowed) {
+        if (ctx.signal?.aborted || event.toolCallId !== id || event.toolName !== toolName || !isDeepStrictEqual(original, event.input)) {
+          invalidated.abort(); // Release any queued reviewer without publishing the decision.
+          return { block: true, reason: "Smart Approve review cancelled or input changed" };
+        }
         const stopped = result.commit?.();
         if (stopped) return { block: true, reason: stopped.content[0]?.text || "Blocked by Smart Approve" };
       } else {
         return { block: true, reason: result.result.content[0]?.text || "Blocked by Smart Approve" };
       }
     };
-    if (toolName === "bash" && this.eventGate.bash) return check(this.bashGate, input);
-    if (toolName === "eval" && this.eventGate.eval) return check(this.evalGate, input);
+    if (toolName === "bash") return check(this.bashGate, input);
+    if (toolName === "eval" && this.configStore.config.coverage.eval) return check(this.evalGate, input);
     if (toolName === "write" && this.procInputEnabled) {
       const call = serviceCall(event, ctx);
       if (call?.tool === "bash") return check(this.bashGate, call.params);
@@ -128,9 +122,19 @@ class SmartApprove {
     for (const event of ["session_tree", "session_compact"] as const) {
       this.pi.on(event, (_event, ctx) => this.lifetimes.invalidateTurn(sessionIdOf(ctx)));
     }
+    this.pi.on("turn_end", () => this.pending.clear());
     this.pi.on("tool_call", (event, ctx) => this.beforeCall(event, ctx));
     this.pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionCtx) => {
-      if (this.procInputEnabled) onServiceResult(event, ctx);
+      const key = event.toolCallId && JSON.stringify([sessionIdOf(ctx), event.toolName, event.toolCallId]);
+      if (key) {
+        const save = this.pending.get(key);
+        this.pending.delete(key);
+        if (event.isError === false) save?.(event.input);
+      }
+      if (this.procInputEnabled) {
+        if (event.toolName === "bash") this.bashGate.onResult(event, ctx);
+        else onServiceResult(event, ctx);
+      }
     });
 
     this.pi.on("session_start", async (_event, ctx: ExtensionCtx) => {
@@ -166,6 +170,7 @@ class SmartApprove {
   }
 
   private endSession(id?: string): void {
+    this.pending.clear();
     this.lifetimes.end(id);
     this.modeManager.end(id);
     this.allowList.endSession(id);
@@ -179,50 +184,14 @@ class SmartApprove {
     this.toolsInitialized = true;
 
     const toolInventory = this.pi.getAllTools?.();
-    const nativeBash = findNativeTool(toolInventory, "bash");
-    const nativeEval = findNativeTool(toolInventory, "eval");
-    const nativeWrite = findNativeTool(toolInventory, "write");
-    const sessionId = sessionIdOf(ctx);
-    this.hostSessionId = sessionId;
+    const has = (name: string) => !toolInventory || toolInventory.some(tool => tool.name === name);
+    this.coverage.bash = has("bash");
+    this.coverage.eval = this.configStore.config.coverage.eval && has("eval");
+    this.procInputEnabled = !!toolInventory?.some(tool => tool.name === "write" && tool.sourceInfo?.source === "builtin")
+      && sessionIdOf(ctx) !== undefined;
+    this.coverage.procInput = this.procInputEnabled ? this.coverage.eval ? "tracked" : "shell-only" : "false";
 
-    if (!toolInventory) {
-      this.bashGate.register(this.pi);
-      this.coverage.bash = true;
-      if (this.configStore.config.coverage.eval) {
-        this.evalGate.register(this.pi);
-        this.coverage.eval = true;
-      }
-    } else if (nativeBash && nativeEval) {
-      this.bashGate.register(this.pi, nativeBash);
-      this.coverage.bash = true;
-      if (this.configStore.config.coverage.eval) {
-        this.evalGate.register(this.pi, nativeEval);
-        this.coverage.eval = true;
-      }
-      // Proc stdin tracking needs both a public proc:// write target and a
-      // stable session id for ownership/cleanup.
-      this.procInputEnabled = nativeWrite !== undefined && sessionId !== undefined;
-      this.coverage.procInput = this.procInputEnabled
-        ? this.coverage.eval ? "tracked" : "shell-only"
-        : "false";
-    } else {
-      this.eventGate.bash = toolInventory.some((tool) => tool.name === "bash");
-      this.eventGate.eval =
-        this.configStore.config.coverage.eval && toolInventory.some((tool) => tool.name === "eval");
-      this.coverage.bash = this.eventGate.bash;
-      this.coverage.eval = this.eventGate.eval;
-      // Fallback hosts may still expose the public write tool and a stable
-      // session id even when the native Bash/Eval wrappers are incomplete.
-      this.procInputEnabled = nativeWrite !== undefined && sessionId !== undefined;
-      this.coverage.procInput = this.procInputEnabled
-        ? this.coverage.eval ? "tracked" : "shell-only"
-        : "false";
-    }
-
-    this.coverage.protectedPaths =
-      !toolInventory ||
-      this.coverage.eval ||
-      toolInventory.some((tool) => ["write", "edit", "apply_patch", "ast_edit"].includes(tool.name));
+    this.coverage.protectedPaths = this.coverage.eval || ["write", "edit", "apply_patch", "ast_edit"].some(has);
   }
 }
 

@@ -70,6 +70,7 @@ export interface ApprovalDeps {
 /** One reviewable operation.  `displaySubject` is what the user may see;
  *  `promptSubject` is the exact evidence handed to the model. */
 export interface ApprovalRequest {
+  afterSuccess?: (save: () => void) => void;
   toolName: string;
   /** Localized primary label, used in titles and decision reasons. */
   label: string;
@@ -303,6 +304,14 @@ export class ApprovalFlow {
         if (stale()) return cancelledResult();
         const invalid = this.validateApproval(request, sessionId);
         if (invalid) return invalid.result;
+        // The host may still decline after tool_call. Release the review queue
+        // now, but publish new permissions only on a matching successful result.
+        if (outcome.source === "user" && outcome.commit && request.afterSuccess) {
+          request.afterSuccess(() => {
+            if (!stale() && !this.validateApproval(request, sessionId)) outcome.commit?.();
+          });
+          return;
+        }
         return outcome.commit?.();
       } finally {
         signal?.removeEventListener("abort", release);
@@ -475,6 +484,7 @@ export class ApprovalFlow {
 
     const invalid = this.validateApproval(request, sessionId);
     if (invalid) return invalid;
+    if (outcome.remember === "extend" && (!sessionId || !semantic?.extension || !rules?.hasGrant(sessionId, semantic.extension.source))) return this.revokedGrant();
     if (semantic && (reviewChanged() || !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     if (request.reviewLogs && outcome.remember !== "none" && outcome.remember !== "workflow") return this.aborted();

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { SessionLifetimes } from "../runtime/session";
 import { testBranch, withTemporaryHome } from "../testing/host";
 import { BashToolGate } from "../tools/bash-tool";
-import { makeHarness, reasonOf } from "../tools/gate-harness";
+import { makeHarness, reasonOf, run as runGate } from "../tools/gate-harness";
 
 const once = "I now authorize one restart of web as ops on node-a.invalid.";
 const delegate = "The child may perform that restart.";
@@ -30,7 +30,7 @@ function session(key: object, kind: "main" | "sub" = "main", allowed = true) {
     life.input(h.ctx, { text, source });
     life.delivered(kind, append(text));
   }
-  const run = (params: Record<string, unknown> = { command }) => gate.execute(params, undefined, undefined, h.ctx);
+  const run = (params: Record<string, unknown> = { command }) => runGate(BashToolGate, h, params);
   async function prepare(signal?: AbortSignal) {
     const result = await gate.authorize({ command }, signal, h.ctx);
     assert.ok(result.allowed && result.commit);
@@ -171,7 +171,7 @@ test("cancellation and revoked evidence precede consumption, native failure neve
   assert.equal(reasonOf(revoked()!), "grant-revoked");
   h.deps.allowList.unapproved = original;
   let dispatches = 0;
-  h.ctx.invokeTool = async () => { dispatches++; throw new Error("unknown outcome"); };
+  h.dispatch = async () => { dispatches++; throw new Error("unknown outcome"); };
   await assert.rejects(run(), /unknown outcome/);
   await run();
   assert.equal(dispatches, 1);

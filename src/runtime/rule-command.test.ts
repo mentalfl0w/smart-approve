@@ -30,7 +30,7 @@ function setup(home: string, lang: Lang = "en") {
   const t = getI18n(lang);
   const command = new ApprovalCommand(mode, config, lifetimes, t, rules);
   const notices: string[] = [];
-  const ctx = makeContext([], notices, true, "s", project);
+  const ctx = makeContext(notices, true, "s", project);
   const model = config.config.model;
   const run = (args: string) => command.handle(args, ctx);
   const managed = () => rules.managed("s", project);

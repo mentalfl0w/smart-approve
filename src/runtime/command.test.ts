@@ -17,10 +17,10 @@ test("/smart-approve off bypasses every gate; on restores them", async () => {
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, false);
+    const ctx = makeContext(host.notices, false);
     await host.initialize(ctx);
     const command = host.commands.get("smart-approve")!;
-    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const bashTool = host.nativeBash;
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
     const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
 
@@ -99,12 +99,11 @@ test("enabled=false at startup still registers the command and can be turned on"
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, false);
+    const ctx = makeContext(host.notices, false);
     await host.initialize(ctx);
-    assert.deepEqual(host.registered.map((tool) => tool.name), ["bash", "eval"]);
     const command = host.commands.get("smart-approve")!;
 
-    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const bashTool = host.nativeBash;
     const offResult = await bashTool.execute(
       "bash-disabled-startup",
       { command: "rm -rf /" },
@@ -134,15 +133,15 @@ test("session pause stays local across tools, mode writes, and a new session", a
   await withTemporaryHome(async (home) => {
     const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
     smartApprove(host.api);
-    const a = makeContext(host.delegated, host.notices, false, "a");
-    const b = makeContext(host.delegated, host.notices, false, "b");
+    const a = makeContext(host.notices, false, "a");
+    const b = makeContext(host.notices, false, "b");
     const t = getI18n(detectLang());
     let chip: string | undefined;
     a.ui.setStatus = (_, value) => { chip = value; };
     await host.initialize(a);
     await host.initialize(b);
     const command = host.commands.get("smart-approve")!.handler;
-    const tool = host.registered.find((tool) => tool.name === "eval")!;
+    const tool = host.nativeEval;
     const evaluate = (ctx: ExtensionCtx) =>
       tool.execute("test", { language: "py", code: "import subprocess; subprocess.run(['ls'])" }, undefined, undefined, ctx);
     const write = (ctx: ExtensionCtx) => host.handlers.get("tool_call")!.at(-1)!(
@@ -173,7 +172,7 @@ test("persistent disable requires a human, preserves other keys and can be rever
     fs.writeFileSync(file, JSON.stringify({ model: "@current", custom: 1 }));
     const host = makeHost([builtin("bash", {})]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, false);
+    const ctx = makeContext(host.notices, false);
     await host.initialize(ctx);
     const command = host.commands.get("smart-approve")!.handler;
     const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -204,7 +203,7 @@ test("failed persistent changes warn, stay local and never piggyback on a mode w
     fs.writeFileSync(file, '{"enabled":false}');
     const host = makeHost([builtin("bash", {})]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     await host.initialize(ctx);
     const command = host.commands.get("smart-approve")!.handler;
     const t = getI18n(detectLang());
@@ -229,7 +228,7 @@ test("an unsupported role explains how to configure review without switching mod
     const file = path.join(home, ".omp/agent/smart-approve.json");
     const host = makeHost([builtin("bash", {})]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     let calls = 0;
     ctx.modelRegistry = { complete: async () => { calls++; } };
     await host.initialize(ctx);
@@ -256,7 +255,7 @@ test("startup hints respect the selected model, available host capabilities and 
       fs.writeFileSync(file, JSON.stringify(config));
       const host = makeHost([builtin("bash", {})]);
       smartApprove(host.api);
-      const ctx = makeContext(host.delegated, host.notices, !headless);
+      const ctx = makeContext(host.notices, !headless);
       ctx.modelRegistry = {};
       if (resolver) ctx.models = { resolve: () => assert.fail("status resolved a model") };
       await host.initialize(ctx);
@@ -275,7 +274,7 @@ test("an invalid profile warns at startup and status without exposing its values
     fs.writeFileSync(file, '{"protectedPaths":[null],"llmAnalysis":"private fixture"}');
     const host = makeHost([builtin("write", {})]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     await host.initialize(ctx);
     await host.commands.get("smart-approve")!.handler("status", ctx);
     assert.equal(host.notices.length, 2);
@@ -311,7 +310,7 @@ test("review commands preserve model case and save only explicit settings", asyn
     fs.writeFileSync(file, '{"custom":42,"llmAnalysis":false}');
     const host = makeHost([builtin("bash", {})]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     ctx.modelRegistry = {};
     await host.initialize(ctx);
     const run = host.commands.get("smart-approve")!.handler;
@@ -347,7 +346,7 @@ test("changing reviewer cancels old approvals and ignores a late session grant",
   await withTemporaryHome(async () => {
     const host = makeHost([builtin("write", {})]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     await host.initialize(ctx);
     const run = host.commands.get("smart-approve")!.handler;
     const opened = Promise.withResolvers<void>();
@@ -380,7 +379,7 @@ test("interactive mode notice follows reviewAll and preserves the auto notice", 
       fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), JSON.stringify({ reviewAll, mode: "auto" }));
       const host = makeHost([builtin("bash", { native: "bash" })]);
       smartApprove(host.api);
-      const ctx = makeContext(host.delegated, host.notices, true);
+      const ctx = makeContext(host.notices, true);
       await host.initialize(ctx);
       await host.commands.get("smart-approve")!.handler("interactive", ctx);
       assert.equal(host.notices.at(-1), getI18n(detectLang()).modeSwitched("interactive", reviewAll));
@@ -392,7 +391,7 @@ test("status reports user restrictions without exposing message contents", async
   await withTemporaryHome(async home => {
     const host = makeHost([builtin("bash", { native: "bash" })]);
     smartApprove(host.api);
-    const ctx = makeContext([], host.notices, true, "log-status", home);
+    const ctx = makeContext(host.notices, true, "log-status", home);
     await host.initialize(ctx);
     const command = host.commands.get("smart-approve")!;
     const t = getI18n(detectLang());

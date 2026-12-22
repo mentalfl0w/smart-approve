@@ -24,8 +24,8 @@ function setup(home: string, mode: "auto" | "interactive" = "interactive", analy
   life.input(ctx);
   branch.append();
   const delegated: unknown[] = [];
-  const invoke = ctx.invokeTool!;
-  ctx.invokeTool = (input, options) => { delegated.push(input); return invoke(input, options); };
+  const invoke = h.dispatch;
+  h.dispatch = input => { delegated.push(input); return invoke(input); };
   const { t } = deps;
   const select = ctx.ui.select!;
   ctx.ui.select = async (title, labels, options) => {

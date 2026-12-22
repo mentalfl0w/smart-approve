@@ -24,7 +24,7 @@ async function setup(home: string, mode = "interactive") {
   fs.writeFileSync(path.join(dir, "smart-approve.json"), JSON.stringify({ mode, autoAskOnDeny: true }));
   const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
   smartApprove(host.api);
-  const ctx = makeContext(host.delegated, host.notices, true, "first", home);
+  const ctx = makeContext(host.notices, true, "first", home);
   const model = { ...getBundledModel("openrouter", "~typesafe/jev-latest"), id: "reviewer",
     provider: "openai-codex", api: "openai-codex-responses", kind: "chat" as const };
   const prompts: string[] = [];
@@ -39,7 +39,7 @@ async function setup(home: string, mode = "interactive") {
   } };
   await host.initialize(ctx);
   const command = host.commands.get("smart-approve")!;
-  const run = (command: string) => host.registered[0].execute("test", { command }, undefined, undefined, ctx);
+  const run = (command: string) => host.nativeBash.execute("test", { command }, undefined, undefined, ctx);
   const manage = async (args: string) => {
     await command.handler(args, ctx);
     return host.notices.at(-1) ?? "";
@@ -485,7 +485,7 @@ test("durable reviews distinguish workspace-relative directories and never cover
     const command = "curl https://example.invalid/report";
     h.setReview(async () => ({ ...match, matchedRuleId: saved.rule.id }));
     for (const cwd of ["test", "production"]) {
-      const result = await h.host.registered[0].execute("cwd", { cwd, command }, undefined, undefined, h.ctx);
+      const result = await h.host.nativeBash.execute("cwd", { cwd, command }, undefined, undefined, h.ctx);
       assert.equal(!!result.isError, cwd !== "test");
       assert.equal(h.prompts.length, cwd === "test" ? 0 : 1);
       assert.ok(h.prompts.every(p => !p.includes(project) && !p.includes("Read reports only")));
@@ -655,7 +655,7 @@ test("a matching ID cannot authorize a remote critical command or a named servic
       assert.equal((await h.run(`ssh admin@server01 '${action}'`)).isError, true, action);
     }
     await h.manage("interactive");
-    const service = await h.host.registered[0].execute("named", { command: similar, name: "app" },
+    const service = await h.host.nativeBash.execute("named", { command: similar, name: "app" },
       undefined, undefined, h.ctx);
     assert.equal(service.isError, true);
     assert.ok(h.prompts.every(prompt => !prompt.includes(edited)));
@@ -809,7 +809,7 @@ test("waiting for an identical exact approval rechecks the second caller's direc
     };
     const first = h.run(original);
     await opened.promise;
-    const second = h.host.registered[0].execute("second", { cwd: alias, command: original }, undefined, undefined, h.ctx);
+    const second = h.host.nativeBash.execute("second", { cwd: alias, command: original }, undefined, undefined, h.ctx);
     fs.unlinkSync(alias);
     fs.symlinkSync(path.join(home, ".omp"), alias, "dir");
     answer.resolve(t.exactSession);

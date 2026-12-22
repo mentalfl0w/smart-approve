@@ -26,23 +26,25 @@ Covered execution surfaces:
 
 | Tool | Mechanism | Dangerous-op handling |
 |---|---|---|
-| `bash` | OMP: same-name wrapper with native schema; Pi: `tool_call` gate | command analysis + model review + user decision or valid auto verdict |
-| `eval` | OMP: same-name wrapper with native schema; Pi: `tool_call` gate when present | static subprocess, host-tool invocation, and protected-file-write analysis + model review |
+| `bash` | OMP and Pi: native Bash with a `tool_call` check | command analysis + model review + user decision or valid auto verdict |
+| `eval` | Native Eval on either host: `tool_call` gate when present | static subprocess, host-tool invocation, and protected-file-write analysis + model review |
 | `write` / `edit` / `apply_patch` / `ast_edit` | `tool_call` target matching | system-sensitive targets and path-only reviews require your confirmation |
 | `write proc://<name>` (OMP) | `tool_call` check for tracked interactive services | shell input always gated; Python/JavaScript also gated when Eval coverage is enabled; reviewed by the same flow |
 
-Operations with nothing flagged for review pass through with **zero interruption** by default. Set `reviewAll: true` to send every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing; static behaviors remain evidence, critical operations still require human confirmation, and existing grants or confirmed scopes still apply. OMP's same-name Bash/Eval wrappers analyze the effective parameters and delegate to the native tools, so native background, PTY, service, kernel, cancellation, and result behavior stays intact.
+Operations with nothing flagged for review require no Smart Approve prompt by default. Set `reviewAll: true` to send every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing; static behaviors remain evidence, critical operations still require human confirmation, and existing grants or confirmed scopes still apply.
 
-Pi keeps its native tools and runs the same authorization pipeline from `tool_call`. Load Smart Approve after extensions that rewrite Bash/Eval inputs. Protected paths and OMP proc stdin also use `tool_call`, subject to the host's event-handler limits.
+Both hosts keep native Bash and Eval. OMP still applies its own Bash policies, including `bash.patterns`. A Smart Approve decision cannot override a native denial. Both systems may ask for confirmation. A new Bash or Eval permission becomes reusable only after a successful `tool_result` with the same session, tool, call ID and input. Missing or changed results leave the permission unsaved. Parallel requests can therefore ask separately.
+
+Smart Approve reviews the Bash command or Eval cell visible in `tool_call`. See [Known boundaries](#known-boundaries-honest-scope) before combining extensions that rewrite tool inputs.
 
 Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
 
 ## How it works
 
-1. The tool gate checks the effective input against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant, including for critical operations.
+1. The tool gate checks the input visible at review time against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant, including for critical operations.
 2. For a new critical operation, only a person can approve it. A headless session blocks it before calling the model.
 3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
-4. OMP wrappers delegate approved calls to the native implementation. Pi resumes execution after the hook returns.
+4. The host applies its own permissions and runs the native tool.
 
 ## Modes and runtime switching
 
@@ -124,7 +126,7 @@ For example, OMP 18.10+ can use `openrouter/openai/gpt-6-luna-decisions`. Pi req
 
 If a selected native model is unavailable, returns invalid answers, times out, or is cancelled, analysis returns no verdict; it is not silently sent through a different chat model. In interactive mode the dialog says the model has no usable verdict and the user still decides. In auto mode, a UI session asks the user; without a UI the operation is blocked. `autoFallback` no longer changes this.
 
-OMP defaults to a 25-second model review so a missing verdict can be handled before its default 30-second `tool_call` deadline. Pi defaults to 30 seconds. If you set `analysisTimeoutMs` explicitly, keep it below the handler timeout configured in OMP (`extensionHandlers.toolCallTimeoutMs`). A value of `0` disables the plugin deadline. Provider and host limits still apply.
+OMP defaults to a 25-second model review so a missing verdict can be handled before its default 30-second `tool_call` deadline. Pi defaults to 30 seconds. If you set `analysisTimeoutMs` explicitly, keep it below the handler timeout configured in OMP (`extensionHandlers.toolCallTimeoutMs`). A value of `0` disables the plugin deadline. Provider and host limits still apply. OMP 17.3.5 added timeout pauses for host dialogs. On older releases a long wait for confirmation may time out. Model work and plugin-side queueing still count against the active handler budget. A timed-out OMP handler blocks the call.
 
 ## Features
 
@@ -255,7 +257,7 @@ ssh node-a 'docker ps; journalctl -n 10'
 
 - This choice works in interactive mode and on an existing human fallback in auto mode. A model verdict never creates a grant. Both modes reuse the grant in the same UI session, project and directory, with the same reviewer selector, SSH connection arguments and tool timeout. An omitted timeout differs from zero.
 - The supported reads are `docker ps`, `docker stats --no-stream NAME`, bounded `docker logs` and bounded `journalctl` as shown above. Each target and per-call limit stays bound. Use a literal single-quoted payload and separate reads with a semicolon and one space. Reads can appear in any order and repeat across calls, at most once per operation and target in a call. Output is combined and the last command's status can mask earlier failures.
-- The plugin checks each source grant again before dispatch. Revoking any required source cancels that pending call. Any new input clears turn reads. The separate [task option](#task-scoped-approvals) below can keep a single raw read across specific follow-ups. The same host history and queue requirements as for pipeline ranges apply. Use `/smart-approve rules` to see the grants and `/smart-approve revoke r1` to revoke one. Turn grants cannot be promoted.
+- The plugin checks each source grant again before returning from its approval hook. Revoking a source during plugin review cancels that review. Once control returns to the host, a later revocation cannot recall the call, even if the host is still asking for approval. Any new input clears turn reads. The separate [task option](#task-scoped-approvals) below can keep a single raw read across specific follow-ups. The same host history and queue requirements as for pipeline ranges apply. Use `/smart-approve rules` to see the grants and `/smart-approve revoke r1` to revoke one. Turn grants cannot be promoted.
 - Ordinary exact and scope grants retain their own lifetimes and never combine. A [session log limit](#session-log-limits) takes precedence over those permissions without deleting them. The check binds command arguments. It cannot detect a changed SSH alias, executable or container behind the same name.
 
 For a single raw read such as `ssh ops@node-a.invalid 'docker logs --tail 50 web'`, the turn option lists additional outputs. Confirming that choice also permits a remote `wc -l` count or a bounded `head` or `tail` preview, optionally preceded by `grep -i WORD`. The word can vary within the syntax below. Each preview must fit within the requested source window. Standard error may contain raw logs.
@@ -388,9 +390,9 @@ The prompt explains when remembering decisions is disabled, the host supplies no
 
 Named services and requests with `pty: true`, `async: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
 
-A host input event or delivery of a user message cancels pending approvals, including queued reviews and late model answers. It also clears pipeline ranges, even for a clarification. Previously saved exact and fixed grants still apply within any session log limit. Already dispatched operations may continue.
+A host input event or delivery of a user message cancels pending Smart Approve decisions, including queued reviews and late model answers. It also clears pipeline ranges, even for a clarification. Previously saved exact and fixed grants still apply within any session log limit. Already dispatched operations may continue.
 
-The range choice requires an observed input, a linked user message on the active branch and a host that reports an empty queue. Withdrawing an input does not restore a cleared range. The next delivered input can start a fresh range without waiting for withdrawn messages. Hosts without input events or a verifiable session index keep the existing choices. Tree navigation and compaction clear the range. Direct SDK calls can skip input events. If the host queue changes from empty to pending during review, Smart Approve discards the old answer. A pending queue suspends recognized log reads, even on a grant hit. Matched rules are checked again immediately before delegation. An input invisible to both the queue and session history cannot be detected. The range cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
+The range choice requires an observed input, a linked user message on the active branch and a host that reports an empty queue. Withdrawing an input does not restore a cleared range. The next delivered input can start a fresh range without waiting for withdrawn messages. Hosts without input events or a verifiable session index keep the existing choices. Tree navigation and compaction clear the range. Direct SDK calls can skip input events. If the host queue changes from empty to pending during review, Smart Approve discards the old answer. A pending queue suspends recognized log reads, even on a grant hit. Matched rules are checked again before Smart Approve hands control back to the host. An input invisible to both the queue and session history cannot be detected. The range cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
 
 #### Why am I being asked again?
 
@@ -450,7 +452,7 @@ Protected-branch force-push is reviewed by the model, not a critical behavior.
 
 ### 7. Native execution and result preservation
 
-The extension never executes shell commands or Eval cells itself. OMP's same-name wrappers use `ctx.invokeTool()` to call the native tool and return its result unchanged. Pi keeps the native tool registered; after the `tool_call` gate allows the operation, the host executes it normally.
+The host executes Bash commands and Eval cells using its own schemas, permission checks and execution lifecycle.
 
 - **Shell path resolution** — no ENOENT from missing PATH in worker processes
 - **PTY support** — interactive commands work when the native tool uses PTY
@@ -474,9 +476,8 @@ The extension never executes shell commands or Eval cells itself. OMP's same-nam
 - OMP TUI `!`/`!!` shell commands (`user_bash`) and RPC `bash` are separate session-level execution paths, not registry `tool_call` invocations. Smart Approve covers model-facing Bash tool calls; these user-owned shell entrypoints are not gated by this extension.
 - OMP proc stdin protection covers only interactive shell/Python/JavaScript services started through Smart Approve in the same workspace. When `coverage.eval` is false, only shell input is gated. Other process types, services started before the extension, and detached services after a host restart are not tracked; their stdin passes through unchanged.
 - `ast_edit` path protection checks explicit paths. Directory/glob expansion is owned by OMP and is not expanded by this extension; broad scopes can include protected files. The later `xd://resolve` request does not expose its resolved target list.
-- OMP's protected-path and proc-stdin guards still run on `tool_call` events; a later extension that rewrites those inputs can change them after Smart Approve's check. Load Smart Approve after any extension that rewrites file or proc inputs. The OMP Bash/Eval wrappers recheck the effective final parameters after tool-call handlers.
+- OMP collects replacement inputs from `tool_call` handlers and can apply them after all handlers return. Even loading Smart Approve last cannot guarantee a final review of a rewritten Bash, Eval, file or proc input. Use trusted extensions that leave those arguments unchanged. OMP still checks its own Bash policy against the effective command. Smart Approve discards a pending Bash or Eval grant if the result reports different input, but cannot undo an execution.
 - Pi runs `tool_call` handlers in extension load order and mutates `event.input` in place; its Bash/Eval gates are load-order-sensitive. Load Smart Approve after extensions that rewrite Bash/Eval input; a later mutating handler can otherwise change arguments after approval.
-- OMP `ctx.invokeTool()` exists only when a same-name native built-in is available. If a host advertises the wrapper but does not provide that public delegate, Smart Approve returns a delegation error rather than using a non-native execution fallback.
 - This extension does not shadow top-level MCP tools, `github`, `debug`, `browser`, or `computer`. It covers MCP only when reached from an Eval cell (direct `tool.mcp__*`, MCP namespace globals, static `xd://` device writes); direct calls to those tools outside Eval keep their own host approval policy. `debug` has a native approval prompt available (`tools.approval.debug: prompt`); recommend the same for any other tool you want gated natively.
 - Permanent allow-list entries predate rule upgrades; an explicit human decision is honored over static analysis.
 
@@ -554,14 +555,12 @@ Configuration and grant updates use a temporary `.lock` file next to the destina
 
 | API | Purpose |
 |---|---|
-| `pi.registerTool({ name, parameters, execute })` | OMP same-name Bash/Eval wrappers, registered after runtime initialization and using native schemas |
 | `pi.getAllTools()` | Runtime capability discovery from `session_start`; action methods are unavailable during factory loading |
-| `pi.zod` | Injected zod module for tool parameter schemas |
-| `ctx.invokeTool(params, opts)` | OMP same-name native delegation; keeps native Bash/Eval results and lifecycle |
 | `ctx.modelRegistry.complete()` / `completeSimple()` | Tool-free Pi / OMP chat review |
 | `ctx.modelRegistry.classify()` | Pi classifier lookup, credentials, and typed classification |
 | `@oh-my-pi/pi-ai.createNativeJudge()` | OMP native judgment transport, loaded only when supported |
-| `pi.on("tool_call", handler)` | Pi Bash/Eval gates; OMP protected-path/proc-input checks and final input rewrites for native wrappers |
+| `pi.on("tool_call", handler)` | Native Bash and Eval, protected paths and tracked proc input |
+| `pi.on("tool_result", handler)` | Match pending approvals to successful results and track OMP services |
 | `pi.on("session_start" / "session_switch" / "session_shutdown")` | Session grants, cancellation and status |
 | `pi.registerCommand("smart-approve", …)` | Mode, model, analysis, status and argument completion |
 | `ctx.hasUI` | Detect headless/subagent context |
@@ -579,7 +578,7 @@ Tests live beside the production modules and run with `bun test src`. See [CONTR
 | `src/analysis/shell` | Shell words, Git arguments, cwd and command risk rules |
 | `src/analysis/eval` | Source masking, kernel directives, process calls, MCP and file targets |
 | `src/analysis/paths.ts` and `write-scope.ts` | Protected paths, symlink resolution and write destination checks |
-| `src/tools` | Route host calls, delegate approved operations, track proc services |
+| `src/tools` | Review native tool events and track proc services |
 | `src/approval` | Approval flow, policy, user choices and remembered grants |
 | `src/models` | Model selection, request deadlines, host adapters and response validation |
 | `src/runtime` | Host profile, session lifetimes, slash command, mode state and logging |

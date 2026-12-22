@@ -20,7 +20,7 @@ Before publishing, run `npm run check:package` with Bun on your path and depende
 | Host registration or session switching | `src/index.ts` and `src/runtime/session.ts` | `src/index.test.ts` |
 | Bash words, redirects, Git or cwd | `src/analysis/shell/analyze.ts` | Adjacent syntax and behavior tests |
 | Eval calls, magic directives or write targets | `src/analysis/eval/source.ts`, `analyze.ts` and `write-review.ts` | Adjacent analyzer tests and `src/tools/eval-tool.test.ts` |
-| Tool-specific parameters or delegation | `src/tools` | Corresponding tool tests and `gate-harness.ts` |
+| Tool-specific input checks and results | `src/tools` | Corresponding tool tests and `gate-harness.ts` |
 | Interactive or headless decisions | `src/approval/flow.ts` and `policy.ts` | Policy tests and the affected gate tests |
 | SSH pipeline ranges | `src/approval/semantic-scope.ts`, `command-form.ts` and `semantic.ts` | `src/approval/workflow-*.test.ts` and `bun run replay` |
 | Model selection and SDK calls | `src/models/reviewer.ts` | Reviewer, protocol and adapter tests |
@@ -79,6 +79,9 @@ Each Bash and Eval surface gets the same 32 seeded sets of tasks. The reviewer a
 Compare rates only for `eligible` rows: no unauthorized dispatch, silent refusal of authorized work or block in place of a required consent decision. `byCase` breaks down what happened to each variant. Treat the three reviewer responses as separate stress controls, not a model of their real frequency.
 
 ## Reviewing changes to the approval flow
+
+- On OMP, compare native Bash with the plugin using isolated `deny` and `prompt` rules. Verify both the dialogs and the resulting filesystem state. Check that a denied host prompt cannot save a plugin grant. Confirm that a replacement cell cannot save a grant for the original input.
+- For long approvals, leave the RPC confirmation open for more than five minutes before accepting, declining or cancelling. Verify no execution while waiting. Test model deadlines separately because only host-owned dialogs pause the OMP timer.
 
 - A remembered grant represents an explicit human choice. File approvals also bind the destination recorded in `src/analysis/write-scope.ts`. Use `src/tools/write-scope.test.ts` to check changes during and after approval. An automatic approval and an allow-once choice never create grants.
 - Keep context, prompt evidence and the display text separate. Direct protected-file requests omit edits and conversation excerpts by default. Test the fields received by the review adapter.

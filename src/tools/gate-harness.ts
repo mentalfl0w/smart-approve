@@ -1,3 +1,4 @@
+import { cancelledResult } from "../approval/flow";
 import type { ExtensionCtx, AgentToolResult, HostToolInfo, RiskAnalysis } from "../types";
 import type { GrantSubject } from "../approval/allowlist";
 import { getI18n } from "../i18n";
@@ -38,6 +39,7 @@ interface Calls {
 }
 
 interface Harness {
+  dispatch: (input: Record<string, unknown>) => Promise<AgentToolResult>;
   deps: GateDeps;
   ctx: ExtensionCtx;
   calls: Calls;
@@ -133,10 +135,10 @@ export function makeHarness(
           calls.notify.push(msg);
         },
       },
-      invokeTool: async () => {
-        calls.delegate += 1;
-        return { content: [{ type: "text", text: "native-run" }] };
-      },
+    },
+    dispatch: async () => {
+      calls.delegate += 1;
+      return { content: [{ type: "text", text: "native-run" }] };
     },
     calls,
     confirmResult: true,
@@ -147,13 +149,19 @@ export function makeHarness(
   return harness;
 }
 
-export function run(
+export async function run(
   gate: new (deps: GateDeps) => ToolGate,
   h: Harness,
   params: unknown,
   signal?: AbortSignal,
 ): Promise<AgentToolResult> {
-  return new gate(h.deps).execute(params, signal, undefined, h.ctx);
+  const input = params as Record<string, unknown>;
+  const result = await new gate(h.deps).authorize(input, signal, h.ctx);
+  if (!result.allowed) return result.result;
+  if (signal?.aborted || h.ctx.signal?.aborted) return cancelledResult();
+  const stopped = result.commit?.();
+  if (stopped) return stopped;
+  return h.dispatch(input);
 }
 
 export function reasonOf(r: AgentToolResult): unknown {

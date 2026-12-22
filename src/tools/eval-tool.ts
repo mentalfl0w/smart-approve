@@ -1,20 +1,9 @@
-/**
- * Smart Approve — eval gate.
- *
- * EvalToolGate shadows the native eval tool so dangerous code (subprocess
- * / system-command intent, or subprocess + destructive payload) goes
- * through the same approval pipeline as bash: static analysis, LLM risk
- * analysis, auto-mode verdict or interactive dialog, then delegation to
- * the native eval tool via ctx.invokeTool() — the native tool keeps its
- * retained kernels, output truncation and cancellation semantics.
- */
 import * as path from "node:path";
 import { resolveFilesystemPathCandidates } from "../analysis/paths";
 
-import type { ExtensionCtx, AgentToolResult, HostToolInfo, ZodLike } from "../types";
-import { ToolGate, type ToolUpdateCallback } from "./gate";
+import type { ExtensionCtx, HostToolInfo } from "../types";
+import { ToolGate } from "./gate";
 import { EvalCodeBehaviorAnalyzer } from "../analysis/eval/analyze";
-import { TASK_GROUP_PROC_CANCEL_MARKER } from "../analysis/eval/tool-writes";
 import { writeTargetsFor } from "../analysis/eval/write-targets";
 import { prepareCell } from "../analysis/eval/source";
 import type { EvalHostToolContext } from "../analysis/eval/bridge";
@@ -45,14 +34,7 @@ function collectEvalHostContext(
 
 export class EvalToolGate extends ToolGate {
   readonly toolName = "eval";
-  protected readonly toolLabel = "Eval";
-  protected readonly toolDescription =
-    "Execute one Python or JavaScript cell in a persistent language runtime. " +
-    "Known high-risk launches and system-sensitive writes always ask you to confirm; subprocesses, protected-path writes, and MCP/host-tool calls visible in the submitted cell require review. " +
-    "Calls hidden in helpers defined by earlier cells are outside this review. " +
-    `Capability marker: ${TASK_GROUP_PROC_CANCEL_MARKER}`;
   protected readonly rememberScope = "session" as const;
-  protected get strict(): boolean | undefined { return true; }
 
   private readonly analyzer = new EvalCodeBehaviorAnalyzer();
 
@@ -64,16 +46,6 @@ export class EvalToolGate extends ToolGate {
       // MCP prefix; namespace globals need the inventory to be recognized.
       return undefined;
     }
-  }
-
-  protected buildSchema(zod: ZodLike): unknown {
-    return zod.object({
-      language: zod.enum(["py", "js"]),
-      code: zod.string(),
-      title: zod.string().optional(),
-      timeout: zod.number().optional(),
-      reset: zod.boolean().optional(),
-    });
   }
 
   protected extractSubject(params: unknown): string {
@@ -116,26 +88,5 @@ export class EvalToolGate extends ToolGate {
 
   protected promptSubjectLabel(): string {
     return this.deps.t.promptCode;
-  }
-
-  protected delegate(
-    params: unknown,
-    signal: AbortSignal | undefined,
-    onUpdate: ToolUpdateCallback,
-    ctx: ExtensionCtx,
-  ): Promise<AgentToolResult> {
-    if (!ctx.invokeTool) {
-      this.deps.logger.log("eval: ctx.invokeTool unavailable — cannot delegate");
-      return Promise.resolve({
-        content: [{
-          type: "text",
-          text: "Error: native eval tool delegation unavailable in this host " +
-            "(disable with coverage.eval=false in smart-approve.json)",
-        }],
-        details: { error: "invokeTool-unavailable" },
-        isError: true,
-      });
-    }
-    return ctx.invokeTool(params as Record<string, unknown>, { signal, onUpdate });
   }
 }

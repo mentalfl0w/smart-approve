@@ -2,17 +2,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { detectLang, getI18n } from "../i18n";
-import type { AgentToolResult, ExtensionAPI, ExtensionCtx, HostToolInfo, ToolDefinition } from "../types";
+import type { AgentToolResult, ExtensionAPI, ExtensionCtx, HostToolInfo } from "../types";
 
 interface TestCallEvent {
   toolName: string;
   input: Record<string, unknown>;
-}
-
-interface TestHookResult {
-  block?: boolean;
-  reason?: string;
-  input?: Record<string, unknown>;
 }
 
 export type TestHandler = (event: unknown, ctx: unknown) => Promise<unknown>;
@@ -21,7 +15,8 @@ type TestCommand = Parameters<ExtensionAPI["registerCommand"]>[1];
 
 interface HostHarness {
   api: ExtensionAPI;
-  registered: ToolDefinition[];
+  nativeBash: NativeTool;
+  nativeEval: NativeTool;
   handlers: Map<string, TestHandler[]>;
   commands: Map<string, TestCommand>;
   delegated: Record<string, unknown>[];
@@ -29,9 +24,9 @@ interface HostHarness {
   initialize: (ctx: ExtensionCtx) => Promise<void>;
 }
 
-type OmpCallResult =
-  | { kind: "ready"; input: Record<string, unknown> }
-  | { kind: "blocked"; reason: string };
+interface NativeTool {
+  execute(id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: ExtensionCtx): Promise<AgentToolResult>;
+}
 
 export function isTestCallEvent(value: unknown): value is TestCallEvent {
   return value !== null &&
@@ -44,20 +39,6 @@ export function isTestCallEvent(value: unknown): value is TestCallEvent {
     !Array.isArray(value.input);
 }
 
-function isTestHookResult(value: unknown): value is TestHookResult {
-  if (value === null || typeof value !== "object") return false;
-  if ("block" in value && value.block !== undefined && typeof value.block !== "boolean") return false;
-  if ("reason" in value && value.reason !== undefined && typeof value.reason !== "string") return false;
-  if (
-    "input" in value &&
-    value.input !== undefined &&
-    (value.input === null || typeof value.input !== "object" || Array.isArray(value.input))
-  ) {
-    return false;
-  }
-  return true;
-}
-
 export function isBlocked(value: unknown): value is { block: true; reason: string } {
   return value !== null &&
     typeof value === "object" &&
@@ -68,7 +49,6 @@ export function isBlocked(value: unknown): value is { block: true; reason: strin
 }
 
 export function makeContext(
-  delegated: Record<string, unknown>[],
   notices: string[],
   hasUI = false,
   sessionId: string | null = "test-session",
@@ -89,23 +69,12 @@ export function makeContext(
       setStatus: () => undefined,
       notify: (message: string) => notices.push(message),
     },
-    invokeTool: async (params: Record<string, unknown>) => {
-      delegated.push(params);
-      const serviceName = params.name;
-      return {
-        content: [{ type: "text", text: "native result" }],
-        details: typeof serviceName === "string"
-          ? { service: { name: serviceName, state: "running" } }
-          : { native: true },
-      } as AgentToolResult;
-    },
   };
   // This object is a structural stand-in for the runtime-created extension context.
   return context as unknown as ExtensionCtx;
 }
 
 export function makeHost(tools: HostToolInfo[], beforeHandlers: TestHandler[] = []): HostHarness {
-  const registered: ToolDefinition[] = [];
   const handlers = new Map<string, TestHandler[]>([
     ["tool_call", [...beforeHandlers]],
     ["tool_result", []],
@@ -116,13 +85,6 @@ export function makeHost(tools: HostToolInfo[], beforeHandlers: TestHandler[] = 
   const delegated: Record<string, unknown>[] = [];
   const notices: string[] = [];
   let runtimeInitialized = false;
-  const field = () => {
-    const builder: { optional: () => unknown; describe: (text: string) => unknown } = {
-      optional: () => builder,
-      describe: (_text) => builder,
-    };
-    return builder;
-  };
   const api = {
     on: (event: string, handler: TestHandler) => {
       const bucket = handlers.get(event) ?? [];
@@ -133,22 +95,35 @@ export function makeHost(tools: HostToolInfo[], beforeHandlers: TestHandler[] = 
       commands.set(name, definition);
     },
     exec: async () => ({ code: 0, stdout: "", stderr: "" }),
-    registerTool: (tool: ToolDefinition) => registered.push(tool),
     getAllTools: () => {
       if (!runtimeInitialized) throw new Error("Extension runtime not initialized");
       return tools;
     },
-    zod: {
-      object: (value: unknown) => value,
-      string: field,
-      number: field,
-      boolean: field,
-      enum: (values: readonly string[]) => ({ values }),
-    },
+    zod: {},
   } as unknown as ExtensionAPI;
+  const native = (toolName: string): NativeTool => ({
+    async execute(toolCallId, input, _signal, _update, ctx) {
+      const event = { toolName, toolCallId, input };
+      for (const handler of handlers.get("tool_call")!) {
+        const decision = await handler(event, ctx);
+        if (isBlocked(decision)) {
+          return { content: [{ type: "text", text: decision.reason }], isError: true,
+            details: decision.reason === "(aborted)" ? { aborted: true } : undefined };
+        }
+      }
+      delegated.push(input);
+      const result: AgentToolResult = {
+        content: [{ type: "text", text: "native result" }],
+        details: input.name ? { service: { name: input.name, state: "running" } } : { native: true },
+      };
+      for (const handler of handlers.get("tool_result")!) await handler({ ...event, ...result, isError: !!result.isError }, ctx);
+      return result;
+    },
+  });
   return {
     api,
-    registered,
+    nativeBash: native("bash"),
+    nativeEval: native("eval"),
     handlers,
     commands,
     delegated,
@@ -181,23 +156,6 @@ export async function withTemporaryHome(run: (home: string) => Promise<void>): P
     else process.env.HOME = previous;
     fs.rmSync(home, { recursive: true, force: true });
   }
-}
-
-export async function runOmpToolCallHandlers(
-  handlers: TestHandler[],
-  toolName: string,
-  input: Record<string, unknown>,
-  ctx: ExtensionCtx,
-): Promise<OmpCallResult> {
-  let effectiveInput = input;
-  for (const handler of handlers) {
-    const result = await handler({ toolName, input }, ctx);
-    if (isTestHookResult(result) && result.block) {
-      return { kind: "blocked", reason: result.reason ?? "blocked" };
-    }
-    if (isTestHookResult(result) && result.input !== undefined) effectiveInput = result.input;
-  }
-  return { kind: "ready", input: effectiveInput };
 }
 
 export async function runPiToolCallHandlers(

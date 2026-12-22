@@ -28,7 +28,8 @@ function scenario(cwd: string, rows: Row[]) {
   h.deps.rules = rules;
   const delegated: Record<string, unknown>[] = [];
   const session = "replay";
-  h.ctx = makeContext(delegated, [], true, session, cwd);
+  h.ctx = makeContext([], true, session, cwd);
+  h.dispatch = async input => { delegated.push(input); return { content: [] }; };
   const branch = testBranch();
   Object.assign(h.ctx.sessionManager!, branch);
   h.deps.lifetimes = new SessionLifetimes(id => rules.expireWorkflows(id));

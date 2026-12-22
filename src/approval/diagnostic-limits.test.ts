@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { SessionLifetimes } from "../runtime/session";
 import { testBranch } from "../testing/host";
 import { BashToolGate } from "../tools/bash-tool";
-import { makeHarness, reasonOf } from "../tools/gate-harness";
+import { makeHarness, reasonOf, run as runGate } from "../tools/gate-harness";
 
 const helper = "ssh ops@node-a.invalid 'sh /work/diag-72/check.sh'";
 const trace = "ssh ops@node-a.invalid 'docker exec web jcmd 1 JFR.start settings=/diag/minimal.jfc duration=10s filename=/diag/trace.jfr'";
@@ -21,7 +21,7 @@ function setup(key = {}, kind: "main" | "sub" = "main", allowed = true) {
   const gate = new BashToolGate(h.deps);
   const input = (text: string) => life.input(h.ctx, { text, source: "interactive" });
   const user = (content: string) => life.delivered(kind, { role: "user", content });
-  const run = (command: string) => gate.execute({ command }, undefined, undefined, h.ctx);
+  const run = (command: string) => runGate(BashToolGate, h, { command });
   const prepare = (command: string) => gate.authorize({ command }, undefined, h.ctx);
   return { ...h, branch, life, input, user, run, prepare };
 }

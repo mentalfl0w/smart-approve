@@ -8,10 +8,10 @@ import { detectLang, getI18n } from "./i18n";
 import type { ExtensionCtx } from "./types";
 import {
   isTestCallEvent, isBlocked, makeContext, makeHost, builtin, withTemporaryHome,
-  runOmpToolCallHandlers, runPiToolCallHandlers, type TestHandler,
+  runPiToolCallHandlers, type TestHandler,
 } from "./testing/host";
 
-test("OMP native wrappers preserve schemas, rewritten Eval input, proc guards, and results", async () => {
+test("OMP keeps native Bash and Eval, checks visible input and tracks services", async () => {
   await withTemporaryHome(async (home) => {
     const bashSchema = { native: "bash", fields: ["command", "timeout", "cwd", "pty", "async", "name", "ready"] };
     const evalSchema = { native: "eval", languages: ["py", "js"] };
@@ -21,25 +21,10 @@ test("OMP native wrappers preserve schemas, rewritten Eval input, proc guards, a
       builtin("write", { native: "write" }),
       builtin("edit", { native: "edit" }),
     ]);
-    let rewrittenCode = 'await Bun.$`rm -rf /`';
-    host.handlers.get("tool_call")!.unshift(async (event) => {
-      if (!isTestCallEvent(event) || event.toolName !== "eval") return;
-      return { input: { ...event.input, code: rewrittenCode, title: "rewritten" } };
-    });
-
     smartApprove(host.api);
-    assert.equal(host.registered.length, 0);
-    const ctx = makeContext(host.delegated, host.notices);
+    const ctx = makeContext(host.notices);
     await host.initialize(ctx);
-    assert.deepEqual(host.registered.map((tool) => tool.name), ["bash", "eval"]);
-    assert.strictEqual(host.registered[0].parameters, bashSchema);
-    assert.strictEqual(host.registered[1].parameters, evalSchema);
-    assert.match(host.registered[0].description, /Native bash instructions/);
-    assert.match(host.registered[1].description, /Native eval instructions/);
-    assert.match(host.registered[1].description, /omp-task-group-pool-proc-cancel:v1/);
-    assert.doesNotMatch(host.registered[0].description, /omp-task-group-pool-proc-cancel:v1/);
-    assert.equal(host.registered.some((tool) => tool.name === "hub"), false);
-    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const bashTool = host.nativeBash;
     const serviceParams = {
       command: "bash",
       name: "smart-approve-shell",
@@ -73,7 +58,7 @@ test("OMP native wrappers preserve schemas, rewritten Eval input, proc guards, a
 
     // Public proc routing is by project + name; another session targeting the
     // same service must not become an untracked bypass.
-    const otherSessionCtx = makeContext(host.delegated, host.notices, false, "other-session");
+    const otherSessionCtx = makeContext(host.notices, false, "other-session");
     const crossSessionDangerous = await callHandler(
       { toolName: "write", input: { path: "proc://smart-approve-shell", content: "rm -rf /" } },
       otherSessionCtx,
@@ -146,36 +131,13 @@ test("OMP native wrappers preserve schemas, rewritten Eval input, proc guards, a
     const hubCall = await callHandler({ toolName: "hub", input: { op: "start" } }, ctx);
     assert.equal(hubCall, undefined);
 
-    const evalTool = host.registered.find((tool) => tool.name === "eval")!;
-    const original = { language: "js", code: "1 + 1", timeout: 20, reset: false };
-    const rewritten = await runOmpToolCallHandlers(
-      host.handlers.get("tool_call")!,
-      "eval",
-      original,
-      ctx,
-    );
-    if (rewritten.kind === "blocked") throw new Error(rewritten.reason);
-    const blockedEval = await evalTool.execute("eval-danger", rewritten.input, undefined, undefined, ctx);
+    const cell = { language: "js", code: "const answer = 42", timeout: 20, reset: false };
+    const blockedEval = await host.nativeEval.execute("eval-danger", { ...cell, code: 'await Bun.$`rm -rf /`' }, undefined, undefined, ctx);
     assert.equal(blockedEval.isError, true);
     assert.equal(host.delegated.length, 2);
-
-    rewrittenCode = "const answer = 42";
-    const safeRewrite = await runOmpToolCallHandlers(
-      host.handlers.get("tool_call")!,
-      "eval",
-      original,
-      ctx,
-    );
-    if (safeRewrite.kind === "blocked") throw new Error(safeRewrite.reason);
-    const evalResult = await evalTool.execute("eval-safe", safeRewrite.input, undefined, undefined, ctx);
+    const evalResult = await host.nativeEval.execute("eval-safe", cell, undefined, undefined, ctx);
     assert.equal(evalResult.content[0].text, "native result");
-    assert.deepEqual(host.delegated[2], {
-      language: "js",
-      code: "const answer = 42",
-      timeout: 20,
-      reset: false,
-      title: "rewritten",
-    });
+    assert.deepEqual(host.delegated[2], cell);
     assert.equal(host.delegated.length, 3);
 
     const statusCommand = host.commands.get("smart-approve")!;
@@ -207,8 +169,7 @@ test("Pi uses one pre-execution gate without shadowing native Bash", async () =>
       builtin("edit", { native: "edit" }),
     ], [mutator]);
     smartApprove(host.api);
-    assert.equal(host.registered.length, 0);
-    const ctx = makeContext(host.delegated, host.notices);
+    const ctx = makeContext(host.notices);
     await host.initialize(ctx);
     const handlers = host.handlers.get("tool_call")!;
     const blocked = await runPiToolCallHandlers(handlers, { toolName: "bash", input: { command: "ls" } }, ctx);
@@ -233,9 +194,8 @@ test("OMP reports shell-only proc input when Eval coverage is disabled", async (
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices);
+    const ctx = makeContext(host.notices);
     await host.initialize(ctx);
-    assert.deepEqual(host.registered.map((tool) => tool.name), ["bash"]);
     await host.commands.get("smart-approve")!.handler("status", ctx);
     assert.match(host.notices.at(-1) ?? "", /coverage: bash=true eval=false proc-input=shell-only protected-paths=direct-tools\n/);
   });
@@ -249,21 +209,21 @@ test("OMP does not report tracked proc input without a stable session id", async
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, false, null);
+    const ctx = makeContext(host.notices, false, null);
     await host.initialize(ctx);
     await host.commands.get("smart-approve")!.handler("status", ctx);
     assert.match(host.notices.at(-1) ?? "", /coverage: bash=true eval=true proc-input=false protected-paths=direct-tools\n/);
   });
 });
 
-test("OMP reports shell-only proc input when native wrappers are incomplete", async () => {
+test("OMP reports shell-only proc input without Eval", async () => {
   await withTemporaryHome(async () => {
     const host = makeHost([
       builtin("bash", { native: "bash" }),
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices);
+    const ctx = makeContext(host.notices);
     await host.initialize(ctx);
     await host.commands.get("smart-approve")!.handler("status", ctx);
     assert.match(host.notices.at(-1) ?? "", /coverage: bash=true eval=false proc-input=shell-only protected-paths=direct-tools\n/);
@@ -282,7 +242,7 @@ test("protected path reviews honor a remembered session choice", async () => {
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     await host.initialize(ctx);
     let selectCalls = 0;
     const select = ctx.ui.select!;
@@ -321,7 +281,7 @@ test("system-sensitive file writes always require a user decision", async () => 
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const uiCtx = makeContext(host.delegated, host.notices, true);
+    const uiCtx = makeContext(host.notices, true);
     await host.initialize(uiCtx);
     const selectTitles: string[] = [];
     const select = uiCtx.ui.select!;
@@ -343,9 +303,7 @@ test("system-sensitive file writes always require a user decision", async () => 
     assert.ok(selectTitles[0].includes(t.requiresUserDecisionNote));
 
     // No UI means nobody can confirm, so even autoInHeadless blocks.
-    const headlessCtx = makeContext(
-      host.delegated,
-      host.notices,
+    const headlessCtx = makeContext(host.notices,
       false,
       "headless-session",
       "/work/other",
@@ -374,7 +332,7 @@ test("auto mode protected-path review asks with UI and blocks without UI", async
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const uiCtx = makeContext(host.delegated, host.notices, true);
+    const uiCtx = makeContext(host.notices, true);
     await host.initialize(uiCtx);
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
@@ -387,9 +345,7 @@ test("auto mode protected-path review asks with UI and blocks without UI", async
 
     // Use a different cwd so the UI session's remembered decision does not
     // mask the headless no-UI policy in this shared allow-list instance.
-    const headlessCtx = makeContext(
-      host.delegated,
-      host.notices,
+    const headlessCtx = makeContext(host.notices,
       false,
       "headless-session",
       "/work/other",
@@ -415,7 +371,7 @@ test("auto mode protected-path review blocks headless when no verdict exists", a
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices, false);
+    const ctx = makeContext(host.notices, false);
     await host.initialize(ctx);
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
@@ -440,7 +396,7 @@ test("explicit autoFallback config shows a migration warning", async () => {
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices);
+    const ctx = makeContext(host.notices);
     await host.initialize(ctx);
     const warning = getI18n(detectLang()).autoFallbackDeprecated;
     assert.ok(host.notices.includes(warning), host.notices.join("\n"));
@@ -455,7 +411,7 @@ test("default config does not show the autoFallback migration warning", async ()
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const ctx = makeContext(host.delegated, host.notices);
+    const ctx = makeContext(host.notices);
     await host.initialize(ctx);
     assert.ok(!host.notices.some((notice) => notice.includes("autoFallback")), host.notices.join("\n"));
   });
@@ -472,10 +428,10 @@ test("OMP tracks proc cwd changes so later relative protected writes are gated",
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "smart-approve-proc-cwd-"));
     const awsDir = path.join(workspace, ".aws");
     fs.mkdirSync(awsDir);
-    const ctx = makeContext(host.delegated, host.notices, false, "test-session", workspace);
+    const ctx = makeContext(host.notices, false, "test-session", workspace);
     await host.initialize(ctx);
 
-    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const bashTool = host.nativeBash;
     const toolCall = host.handlers.get("tool_call")!.at(-1)!;
     const toolResult = host.handlers.get("tool_result")!.at(-1)!;
 
@@ -605,10 +561,10 @@ test("OMP retains detached service classification after owner-session shutdown",
       builtin("write", { native: "write" }),
     ]);
     smartApprove(host.api);
-    const owner = makeContext(host.delegated, host.notices, false, "owner-session");
+    const owner = makeContext(host.notices, false, "owner-session");
     await host.initialize(owner);
 
-    const bashTool = host.registered.find((tool) => tool.name === "bash")!;
+    const bashTool = host.nativeBash;
     const serviceParams = { command: "bash", name: "detached-shell", pty: true };
     const serviceResult = await bashTool.execute("service", serviceParams, undefined, undefined, owner);
     assert.equal(serviceResult.content[0].text, "native result");
@@ -631,7 +587,7 @@ test("OMP retains detached service classification after owner-session shutdown",
     );
 
     for (const handler of host.handlers.get("session_shutdown") ?? []) await handler({}, owner);
-    const other = makeContext(host.delegated, host.notices, false, "other-session");
+    const other = makeContext(host.notices, false, "other-session");
     assert.equal(isBlocked(await dangerousWrite(other)), true);
 
     // Returning it to session lifetime lets the writing session clean it up.
@@ -655,7 +611,7 @@ test("session switch resets volatile grants, status and unfinished confirmations
     const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
     smartApprove(host.api);
     let id = "one";
-    const ctx = makeContext(host.delegated, host.notices, true);
+    const ctx = makeContext(host.notices, true);
     ctx.sessionManager = { getSessionId: () => id };
     let status: string | undefined;
     ctx.ui.setStatus = (key, text) => { if (key === "smart-approve-mode") status = text; };
@@ -706,7 +662,7 @@ test("host profile owns the config even with both hosts installed", async () => 
         if (dir === ompDir) host.api.pi = { getAgentDir: () => dir };
         else host.api.zod = undefined;
         smartApprove(host.api);
-        const ctx = makeContext(host.delegated, host.notices);
+        const ctx = makeContext(host.notices);
         await host.initialize(ctx);
         assert.ok(isBlocked(await host.handlers.get("tool_call")!.at(-1)!(
           { toolName: "write", input: { path: ".env" } }, ctx,
@@ -722,3 +678,76 @@ test("host profile owns the config even with both hosts installed", async () => 
     }
   });
 });
+
+for (const toolName of ["bash", "eval"]) {
+  test(`native ${toolName} publishes session consent only after a matching successful result`, () => withTemporaryHome(async home => {
+    fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"),
+      JSON.stringify({ reviewAll: true, llmAnalysis: false }));
+    const host = makeHost([builtin("bash", {}), builtin("eval", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, true);
+    await host.initialize(ctx);
+    let prompts = 0;
+    ctx.ui.select = async () => { prompts++; return getI18n(detectLang()).sessionAllow; };
+    const call = host.handlers.get("tool_call")![0];
+    const result = host.handlers.get("tool_result")![0];
+    const event = (toolCallId: string, command = "printf ok") =>
+      ({ toolName, toolCallId, input: toolName === "bash" ? { command } : { language: "js", code: JSON.stringify(command) } });
+    await call(event("rejected"), ctx);
+    await call(event("failed"), ctx);
+    await result({ ...event("failed"), isError: true }, ctx);
+    await call(event("changed"), ctx);
+    await result({ ...event("changed", "printf different"), isError: false }, ctx);
+    await call(event("expired"), ctx);
+    await host.handlers.get("turn_end")![0]({}, ctx);
+    await result({ ...event("expired"), isError: false }, ctx);
+    await call(event("ok"), ctx);
+    assert.equal(prompts, 5);
+    await result({ ...event("ok"), isError: false }, ctx);
+    await call(event("reuse"), ctx);
+    assert.equal(prompts, 5);
+  }));
+}
+
+for (const reviewAll of [true, false]) {
+  test(`native Bash rejects input changes during ${reviewAll ? "manual review" : "pass-through"}`, () => withTemporaryHome(async home => {
+    fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), JSON.stringify({ reviewAll, llmAnalysis: false }));
+    const host = makeHost([builtin("bash", {}), builtin("eval", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, true);
+    await host.initialize(ctx);
+    const input = { command: "printf first", name: "display", ready: { log: "first" } };
+    const event = { toolName: "bash", toolCallId: "one", input };
+    const call = host.handlers.get("tool_call")![0];
+    const opened = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string>();
+    ctx.ui.select = async () => { opened.resolve(); return answer.promise; };
+    const pending = call(event, ctx);
+    if (reviewAll) await opened.promise;
+    if (reviewAll) input.ready.log = "second";
+    else input.command = "printf second";
+    answer.resolve(getI18n(detectLang()).onceAllow);
+    assert.ok(isBlocked(await pending));
+    assert.equal(await call({ ...event, toolCallId: "two" }, ctx), undefined);
+  }));
+}
+
+test("Bash results cannot register an unrelated or failed service", () => withTemporaryHome(async () => {
+  const host = makeHost([builtin("bash", {}), builtin("write", {})]);
+  smartApprove(host.api);
+  const ctx = makeContext(host.notices);
+  await host.initialize(ctx);
+  const result = host.handlers.get("tool_result")![0];
+  const call = host.handlers.get("tool_call")![0];
+  const input = { command: "bash", name: "result-check" };
+  const report = (name: string, state: string, isError = false) =>
+    result({ toolName: "bash", input, details: { service: { name, state } }, isError }, ctx);
+  const stdin = () => call({ toolName: "write", input: { path: "proc://result-check", content: "rm -rf /" } }, ctx);
+  await report("other", "running");
+  await report(input.name, "running", true);
+  assert.equal(await stdin(), undefined);
+  await report(input.name, "running");
+  assert.ok(isBlocked(await stdin()));
+  await report(input.name, "exited");
+  assert.equal(await stdin(), undefined);
+}));
