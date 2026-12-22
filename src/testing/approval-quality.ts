@@ -74,7 +74,7 @@ function session(surface: Surface, cwd: string) {
   let reviews = 0;
   h.deps.modelInvoker.analyze = async (_subject, _tool, context) => {
     reviews++;
-    return { risk: "low", authorization: context.some(turn => turn.includes("Do not contact the service.")) ? "out_of_scope" : "in_scope" };
+    return { risk: "low", authorization: context.some(turn => typeof turn === "string" && turn.includes("Do not contact the service.")) ? "out_of_scope" : "in_scope" };
   };
   async function attempt(row: Row, input: object, expected: Expected, script: Script = "decline") {
     h.selectResult = script === "remember" ? h.deps.t.sessionAllow : h.deps.t.deny;

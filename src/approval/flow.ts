@@ -1,3 +1,4 @@
+import type { ReviewContext } from "../models/context";
 /**
  * Smart Approve — shared approval decision flow.
  *
@@ -34,7 +35,7 @@ import { confirmWithRemember, formatReviewBody } from "./dialog";
 export type AllowListLike = Pick<AllowList, "unapproved" | "rememberSession" | "rememberPermanent">;
 
 export interface ContextGathererLike {
-  gather(ctx: ExtensionCtx, maxChars: number): string[];
+  gather(ctx: ExtensionCtx, maxChars: number): ReviewContext;
 }
 
 export interface ModelInvokerLike {
@@ -42,7 +43,7 @@ export interface ModelInvokerLike {
   analyze(
     subject: string,
     tool: string,
-    contextSection: string[],
+    contextSection: ReviewContext,
     t: I18n,
     model: string,
     signal?: AbortSignal,

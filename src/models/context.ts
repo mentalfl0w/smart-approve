@@ -36,29 +36,59 @@ function extractMessageText(msg: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-/** Only user turns on the active branch. Budget newest first, present oldest first. */
+interface Message {
+  role?: string;
+  stopReason?: string;
+  content?: unknown;
+  synthetic?: boolean;
+  source?: string;
+}
+
+function messageAt(entry: unknown): Message | undefined {
+  const m = entry && typeof entry === "object" && "message" in entry ? entry.message : entry;
+  if (!m || typeof m !== "object") return;
+  const message = m as Message;
+  if (!message.synthetic && message.source !== "extension") return message;
+}
+
+/** Strings are user messages. Assistant text can explain a reply but cannot authorize. */
+export type ReviewContext = (string | { assistant: string })[];
 export class SessionContextGatherer {
   constructor(private readonly logger?: LoggerLike) {}
 
-  gather(ctx: ExtensionCtx, maxChars: number): string[] {
+  gather(ctx: ExtensionCtx, maxChars: number): ReviewContext {
     let remaining = Math.floor(maxChars);
     if (!Number.isFinite(remaining) || remaining <= 0) return [];
     try {
       const branch = ctx.sessionManager?.getBranch?.();
       if (!Array.isArray(branch)) return [];
-      const turns: string[] = [];
+      const users: { i: number; text: string; proposal?: string }[] = [];
       for (let i = branch.length - 1; i >= 0 && remaining > 0; i--) {
-        const entry = branch[i];
-        if (!entry || typeof entry !== "object") continue;
-        const msg = "message" in entry ? entry.message : entry;
-        if (!msg || typeof msg !== "object" || !("role" in msg) || msg.role !== "user") continue;
-        const text = stripAnsi(extractMessageText(msg) ?? "").trim();
+        const m = messageAt(branch[i]);
+        if (m?.role !== "user") continue;
+        const text = userExcerpt(stripAnsi(extractMessageText(m) ?? "").trim(), remaining);
         if (!text) continue;
-        const excerpt = userExcerpt(text, remaining);
-        turns.push(excerpt);
-        remaining -= excerpt.length;
+        users.push({ i, text });
+        remaining -= text.length;
       }
-      return turns.reverse();
+      let pairs = 0;
+      for (const u of users) {
+        if (!remaining || pairs === 2) break;
+        const m = messageAt(branch[u.i - 1]);
+        if (m?.role !== "assistant" || m.stopReason !== "stop") continue;
+        if (Array.isArray(m.content) && m.content.some(block => block?.type === "toolCall")) continue;
+        const text = stripAnsi(extractMessageText(m) ?? "").trim();
+        if (!text) continue;
+        u.proposal = userExcerpt(text, Math.min(400, remaining));
+        remaining -= u.proposal.length;
+        pairs++;
+      }
+      const turns: ReviewContext = [];
+      for (const u of users.reverse()) {
+        if (u.proposal) turns.push({ assistant: u.proposal });
+        turns.push(u.text);
+      }
+      return turns;
     } catch {
       this.logger?.log("Review context unavailable");
       return [];

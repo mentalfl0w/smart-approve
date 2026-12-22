@@ -1,10 +1,11 @@
+import type { ReviewContext } from "../models/context";
 import type { RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
 
 export interface NativeDecisionInput {
   subject: string;
   tool: string;
-  contextSection: string[];
+  contextSection: ReviewContext;
 }
 export type NativeDecisionState = Record<string, string | string[]>;
 export interface NativeDecisionChoiceQuestion {
@@ -34,7 +35,10 @@ export function verdict(risk: unknown, authorization: unknown, legacy?: unknown)
 
 export class NativeDecisionProtocol {
   state({ tool, subject, contextSection }: NativeDecisionInput): NativeDecisionState {
-    return contextSection.length ? { tool, subject, userRequests: contextSection } : { tool, subject };
+    if (!contextSection.length) return { tool, subject };
+    if (contextSection.every(turn => typeof turn === "string")) return { tool, subject, userRequests: contextSection };
+    const dialogue = contextSection.map(turn => typeof turn === "string" ? "user: " + turn : "assistant: " + turn.assistant);
+    return { tool, subject, dialogue };
   }
 
   questions(t: I18n): NativeDecisionQuestions {

@@ -40,7 +40,6 @@ const BEHAVIORS: Record<string, { en: string; zh: string }> = {
   "remote-fetch-exec": makeLabel("Pipeline feeds an interpreter", "管道输出传给解释器"),
   "write-sensitive-file": makeLabel("Write to system-sensitive file", "写系统敏感文件"),
   "write-block-device": makeLabel("Write to raw block device", "写裸块设备"),
-  "chmod-sys-dir": makeLabel("Change system directory permissions", "改系统目录权限"),
   "shutdown-reboot": makeLabel("Shutdown / reboot", "关机/重启"),
   "disk-format": makeLabel("Disk format / raw write", "格式化/裸写块设备"),
   "mount-block-device": makeLabel("Mount / unmount block device", "挂载/卸载块设备"),

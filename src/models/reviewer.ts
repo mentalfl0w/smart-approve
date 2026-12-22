@@ -1,3 +1,4 @@
+import type { ReviewContext } from "../models/context";
 import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
 import type { I18n } from "../i18n";
 import type { LoggerLike } from "../runtime/logger";
@@ -43,7 +44,7 @@ export class ModelInvoker {
   async analyze(
     subject: string,
     tool: string,
-    contextSection: string[],
+    contextSection: ReviewContext,
     t: I18n,
     model: string,
     signal?: AbortSignal,
