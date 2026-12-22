@@ -1,3 +1,5 @@
+import { ModelInvoker } from "./reviewer";
+import type { ExtensionCtx } from "../types";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
@@ -11,9 +13,8 @@ import type { LoggerLike } from "../runtime/logger";
 
 const input: NativeDecisionInput = {
   subject: "git push --force origin feature",
-  subjectLabel: "Shell command",
-  behaviorLabels: ["force-push"],
-  contextSection: "The user asked to publish a feature branch.",
+  tool: "bash",
+  contextSection: ["The user asked to publish a feature branch."],
 };
 const translations = getI18n("en");
 const silentLogger: LoggerLike = { log() {} };
@@ -35,7 +36,7 @@ test("OMP native judge reuses registry credentials and preserves high risk", asy
         judge: async () => ({
           answers: {
             risk: { type: "choice", choice: "high" },
-            recommend: { type: "choice", choice: "allow" },
+            authorization: { type: "choice", choice: "in_scope" },
           },
         }),
       };
@@ -43,14 +44,13 @@ test("OMP native judge reuses registry credentials and preserves high risk", asy
   };
   const adapter = new OmpNativeJudgeDecisionAdapter(
     new NativeDecisionProtocol(),
-    1_000,
     silentLogger,
     async () => support,
   );
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, input, translations),
-    { matched: true, analysis: { risk: "high", recommend: "allow" } },
+    { matched: true, analysis: { risk: "high", authorization: "in_scope" } },
   );
   assert.deepEqual(receivedConnection, {
     apiKey: "registry-token",
@@ -67,7 +67,6 @@ test("OMP versions without createNativeJudge keep judgment models unavailable in
   };
   const adapter = new OmpNativeJudgeDecisionAdapter(
     new NativeDecisionProtocol(),
-    1_000,
     silentLogger,
     async () => ({ isJudgmentApi: () => true }),
   );
@@ -88,7 +87,6 @@ test("OMP judgment API fallback recognizes native API when isJudgmentApi is abse
   };
   const adapter = new OmpNativeJudgeDecisionAdapter(
     new NativeDecisionProtocol(),
-    1_000,
     silentLogger,
     async () => ({}),
   );
@@ -117,17 +115,10 @@ test("OMP native timeout aborts the judge and returns no verdict", async () => {
       },
     }),
   };
-  const adapter = new OmpNativeJudgeDecisionAdapter(
-    new NativeDecisionProtocol(),
-    10,
-    silentLogger,
-    async () => support,
-  );
-
-  assert.deepEqual(
-    await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, input, translations),
-    { matched: true, analysis: null },
-  );
+  const invoker = new ModelInvoker(silentLogger, 10, async () => support);
+  const answer = await invoker.analyze(input.subject, input.tool, input.contextSection, translations,
+    `${model.provider}/${model.id}`, undefined, { modelRegistry: registry } as ExtensionCtx);
+  assert.equal(answer, null);
   assert.equal(judgeSignal?.aborted, true);
 });
 
@@ -166,7 +157,7 @@ test("OMP's built-in loader uses the real NativeJudge transport", async () => {
         model: "local-native-judge",
         answers: {
           risk: { type: "choice", choice: "high", probabilities: { low: 0, medium: 0.1, high: 0.9 }, confidence: 0.9 },
-          recommend: { type: "choice", choice: "deny", probabilities: { allow: 0.05, deny: 0.95 }, confidence: 0.95 },
+          authorization: { type: "choice", choice: "out_of_scope", probabilities: { in_scope: 0.05, out_of_scope: 0.95, unclear: 0 }, confidence: 0.95 },
         },
         usage: { input_tokens: 11, output_tokens: 0, cost: 0 },
       });
@@ -181,18 +172,18 @@ test("OMP's built-in loader uses the real NativeJudge transport", async () => {
     resolver: () => "local-token",
     resolveModelHeaders: async () => ({ "x-model-route": "catalog" }),
   };
-  const adapter = new OmpNativeJudgeDecisionAdapter(new NativeDecisionProtocol(), 5_000, silentLogger);
+  const adapter = new OmpNativeJudgeDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
 
   try {
     assert.deepEqual(
       await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, input, translations),
-      { matched: true, analysis: { risk: "high", recommend: "deny" } },
+      { matched: true, analysis: { risk: "high", authorization: "out_of_scope" } },
     );
     assert.equal(requestPath, "/api/alpha/decisions");
     assert.equal(authorization, "Bearer local-token");
     assert.equal(routeHeader, "catalog");
     assert.equal(requestModel, model.id);
-    assert.deepEqual(questionNames.sort(), ["recommend", "risk"]);
+    assert.deepEqual(questionNames.sort(), ["authorization", "risk"]);
   } finally {
     server.stop(true);
   }

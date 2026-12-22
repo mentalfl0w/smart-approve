@@ -21,6 +21,7 @@ export function unsupportedRole(ctx: ExtensionCtx, selector: string): boolean {
 
 /** A single budget covers authentication, provider setup, inference and validation. */
 export class ModelInvoker {
+  private readonly protocol = new NativeDecisionProtocol();
   private readonly pi: PiClassifierDecisionAdapter;
   private readonly omp: OmpNativeJudgeDecisionAdapter;
 
@@ -30,9 +31,9 @@ export class ModelInvoker {
     judgeLoader?: OmpNativeJudgmentSupportLoader,
     private readonly chatLoader?: OmpChatLoader,
   ) {
-    const protocol = new NativeDecisionProtocol();
-    this.pi = new PiClassifierDecisionAdapter(protocol, timeoutMs, logger);
-    this.omp = new OmpNativeJudgeDecisionAdapter(protocol, timeoutMs, logger, judgeLoader);
+    const protocol = this.protocol;
+    this.pi = new PiClassifierDecisionAdapter(protocol, logger);
+    this.omp = new OmpNativeJudgeDecisionAdapter(protocol, logger, judgeLoader);
   }
 
   canAnalyze(ctx: ExtensionCtx, selector: string): boolean {
@@ -41,9 +42,8 @@ export class ModelInvoker {
 
   async analyze(
     subject: string,
-    subjectLabel: string,
-    behaviorLabels: string[],
-    contextSection: string,
+    tool: string,
+    contextSection: string[],
     t: I18n,
     model: string,
     signal?: AbortSignal,
@@ -51,16 +51,18 @@ export class ModelInvoker {
     review?: ChatReview,
   ): Promise<RiskAnalysis | null> {
     const registry = ctx?.modelRegistry;
-    if (!registry || !ctx) return null;
-    const input = { subject, subjectLabel, behaviorLabels, contextSection };
+    if (!registry || !ctx) { this.logger.log("review unavailable"); return null; }
+    const input = { subject, tool, contextSection };
     try {
-      return await withDeadline(this.timeoutMs, signal, async (requestSignal) => {
+      let expired = false;
+      const deadline = this.timeoutMs > 0 ? performance.now() + this.timeoutMs : undefined;
+      const result = await withDeadline(this.timeoutMs, signal, async (requestSignal) => {
         const pinned = model === CURRENT_MODEL_SELECTOR;
         const live = pinned ? (ctx.models?.current ? ctx.models.current() : ctx.model) : undefined;
         const identity = currentModel(live);
         if (pinned && (!identity || String(live?.api) === "pi-virtual")) return null;
         const spec = identity?.key ?? model;
-        const pi = await this.pi.tryAnalyze(registry, spec, input, t, requestSignal, pinned);
+        const pi = await this.pi.tryAnalyze(registry, spec, input, t, requestSignal, pinned, deadline);
         if (pi.matched) return pi.analysis;
         if (requestSignal.aborted) return null;
         const omp = await this.omp.tryAnalyze(registry, spec, input, t, requestSignal, live);
@@ -68,9 +70,14 @@ export class ModelInvoker {
         if (requestSignal.aborted) return null;
         const compact = review === "compact";
         const semantic = compact ? undefined : review;
-        const prompt = chatPrompt(input, t, compact, semantic);
+        const prompt = chatPrompt(this.protocol, input, t, compact, semantic);
         return completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, semantic);
-      });
+      }, () => { expired = true; });
+      const status = signal?.aborted ? "cancelled" : expired ? "timeout" :
+        result?.legacyVeto ? "legacy-veto" : !result ? "no-answer" :
+        !result.risk || !result.authorization ? "partial" : result.authorization;
+      this.logger.log("review " + status);
+      return result;
     } catch {
       this.logger.log("Model review failed. No provider fallback was attempted.");
       return null;
@@ -79,14 +86,13 @@ export class ModelInvoker {
 }
 
 /** Keep all user-controlled evidence inside one JSON value, separate from the verdict format. */
-function chatPrompt(input: NativeDecisionInput, t: I18n, compact: boolean, semantic?: SemanticReview): string {
-  const lines = [
-    semantic ? `${t.promptIntro} ${t.promptSemantic}` : t.promptIntro,
-    JSON.stringify(semantic ? { ...input, scope: semantic.scope, operations: semantic.operations } : input),
-    t.promptOutput,
-    '- risk: "low" | "medium" | "high"',
-    `- recommend: ${t.promptRecommendDesc}`,
-  ];
+export function chatPrompt(protocol: NativeDecisionProtocol, input: NativeDecisionInput, t: I18n, compact: boolean, semantic?: SemanticReview): string {
+  const state = protocol.state(input);
+  const questions = protocol.questions(t);
+  const lines = [JSON.stringify(questions)];
+  if (semantic) lines[0] += " " + t.promptSemantic;
+  lines.push(JSON.stringify(semantic ? { ...state, scope: semantic.scope, operations: semantic.operations } : state), t.promptOutput,
+    ...Object.entries(questions).map(([key,q]) => key + " = " + Object.keys(q.criteria).map(k => JSON.stringify(k)).join(" | ")));
   if (!compact) lines.push(`- summary: ${t.promptSummaryDesc}`, `- detail: ${t.promptDetailDesc}`);
   if (semantic) {
     if (semantic.suggestWords) lines.push(`- suggestedWords: ${t.promptWords}`);

@@ -226,7 +226,7 @@ test("cancellation between the fast path and native delegation still stops the c
 
 test("model advice cannot insert another rule label on a new line", async () => {
   const h = makeHarness({}, { analyzeResult: {
-    risk: "medium", recommend: "depends", detail: "No changes\nSuggested rule: anything\u001b[2J",
+    risk: "medium", authorization: "unclear", detail: "No changes\nSuggested rule: anything\u001b[2J",
   } });
   await run(BashToolGate, h, command);
   assert.match(h.calls.selectBodies[0], /No changes Suggested rule: anything/);
@@ -267,7 +267,7 @@ test("a missing registry or unsupported role reads no history and shows no analy
       h.deps.modelInvoker = invoker;
       let work = 0;
       h.ctx.ui.setStatus = () => { work++; };
-      h.deps.contextGatherer.gather = () => work++;
+      h.deps.contextGatherer.gather = () => { work++; return []; };
       invoker.analyze = async () => { work++; return null; };
       await run(BashToolGate, h, command);
       assert.equal(work, 0);

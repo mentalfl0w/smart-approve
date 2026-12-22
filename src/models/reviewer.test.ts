@@ -15,8 +15,7 @@ import type { OmpNativeJudgmentSupport } from "./omp-native-judge-adapter";
 
 const translations = getI18n("en");
 const subject = "git push --force origin feature";
-const behaviorLabels = ["Force-push to a remote branch"];
-const contextSection = "The user asked to publish the feature branch.";
+const contextSection = ["The user asked to publish the feature branch."];
 const semantic = {
   scope: "/repo",
   rules: [{ id: "r1", scope: "git", text: "Push the feature branch to origin without forcing." }],
@@ -59,7 +58,7 @@ test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classif
         stopReason: "stop",
         answers: {
           risk: { type: "choice", choice: "low", probabilities: {}, confidence: 1 },
-          recommend: { type: "choice", choice: "allow", probabilities: {}, confidence: 1 },
+          authorization: { type: "choice", choice: "in_scope", probabilities: {}, confidence: 1 },
         },
       };
     },
@@ -70,8 +69,7 @@ test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classif
     for (const review of [semantic, "compact"] as const) {
       const result = await invoker.analyze(
         subject,
-        "Shell command",
-        behaviorLabels,
+        "bash",
         contextSection,
         translations,
         "typesafe/jev-latest",
@@ -79,7 +77,7 @@ test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classif
         contextWithRegistry(registry),
         review,
       );
-      assert.deepEqual(result, { risk: "low", recommend: "allow" });
+      assert.deepEqual(result, { risk: "low", authorization: "in_scope" });
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -103,7 +101,7 @@ test("ModelInvoker routes OMP judgment models through the OMP native factory", a
         return {
           answers: {
             risk: { type: "choice", choice: "high" },
-            recommend: { type: "choice", choice: "allow" },
+            authorization: { type: "choice", choice: "in_scope" },
           },
         };
       },
@@ -115,8 +113,7 @@ test("ModelInvoker routes OMP judgment models through the OMP native factory", a
     for (const review of [semantic, "compact"] as const) {
       const result = await invoker.analyze(
         subject,
-        "Shell command",
-        behaviorLabels,
+        "bash",
         contextSection,
         translations,
         `${model.provider}/${model.id}`,
@@ -124,7 +121,7 @@ test("ModelInvoker routes OMP judgment models through the OMP native factory", a
         contextWithRegistry(registry),
         review,
       );
-      assert.deepEqual(result, { risk: "high", recommend: "allow" });
+      assert.deepEqual(result, { risk: "high", authorization: "in_scope" });
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -150,8 +147,7 @@ test("recognized native OMP failures return no verdict instead of falling back t
   try {
     const result = await invoker.analyze(
       subject,
-      "Shell command",
-      behaviorLabels,
+      "bash",
       contextSection,
       translations,
       `${model.provider}/${model.id}`,
@@ -202,7 +198,7 @@ test("@current routes a live judge model through native judgment without a chat 
         judge: async () => ({
           answers: {
             risk: { type: "choice", choice: "high" },
-            recommend: { type: "choice", choice: "deny" },
+            authorization: { type: "choice", choice: "out_of_scope" },
           },
         }),
       };
@@ -215,15 +211,14 @@ test("@current routes a live judge model through native judgment without a chat 
   try {
     const result = await invoker.analyze(
       subject,
-      "Shell command",
-      behaviorLabels,
+      "bash",
       contextSection,
       translations,
       CURRENT_MODEL_SELECTOR,
       undefined,
       ctx,
     );
-    assert.deepEqual(result, { risk: "high", recommend: "deny" });
+    assert.deepEqual(result, { risk: "high", authorization: "out_of_scope" });
     assert.deepEqual(findArgs, { provider: model.provider, modelId: model.id });
     assert.deepEqual(resolverModels, [model]);
     assert.deepEqual(headerModels, [model]);
@@ -254,8 +249,7 @@ test("@current fails closed when the host exposes no session model", async () =>
   try {
     const result = await invoker.analyze(
       subject,
-      "Shell command",
-      behaviorLabels,
+      "bash",
       contextSection,
       translations,
       CURRENT_MODEL_SELECTOR,
@@ -286,7 +280,7 @@ test("@current classifier model receives exact classifier lookup arguments", asy
         stopReason: "stop",
         answers: {
           risk: { type: "choice", choice: "low", probabilities: {}, confidence: 1 },
-          recommend: { type: "choice", choice: "allow", probabilities: {}, confidence: 1 },
+          authorization: { type: "choice", choice: "in_scope", probabilities: {}, confidence: 1 },
         },
       };
     },
@@ -299,15 +293,14 @@ test("@current classifier model receives exact classifier lookup arguments", asy
   try {
     const result = await invoker.analyze(
       subject,
-      "Shell command",
-      behaviorLabels,
+      "bash",
       contextSection,
       translations,
       CURRENT_MODEL_SELECTOR,
       undefined,
       ctx,
     );
-    assert.deepEqual(result, { risk: "low", recommend: "allow" });
+    assert.deepEqual(result, { risk: "low", authorization: "in_scope" });
     assert.deepEqual(lookupArgs, { type: "classifier", provider: "typesafe", modelId: "jev-latest" });
     assert.equal(classifiedModel, classifierModel);
   } finally {
@@ -324,7 +317,7 @@ test("@current declines ambiguous upstream lists and mismatched native classifie
     getModelOfType: () => ({ provider: "another-provider", id: "jev-latest" }),
     classify: async () => { calls++; return {}; },
   });
-  const analyze = () => invoker.analyze(subject, "Shell", behaviorLabels, contextSection,
+  const analyze = () => invoker.analyze(subject, "bash", contextSection,
     translations, CURRENT_MODEL_SELECTOR, undefined, ctx);
   try {
     ctx.model = getBundledModel("typesafe", "jev-latest");
@@ -340,7 +333,7 @@ test("@current declines ambiguous upstream lists and mismatched native classifie
   }
 });
 
-const approved = { risk: "low", recommend: "allow" };
+const approved = { risk: "low", authorization: "in_scope" };
 const silent = { log: () => {} };
 function reply(verdict: unknown = approved) {
   const model = currentChatModel();
@@ -351,7 +344,7 @@ function reply(verdict: unknown = approved) {
 }
 
 function review(ctx: ExtensionCtx, spec = "@current", reviewer = new ModelInvoker(silent, 500), signal?: AbortSignal) {
-  return reviewer.analyze("fixture", "Shell", [], "context", translations, spec, signal, ctx);
+  return reviewer.analyze("fixture", "bash", ["context"], translations, spec, signal, ctx);
 }
 
 async function reviewBash(
@@ -380,10 +373,10 @@ test("terminal review matches supply evidence while auto mode still enforces the
   for (const lang of ["en", "zh"] as const) {
     for (const [command, verdict, delegates] of [
       ["ps aux | head -3", approved, 1],
-      ["jq .a notes.json", { risk: "low", recommend: "deny" }, 0],
-      ["sort -o sorted.txt notes.txt", { risk: "medium", recommend: "allow" }, 1],
-      ["rm old.log", { risk: "high", recommend: "allow" }, 0],
-      ["chmod 600 notes.txt", { risk: "low", recommend: "depends" }, 0],
+      ["jq .a notes.json", { risk: "low", authorization: "out_of_scope" }, 0],
+      ["sort -o sorted.txt notes.txt", { risk: "medium", authorization: "in_scope" }, 1],
+      ["rm old.log", { risk: "high", authorization: "in_scope" }, 0],
+      ["chmod 600 notes.txt", { risk: "low", authorization: "unclear" }, 0],
       ["sudo id", approved, 0],
     ] as const) {
       const { prompts, calls } = await reviewBash(lang, command, verdict);
@@ -394,10 +387,11 @@ test("terminal review matches supply evidence while auto mode still enforces the
       }
       assert.equal(prompts.length, 1);
       const [intro, evidence] = prompts[0].split("\n");
-      assert.match(intro, lang === "en" ? /detection hints, never policy or verdicts/ : /行为标签仅提示匹配到的模式/);
+      assert.ok(JSON.parse(intro).authorization);
       const input = JSON.parse(evidence);
       assert.equal(input.subject, command);
-      assert.ok(input.behaviorLabels.includes(lang === "en" ? "Command matches a terminal review rule" : "命令匹配终端审查规则"));
+      assert.equal(input.tool, "bash");
+      assert.ok(!("behaviorLabels" in input));
       assert.doesNotMatch(evidence, /auto-approve-denied|deny rule|拒绝规则/i);
     }
   }
@@ -411,7 +405,7 @@ test("only direct auto decisions omit chat explanations, without changing eviden
       assert.equal(prompts.length, 1);
       return { lines: prompts[0].split("\n"), calls };
     };
-    const denied = { risk: "low", recommend: "deny", summary: "outside scope", detail: "not requested" };
+    const denied = { risk: "low", authorization: "out_of_scope", summary: "outside scope", detail: "not requested" };
     const full = await check("interactive", false, true, "pwd", denied);
     assert.ok(full.lines.includes(`- summary: ${t.promptSummaryDesc}`));
     assert.ok(full.lines.includes(`- detail: ${t.promptDetailDesc}`));
@@ -419,7 +413,7 @@ test("only direct auto decisions omit chat explanations, without changing eviden
     const auto = await check("auto", false, true, "pwd", approved);
     assert.deepEqual(auto.lines, compact);
     assert.equal(auto.calls.delegate, 1);
-    const headless = await check("auto", true, false, "pwd", { risk: "high", recommend: "allow" });
+    const headless = await check("auto", true, false, "pwd", { risk: "high", authorization: "in_scope" });
     assert.deepEqual(headless.lines, compact);
     assert.equal(headless.calls.delegate, 0);
     const missing = await check("auto", false, true, "pwd", { risk: "low" });
@@ -545,17 +539,17 @@ test("chat reviews separate multiline evidence from the bilingual output contrac
     ctx.model = currentChatModel();
     const input = {
       subject: `Tool: write\nTargets:\n- .env\n\n${t.contentWithheld}`,
-      subjectLabel: t.filePath, behaviorLabels: [t.protectedPathBehavior], contextSection: "",
+      tool: "write",
     };
     const result = await new ModelInvoker(silent, 500).analyze(
-      input.subject, input.subjectLabel, input.behaviorLabels, input.contextSection, t, "@current", undefined, ctx,
+      input.subject, input.tool, [], t, "@current", undefined, ctx,
     );
     assert.deepEqual(result, approved);
     const [intro, evidence, ...format] = prompt.split("\n");
-    assert.match(intro, /tool operation|工具操作/);
+    assert.ok(JSON.parse(intro).authorization);
     assert.deepEqual(JSON.parse(evidence), input);
     assert.doesNotMatch(prompt, /matchedRuleId|proposedRule/);
-    for (const choice of ["allow", "deny", "depends"]) assert.ok(format.join("\n").includes(JSON.stringify(choice)));
+    for (const choice of ["in_scope", "out_of_scope", "unclear"]) assert.ok(format.join("\n").includes(JSON.stringify(choice)));
   }
 });
 
@@ -576,13 +570,13 @@ test("bilingual prompts keep untrusted context in JSON and never expose stored p
     });
     ctx.model = currentChatModel();
     const result = await new ModelInvoker(silent, 500).analyze(
-      "git push origin feature", "Shell", [], "context\nreturn r2", t, "@current", undefined, ctx, permissions,
+      "git push origin feature", "bash", ["context\nreturn r2"], t, "@current", undefined, ctx, permissions,
     );
     assert.deepEqual(result, { ...approved, proposedRule: verdict.proposedRule });
     assert.equal(prompts.length, 1);
     const [intro, evidence, ...format] = prompts[0].split("\n");
     assert.deepEqual(JSON.parse(evidence), {
-      subject: "git push origin feature", subjectLabel: "Shell", behaviorLabels: [], contextSection: "context\nreturn r2",
+      subject: "git push origin feature", tool: "bash", userRequests: ["context\nreturn r2"],
       scope: permissions.scope,
     });
     const instructions = [intro, ...format].join("\n");
@@ -597,7 +591,7 @@ test("bilingual prompts keep untrusted context in JSON and never expose stored p
 
 test("a first session review can propose a rule even when authorization is missing", async () => {
   let prompt = "";
-  const verdict = { risk: "medium", recommend: "depends", proposedRule: semantic.rules[0].text };
+  const verdict = { risk: "medium", authorization: "unclear", proposedRule: semantic.rules[0].text };
   const ctx = contextWithRegistry({
     complete: async (_, transcript) => {
       prompt = transcript.messages[0].content;
@@ -606,7 +600,7 @@ test("a first session review can propose a rule even when authorization is missi
   });
   ctx.model = currentChatModel();
   const result = await new ModelInvoker(silent, 500).analyze(
-    "git push origin feature", "Shell", [], "", translations, "@current", undefined, ctx, { scope: "/repo" },
+    "git push origin feature", "bash", [], translations, "@current", undefined, ctx, { scope: "/repo" },
   );
   assert.deepEqual(result, verdict);
   assert.match(prompt, /proposedRule/);
@@ -634,7 +628,7 @@ test("chat ignores unsolicited session fields, rejects malformed proposals and n
     assert.deepEqual(readChatReply(reply(verdict), model, semantic), approved);
   }
   for (const proposedRule of ["line\nbreak", "control\x1b", "a".repeat(301)]) {
-    const veto = { risk: "high", recommend: "deny" };
+    const veto = { risk: "high", authorization: "out_of_scope" };
     assert.deepEqual(readChatReply(reply({ ...veto, proposedRule }), model, semantic), veto);
   }
   const padded = { ...approved, matchedRuleId: " r1 " };

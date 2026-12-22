@@ -50,7 +50,7 @@ export function formatReviewBody(
   } else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
   else if (!request.manualReview) lines.push(t.modelAdvice);
   if (analysis) {
-    for (const key of ["risk", "recommend", "summary", "detail"] as const) {
+    for (const key of ["risk", "authorization", "summary", "detail"] as const) {
       const value = analysis[key];
       if (value) lines.push(`${t[key]}: ${value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")}`);
     }

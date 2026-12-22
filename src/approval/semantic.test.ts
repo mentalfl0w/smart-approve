@@ -16,8 +16,8 @@ const t = getI18n(detectLang());
 const original = "ssh admin@server01 'docker logs --tail 20 nginx'";
 const similar = "ssh admin@server01 'docker logs --tail 10 nginx'";
 const edited = "Only inspect nginx status and logs";
-const match = { risk: "low", recommend: "allow", matchedRuleId: "r1" };
-const chain = { risk: "low", recommend: "allow", combinedEffectsCovered: true };
+const match = { risk: "low", authorization: "in_scope", matchedRuleId: "r1" };
+const chain = { risk: "low", authorization: "in_scope", combinedEffectsCovered: true };
 
 async function setup(home: string, mode = "interactive") {
   const dir = path.join(home, ".omp/agent");
@@ -29,7 +29,7 @@ async function setup(home: string, mode = "interactive") {
     provider: "openai-codex", api: "openai-codex-responses", kind: "chat" as const };
   const prompts: string[] = [];
   let review: () => Promise<unknown> = async () => ({
-    risk: "high", recommend: "deny", proposedRule: "Inspect services on server01",
+    risk: "high", authorization: "out_of_scope", proposedRule: "Inspect services on server01",
   });
   ctx.models = { resolve: () => model };
   ctx.modelRegistry = { complete: async (_, transcript) => {
@@ -186,7 +186,7 @@ test("rules never reach a different SSH target, directory, session or mandatory 
   await withTemporaryHome(async home => {
     const h = await setup(home);
     await h.run(original);
-    h.setReview(async () => ({ ...match, recommend: "deny" }));
+    h.setReview(async () => ({ ...match, authorization: "out_of_scope" }));
     await h.run("ssh admin@server02 uptime");
     await h.run("ssh root@server01 uptime");
     await h.run("sudo ssh admin@server01 uptime");
@@ -272,7 +272,7 @@ test("a selector without an editor can save, use and revoke rules beyond the twe
     const select = h.ctx.ui.select!;
     h.ctx.ui.select = async (_, labels) => labels.includes(t.moreChoices) ? t.moreChoices : labels.includes(t.editSimilar) ? t.deny : t.similarAllow;
     for (let n = 1; n <= 15; n++) {
-      h.setReview(async () => ({ risk: "medium", recommend: "depends", proposedRule: `Inspect service ${n}` }));
+      h.setReview(async () => ({ risk: "medium", authorization: "unclear", proposedRule: `Inspect service ${n}` }));
       await h.run(`ssh server${n === 1 ? 1 : 15} 'docker logs service${n}'`);
     }
     assert.equal(h.host.delegated.length, 15);
@@ -353,7 +353,7 @@ test("similar read grants form one group without a merge dialog or an umbrella p
       menus.push(labels);
       return menus.length <= 2 ? t.similarAllow : t.deny;
     };
-    const first = { risk: "medium", recommend: "depends", activity: "inspect-pipeline-job-logs",
+    const first = { risk: "medium", authorization: "unclear", activity: "inspect-pipeline-job-logs",
       proposedRule: "Read build logs for project A only" };
     const second = { ...first, activity: "read-pipeline-job-logs", proposedRule: "Read test logs for project A only" };
     h.setReview(async () => first);
@@ -430,7 +430,7 @@ test("history never stores an activity copied verbatim from a command or argumen
   await withTemporaryHome(async home => {
     const h = await setup(home, "interactive");
     h.ctx.ui.select = async () => t.onceAllow;
-    h.setReview(async () => ({ risk: "low", recommend: "allow", activity: "backup-private-ledger" }));
+    h.setReview(async () => ({ risk: "low", authorization: "in_scope", activity: "backup-private-ledger" }));
     await h.run("ssh server01 'backup-private-ledger'");
     await h.run("ssh server01 'docker logs BACKUP-PRIVATE-LEDGER'");
     assert.equal(h.host.delegated.length, 2);
@@ -505,7 +505,7 @@ test("only manual approvals train suggestions and their activity labels never au
   await withTemporaryHome(async home => {
     const h = await setup(home, "auto");
     const activity = "read-container-logs";
-    const approve = { risk: "low", recommend: "allow", activity };
+    const approve = { risk: "low", authorization: "in_scope", activity };
     h.setReview(async () => approve);
     for (let i = 0; i < 5; i++) await h.run(similar);
     const history = path.join(home, ".omp/agent/smart-approve-history.json");
@@ -544,7 +544,7 @@ test("accepting a suggestion is separate from approving the command and takes ef
     const activity = "read-container-logs";
     const input = { project: root, model: "@tiny", scope: "ssh admin@server01 :: docker", activity };
     for (const session of ["one", "two", "two"]) memory.record(input, session);
-    h.setReview(async () => ({ risk: "low", recommend: "allow", activity, proposedRule: edited }));
+    h.setReview(async () => ({ risk: "low", authorization: "in_scope", activity, proposedRule: edited }));
     let confirmations = 0;
     h.ctx.ui.select = async (_, labels) => {
       if (labels.includes(t.reviewSuggestion)) return t.reviewSuggestion;
@@ -638,7 +638,7 @@ test("an invalid durable rule store never supplies a grant or falls through to a
 test("a depends verdict is irrelevant after human confirmation", async () => {
   await withTemporaryHome(async home => {
     const h = await setup(home);
-    h.setReview(async () => ({ risk: "medium", recommend: "depends", proposedRule: edited, matchedRuleId: "r1" }));
+    h.setReview(async () => ({ risk: "medium", authorization: "unclear", proposedRule: edited, matchedRuleId: "r1" }));
     await h.run(original);
     assert.ok((await h.manage("rules")).includes(edited));
     assert.ok(!(await h.run(similar)).isError);
@@ -728,7 +728,7 @@ test("auto uses the baseline risk prompt even with a live rule and a corrupt his
     await h.run(original);
     await h.manage("auto");
     h.ctx.ui.select = async () => t.deny;
-    h.setReview(async () => ({ risk: "low", recommend: "allow" }));
+    h.setReview(async () => ({ risk: "low", authorization: "in_scope" }));
     await h.run(similar);
     fs.writeFileSync(path.join(home, ".omp/agent/smart-approve-history.json"), "{");
     await h.run(similar);
@@ -1015,7 +1015,7 @@ test("confirmed journal filters allow a word including timeout but fix service, 
     }
     assert.equal((await h.run(cmd.replace("web", "db"))).isError, true);
     assert.equal((await h.run(cmd.replace("20", "10"))).isError, true);
-    h.setReview(async () => ({ ...match, recommend: "deny" }));
+    h.setReview(async () => ({ ...match, authorization: "out_of_scope" }));
     assert.equal((await h.run(cmd.replace("ready", "failed"))).isError, true);
   });
 });

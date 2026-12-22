@@ -52,7 +52,7 @@ test("bash: reviewAll with llmAnalysis disabled enters review without the model"
 test("bash: reviewAll keeps critical operations manual", async () => {
   const h = makeHarness(
     { mode: "auto", reviewAll: true },
-    { analyzeResult: { risk: "low", recommend: "allow" } },
+    { analyzeResult: { risk: "low", authorization: "in_scope" } },
   );
   h.selectResult = "Deny";
   const r = await run(BashToolGate, h, { command: "sudo id" });
@@ -252,7 +252,7 @@ test("bash: critical behaviors ask the user even in auto mode", async () => {
   // verdict never turns into an automatic block.
   const veto = makeHarness(
     { mode: "auto" },
-    { analyzeResult: { risk: "high", recommend: "deny" } },
+    { analyzeResult: { risk: "high", authorization: "out_of_scope" } },
   );
   veto.selectResult = "Allow for this session";
   const vetoResult = await run(BashToolGate, veto, { command: "rm -rf /opt/build" });
@@ -325,7 +325,7 @@ test("bash: auto mode AI allow delegates and notifies", async () => {
 });
 
 test("bash: auto mode AI block returns auto-blocked", async () => {
-  const h = makeHarness({ mode: "auto" }, { analyzeResult: { risk: "high", recommend: "allow" } });
+  const h = makeHarness({ mode: "auto" }, { analyzeResult: { risk: "high", authorization: "in_scope" } });
   const r = await run(BashToolGate, h, { command: "git push -f" });
   assert.equal(r.isError, true);
   assert.deepEqual(r.details, { blocked: true, reason: "auto" });
@@ -342,7 +342,7 @@ test("bash: autoAskOnDeny asks once and remembers the operator's session approva
     JSON.stringify({ mode: "auto", autoAskOnDeny: true }),
   );
   const h = makeHarness(new ConfigStore(undefined, dir).config, {
-    analyzeResult: { risk: "low", recommend: "deny", detail: "Unexpected network request" },
+    analyzeResult: { risk: "low", authorization: "out_of_scope", detail: "Unexpected network request" },
   });
   h.selectResult = "Allow for this session";
   const params = { command: "curl https://example.invalid" };
@@ -374,7 +374,7 @@ test("bash: a config without autoAskOnDeny still blocks a model denial", async (
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, "smart-approve.json"), JSON.stringify({ mode: "auto" }));
   const h = makeHarness(new ConfigStore(undefined, dir).config, {
-    analyzeResult: { risk: "low", recommend: "deny" },
+    analyzeResult: { risk: "low", authorization: "out_of_scope" },
   });
   const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
   assert.deepEqual(r.details, { blocked: true, reason: "auto" });
@@ -384,7 +384,7 @@ test("bash: a config without autoAskOnDeny still blocks a model denial", async (
 
 test("bash: aborting auto denial review cannot execute or remember a late approval", async () => {
   const h = makeHarness({ mode: "auto", autoAskOnDeny: true }, {
-    analyzeResult: { risk: "low", recommend: "deny" },
+    analyzeResult: { risk: "low", authorization: "out_of_scope" },
   });
   const controller = new AbortController();
   h.ctx.ui.select = async () => {
@@ -400,7 +400,7 @@ test("bash: aborting auto denial review cannot execute or remember a late approv
 test("bash: autoAskOnDeny honors an operator denial or dismissal", async () => {
   for (const choice of ["Deny", undefined]) {
     const h = makeHarness({ mode: "auto", autoAskOnDeny: true }, {
-      analyzeResult: { risk: "high", recommend: "allow" },
+      analyzeResult: { risk: "high", authorization: "in_scope" },
     });
     h.selectResult = choice;
     const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
@@ -422,7 +422,7 @@ test("bash: autoAskOnDeny does not prompt for a model allow", async () => {
 test("bash: autoAskOnDeny never prompts or delegates a model denial without UI", async () => {
   const h = makeHarness({ mode: "auto", autoInHeadless: true, autoAskOnDeny: true }, {
     hasUI: false,
-    analyzeResult: { risk: "low", recommend: "deny" },
+    analyzeResult: { risk: "low", authorization: "out_of_scope" },
   });
   const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
   assert.equal(r.isError, true);
@@ -480,7 +480,7 @@ test("bash: auto mode + no UI + autoInHeadless=true uses a valid verdict", async
 
   const blocked = makeHarness(
     { mode: "auto", autoInHeadless: true },
-    { hasUI: false, analyzeResult: { risk: "high", recommend: "allow" } },
+    { hasUI: false, analyzeResult: { risk: "high", authorization: "in_scope" } },
   );
   const blockedResult = await run(BashToolGate, blocked, { command: "git push -f origin feature" });
   assert.equal(blockedResult.isError, true);
@@ -645,7 +645,7 @@ test("an in-flight review uses the stricter mode when the operator changes it", 
     const h = makeHarness({ mode });
     h.deps.modelInvoker.analyze = async () => {
       h.deps.config.mode = mode === "auto" ? "interactive" : "auto";
-      return { risk: "low", recommend: "allow" };
+      return { risk: "low", authorization: "in_scope" };
     };
     h.selectResult = "Deny";
     await run(BashToolGate, h, { command: "git push -f origin main" });
@@ -658,7 +658,7 @@ test("a pending automatic approval stops when interactive mode needs an unavaila
   const h = makeHarness({ mode: "auto", autoInHeadless: true }, { hasUI: false });
   h.deps.modelInvoker.analyze = async () => {
     h.deps.config.mode = "interactive";
-    return { risk: "low", recommend: "allow" };
+    return { risk: "low", authorization: "in_scope" };
   };
   const result = await run(BashToolGate, h, { command: "git push -f origin main" });
   assert.deepEqual(result.details, { blocked: true, reason: "no-ui" });
@@ -687,7 +687,7 @@ test("auto-only consults the model only when its verdict can decide the operatio
           const h = makeHarness({ mode, llmAnalysis: "auto-only", autoInHeadless }, { hasUI });
           const command = critical ? "sudo id" : "git push -f origin feature";
           let reads = 0;
-          h.deps.contextGatherer.gather = () => ++reads;
+          h.deps.contextGatherer.gather = () => { reads++; return []; };
           await run(BashToolGate, h, { command });
           const consult = mode === "auto" && !critical && (hasUI || autoInHeadless);
           const scenario = JSON.stringify({ mode, hasUI, autoInHeadless, critical });
@@ -703,7 +703,7 @@ test("auto-only consults the model only when its verdict can decide the operatio
 });
 
 test("auto-only preserves missing verdict and denial escalation", async () => {
-  for (const analyzeResult of [null, { risk: "high", recommend: "deny" }]) {
+  for (const analyzeResult of [null, { risk: "high", authorization: "out_of_scope" }] as const) {
     const h = makeHarness({ mode: "auto", llmAnalysis: "auto-only", autoAskOnDeny: true }, { analyzeResult });
     await run(BashToolGate, h, { command: "git push -f origin main" });
     assert.equal(h.calls.analyze, 1);

@@ -21,11 +21,11 @@ interface Scenario {
 // Each row gives the expected route for an ordinary launch with a UI,
 // with veto escalation, and without a UI. No classifier or policy as oracle.
 const verdicts: readonly [string, RiskAnalysis | null, Route, Route, Route][] = [
-  ["allow", { risk: "low", recommend: "allow" }, "model", "model", "model"],
-  ["deny", { risk: "low", recommend: "deny" }, "auto", "fallback", "auto"],
-  ["conflict", { risk: "high", recommend: "allow" }, "auto", "fallback", "auto"],
-  ["depends", { risk: "low", recommend: "depends" }, "fallback", "fallback", "no-verdict"],
-  ["incomplete", { recommend: "allow" }, "fallback", "fallback", "no-verdict"],
+  ["allow", { risk: "low", authorization: "in_scope" }, "model", "model", "model"],
+  ["deny", { risk: "low", authorization: "out_of_scope" }, "auto", "fallback", "auto"],
+  ["conflict", { risk: "high", authorization: "in_scope" }, "auto", "fallback", "auto"],
+  ["depends", { risk: "low", authorization: "unclear" }, "fallback", "fallback", "no-verdict"],
+  ["incomplete", { authorization: "in_scope" }, "fallback", "fallback", "no-verdict"],
   ["missing", null, "fallback", "fallback", "no-verdict"],
 ];
 

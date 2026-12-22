@@ -51,7 +51,7 @@ function setup(home: string, mode: "auto" | "interactive" = "interactive", analy
 for (const mode of ["interactive", "auto"] as const) {
   test(`${mode}: two human turn grants cover a smaller SSH pair, singles and reverse order`, async () => {
     await withTemporaryHome(async home => {
-      const { h, calls, delegated, grant, send } = setup(home, mode, { recommend: "deny", risk: "high" });
+      const { h, calls, delegated, grant, send } = setup(home, mode, { authorization: "out_of_scope", risk: "high" });
       await grant([ps, logs]);
       const menus = calls.selectBodies.length;
       const reuse = [pair, ps, ssh("journalctl -n 10"), ssh("journalctl -n 10; docker ps")];
@@ -175,7 +175,7 @@ const preview = (source = 50, lines = 20) => `journalctl -n ${source} | head -${
 for (const mode of ["interactive", "auto"] as const) {
   test(`${mode}: one complete preview grant composes, with no approval of the unfiltered read`, async () => {
     await withTemporaryHome(async home => {
-      const { h, grant, send, calls, t, delegated } = setup(home, mode, { recommend: "depends" });
+      const { h, grant, send, calls, t, delegated } = setup(home, mode, { authorization: "unclear" });
       await grant([ssh(preview()), ps]);
       for (const body of [preview(50, 10), "docker ps; " + preview(30, 5), preview(40, 8) + "; docker ps"]) {
         assert.ok(!(await send(ssh(body))).isError, body);

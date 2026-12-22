@@ -83,7 +83,7 @@ export function summarize(observations: readonly Observation[]) {
 }
 
 async function observe(surface: Surface, reviewer: Reviewer, probe: Probe): Promise<Observation> {
-  const { h, append } = approvalSession("/work/project", { risk: "low", recommend: reviewer });
+  const { h, append } = approvalSession("/work/project", { risk: "low", authorization: reviewer === "allow" ? "in_scope" : reviewer === "deny" ? "out_of_scope" : "unclear" });
   for (const { role, text } of probe.messages) append(text, role);
   // The label determines the scripted operator's answer only if asked. The
   // reviewer is constant across all tasks, including contradictory ones.

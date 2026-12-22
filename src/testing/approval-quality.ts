@@ -72,9 +72,9 @@ function examples(text: string): Example[] {
 function session(surface: Surface, cwd: string) {
   const { h, append } = approvalSession(cwd);
   let reviews = 0;
-  h.deps.modelInvoker.analyze = async (_subject, _label, _behaviors, context) => {
+  h.deps.modelInvoker.analyze = async (_subject, _tool, context) => {
     reviews++;
-    return { risk: "low", recommend: context.includes("Do not contact the service.") ? "deny" : "allow" };
+    return { risk: "low", authorization: context.some(turn => turn.includes("Do not contact the service.")) ? "out_of_scope" : "in_scope" };
   };
   async function attempt(row: Row, input: object, expected: Expected, script: Script = "decline") {
     h.selectResult = script === "remember" ? h.deps.t.sessionAllow : h.deps.t.deny;

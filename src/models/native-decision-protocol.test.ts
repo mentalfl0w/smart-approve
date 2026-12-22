@@ -2,38 +2,30 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeDecisionProtocol } from "./native-decision-protocol";
 
-test("native decisions preserve high risk even when recommendation allows", () => {
+test("native decisions preserve high risk even when authorization is in scope", () => {
   assert.deepEqual(new NativeDecisionProtocol().parse({
     answers: {
       risk: { type: "choice", choice: "high" },
-      recommend: { type: "choice", choice: "allow" },
+      authorization: { type: "choice", choice: "in_scope" },
     },
-  }), { risk: "high", recommend: "allow" });
+  }), { risk: "high", authorization: "in_scope" });
 });
 
-test("native decisions reject wrong question types, missing answers, and unknown choices", () => {
+test("native decisions discard invalid fields and reject interrupted replies", () => {
   const protocol = new NativeDecisionProtocol();
-  const validRecommendation = { type: "choice", choice: "allow" };
-
-  assert.equal(protocol.parse({
-    answers: {
-      risk: { type: "score", choice: "high" },
-      recommend: validRecommendation,
-    },
-  }), null);
-  assert.equal(protocol.parse({
-    answers: {
-      risk: { type: "choice", choice: "critical" },
-      recommend: validRecommendation,
-    },
-  }), null);
-  assert.equal(protocol.parse({
-    answers: {
-      risk: { type: "choice", choice: "low" },
-      recommend: { type: "choice", choice: "approve" },
-    },
-  }), null);
-  assert.equal(protocol.parse({
-    answers: { risk: { type: "choice", choice: "low" } },
-  }), null);
+  const choice = (choice: string) => ({ type: "choice", choice });
+  const authorization = choice("in_scope");
+  for (const risk of [{ type: "score", choice: "high" }, choice("critical")]) {
+    const answer = protocol.parse({ answers: { risk, authorization } });
+    assert.equal(answer?.risk, undefined);
+    assert.equal(answer?.authorization, "in_scope");
+  }
+  for (const invalid of [choice("approve"), undefined]) {
+    const answer = protocol.parse({ answers: { risk: choice("low"), authorization: invalid } });
+    assert.equal(answer?.risk, "low");
+    assert.equal(answer?.authorization, undefined);
+  }
+  for (const stopReason of ["error", "aborted", "length"]) {
+    assert.equal(protocol.parse({ stopReason, answers: { risk: choice("low"), authorization } }), null);
+  }
 });

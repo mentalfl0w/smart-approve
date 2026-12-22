@@ -198,7 +198,8 @@ export interface RiskAnalysis {
   risk?: string;
   summary?: string;
   detail?: string;
-  recommend?: string;
+  authorization?: "in_scope" | "out_of_scope" | "unclear";
+  legacyVeto?: boolean;
   proposedRule?: string;
   suggestedWords?: readonly string[];
   activity?: string;
@@ -235,13 +236,6 @@ export interface AllowEntry {
   cwd: string;
   /** Legacy entries may omit the timestamp. */
   timestamp?: string;
-}
-
-/** Compact excerpts of the agent's conversation history fed to the LLM. */
-export interface SessionContext {
-  firstUser: string | null;
-  latestUser?: string;
-  recentAssistant: string[];
 }
 
 /** A remember-this-decision outcome from the confirmation dialog. */

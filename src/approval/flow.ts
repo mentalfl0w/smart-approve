@@ -34,17 +34,15 @@ import { confirmWithRemember, formatReviewBody } from "./dialog";
 export type AllowListLike = Pick<AllowList, "unapproved" | "rememberSession" | "rememberPermanent">;
 
 export interface ContextGathererLike {
-  gather(ctx: ExtensionCtx, maxChars: number): unknown;
-  format(sessionCtx: unknown, t: I18n): string;
+  gather(ctx: ExtensionCtx, maxChars: number): string[];
 }
 
 export interface ModelInvokerLike {
   canAnalyze?(ctx: ExtensionCtx, selector: string): boolean;
   analyze(
     subject: string,
-    subjectLabel: string,
-    behaviorLabels: string[],
-    contextSection: string,
+    tool: string,
+    contextSection: string[],
     t: I18n,
     model: string,
     signal?: AbortSignal,
@@ -81,7 +79,6 @@ export interface ApprovalRequest {
   /** Some reviews must omit conversation excerpts even when globally enabled. */
   includeContext?: boolean;
   writes?: readonly WriteTarget[];
-  promptSubjectLabel: string;
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
@@ -346,15 +343,14 @@ export class ApprovalFlow {
     beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
       const contextSection = request.includeContext !== false && config.contextMaxChars > 0
-        ? contextGatherer.format(contextGatherer.gather(ctx, config.contextMaxChars), t)
-        : "";
+        ? contextGatherer.gather(ctx, config.contextMaxChars)
+        : [];
       logger.log(
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
       return await modelInvoker.analyze(
         typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject,
-        request.promptSubjectLabel,
-        request.behaviorLabels,
+        request.toolName,
         contextSection,
         t,
         config.model,
@@ -623,6 +619,6 @@ function scopeNote(t: I18n, request: ApprovalRequest, review: RuleReview | undef
 /** A compact, user-visible fingerprint of the model verdict. */
 export function modelDetail(analysis: RiskAnalysis | null): string {
   const risk = analysis?.risk?.trim();
-  const recommend = analysis?.recommend?.trim();
-  return `risk=${risk || "unknown"}, recommend=${recommend || "unknown"}`;
+  const authorization = analysis?.authorization;
+  return `risk=${risk || "unknown"}, authorization=${authorization || "unknown"}`;
 }

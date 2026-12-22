@@ -75,8 +75,6 @@ export abstract class ToolGate {
   protected abstract buildKey(subject: string, params?: unknown): string;
   /** Display label for the subject ("Command" / "Code"). */
   protected abstract subjectDisplayLabel(): string;
-  /** LLM prompt section label for the subject. */
-  protected abstract promptSubjectLabel(): string;
 
   async authorize(
     params: unknown,
@@ -229,7 +227,6 @@ export abstract class ToolGate {
         subjectLabel,
         promptSubject: evidence,
         writes,
-        promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: actor && /^[\w.-]{1,80}$/.test(actor) ? `${evidence}\nsubagent = ${actor}` : evidence,
         scopeExclusion: direct?.reason,
         semantic: direct?.scope && direct.form ? {

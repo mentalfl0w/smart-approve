@@ -95,15 +95,14 @@ export function makeHarness(
         },
       },
       contextGatherer: {
-        gather: () => ({ firstUser: null, recentAssistant: [] }),
-        format: () => "",
+        gather: () => [],
       },
       modelInvoker: {
         analyze: async (): Promise<RiskAnalysis | null> => {
           calls.analyze += 1;
           if (opts.analyzeThrows) throw new Error("model unavailable");
           return opts.analyzeResult === undefined
-            ? { risk: "low", recommend: "allow" }
+            ? { risk: "low", authorization: "in_scope" }
             : opts.analyzeResult;
         },
       },

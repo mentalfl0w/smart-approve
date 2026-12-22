@@ -92,7 +92,7 @@ test("model approval cannot outlive a write target change", async t => {
   const { h, cell, retarget, cleanup } = fixture();
   t.after(cleanup);
   h.deps.config.mode = "auto";
-  h.deps.modelInvoker.analyze = async () => { retarget(); return { risk: "low", recommend: "allow" }; };
+  h.deps.modelInvoker.analyze = async () => { retarget(); return { risk: "low", authorization: "in_scope" }; };
   const result = await cell();
   assert.deepEqual(result.details, { blocked: true, reason: "target-changed" });
   assert.equal(h.calls.delegate, 0);
@@ -141,7 +141,7 @@ for (const mode of ["interactive", "auto"] as const) {
     h.deps.modelInvoker.analyze = async subject => {
       evidence = subject;
       if (mode === "auto") unlinkSync(storage);
-      return { risk: "low", recommend: "allow" };
+      return { risk: "low", authorization: "in_scope" };
     };
     h.ctx.ui.select = async () => {
       unlinkSync(storage);

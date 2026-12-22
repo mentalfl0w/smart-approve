@@ -307,7 +307,7 @@ test("terminal, background and notification requests neither create nor consume 
 test("an activity may be counted locally without persisting the pipeline permission", async () => {
   await withTemporaryHome(async home => {
     const { h, rules, root, submit, t } = setup(home);
-    h.deps.modelInvoker.analyze = async () => ({ risk: "low", recommend: "allow", activity: "read-container-logs" });
+    h.deps.modelInvoker.analyze = async () => ({ risk: "low", authorization: "in_scope", activity: "read-container-logs" });
     h.selectResult = t.workflowAllow(50);
     assert.ok(!(await submit(50)).isError);
     rules.endSession("first");
@@ -388,7 +388,7 @@ test("a late auto allow cannot outlive input", async () => {
     h.deps.modelInvoker.analyze = async () => {
       started.resolve();
       await late.promise;
-      return { risk: "low", recommend: "allow" };
+      return { risk: "low", authorization: "in_scope" };
     };
     const pending = submit(50);
     await started.promise;
@@ -663,7 +663,7 @@ test("automatic decisions track user history without requiring a workflow grant 
     const { h, branch, lifetime } = setup(home);
     lifetime.invalidateTurn("first");
     h.deps.config.mode = "auto";
-    h.deps.modelInvoker.analyze = async () => ({ risk: "low", recommend: "allow" });
+    h.deps.modelInvoker.analyze = async () => ({ risk: "low", authorization: "in_scope" });
     const gate = new BashToolGate(h.deps);
     const authorize = () => gate.authorize({ command: "ssh ops@node-a.invalid 'docker ps'" }, undefined, h.ctx);
     const current = await authorize();
@@ -682,7 +682,7 @@ test("a queue change after model review invalidates an automatic allow before di
   await withTemporaryHome(async home => {
     const { h } = setup(home);
     h.deps.config.mode = "auto";
-    h.deps.modelInvoker.analyze = async () => ({ risk: "low", recommend: "allow" });
+    h.deps.modelInvoker.analyze = async () => ({ risk: "low", authorization: "in_scope" });
     const gate = new BashToolGate(h.deps);
     const result = await gate.authorize({ command: "ssh ops@node-a.invalid 'docker ps'" }, undefined, h.ctx);
     assert.ok(result.allowed);

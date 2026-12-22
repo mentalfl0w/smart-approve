@@ -110,7 +110,7 @@ test("eval: auto mode sends object tool.write host-tool invocations to AI review
 
   const blocked = makeHarness(
     { mode: "auto" },
-    { analyzeResult: { risk: "high", recommend: "allow" } },
+    { analyzeResult: { risk: "high", authorization: "in_scope" } },
   );
   const denied = await run(EvalToolGate, blocked, { language: "js", code });
   assert.equal(denied.isError, true);
@@ -132,7 +132,7 @@ test("eval: direct MCP calls are reviewed by the model in auto mode", async () =
 
   const blocked = makeHarness(
     { mode: "auto" },
-    { analyzeResult: { risk: "high", recommend: "allow" } },
+    { analyzeResult: { risk: "high", authorization: "in_scope" } },
   );
   const denied = await run(EvalToolGate, blocked, { language: "js", code });
   assert.equal(denied.isError, true);

@@ -146,7 +146,6 @@ export class FileToolGate {
         promptSubject: () => formatProtectedReviewSubject(event, targets, change, t),
         writes,
         includeContext: change !== undefined,
-        promptSubjectLabel: t.filePath,
         displaySubject: targetLabel,
         behaviorLabels,
         grants: needsReview,

@@ -1,3 +1,5 @@
+import { ModelInvoker } from "./reviewer";
+import type { ExtensionCtx } from "../types";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getI18n } from "../i18n";
@@ -8,9 +10,8 @@ import type { LoggerLike } from "../runtime/logger";
 
 const input: NativeDecisionInput = {
   subject: "git push --force origin feature",
-  subjectLabel: "Shell command",
-  behaviorLabels: ["force-push"],
-  contextSection: "The user asked to publish a feature branch.",
+  tool: "bash",
+  contextSection: ["The user asked to publish a feature branch."],
 };
 const translations = getI18n("en");
 const silentLogger: LoggerLike = { log() {} };
@@ -30,16 +31,16 @@ test("Pi classifier adapter maps registered classifier answers", async () => {
         stopReason: "stop",
         answers: {
           risk: { type: "choice", choice: "medium", probabilities: {}, confidence: 1 },
-          recommend: { type: "choice", choice: "allow", probabilities: {}, confidence: 1 },
+          authorization: { type: "choice", choice: "in_scope", probabilities: {}, confidence: 1 },
         },
       };
     },
   };
-  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), 1_000, silentLogger);
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
-    { matched: true, analysis: { risk: "medium", recommend: "allow" } },
+    { matched: true, analysis: { risk: "medium", authorization: "in_scope" } },
   );
 });
 
@@ -52,7 +53,7 @@ test("Pi classifier errors do not produce an approval result", async () => {
       answers: {},
     }),
   };
-  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), 1_000, silentLogger);
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
@@ -60,8 +61,8 @@ test("Pi classifier errors do not produce an approval result", async () => {
   );
 });
 
-test("Pi classifier lookup errors leave the model unmatched", async () => {
-  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), 1_000, silentLogger);
+test("Pi classifier lookup errors stop backend selection", async () => {
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
   const registry = {
     getModelOfType() {
       throw new Error("registry unavailable");
@@ -70,12 +71,12 @@ test("Pi classifier lookup errors leave the model unmatched", async () => {
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
-    { matched: false },
+    { matched: true, analysis: null },
   );
 });
 
 test("Pi registered classifiers without classify() return no verdict", async () => {
-  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), 1_000, silentLogger);
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
   const registry = { getModelOfType: () => ({ id: "jev-latest" }) };
 
   assert.deepEqual(
@@ -85,7 +86,7 @@ test("Pi registered classifiers without classify() return no verdict", async () 
 });
 
 test("Pi classifier request rejection returns no verdict", async () => {
-  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), 1_000, silentLogger);
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
   const registry = {
     getModelOfType: () => ({ id: "jev-latest" }),
     classify: async () => {
@@ -109,17 +110,12 @@ test("Pi classifier cancellation aborts the underlying request", async () => {
       return pendingClassification.promise;
     },
   };
-  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), 0, silentLogger);
+  const invoker = new ModelInvoker(silentLogger, 0);
   const controller = new AbortController();
-  const pending = adapter.tryAnalyze(
-    registry,
-    "typesafe/jev-latest",
-    input,
-    translations,
-    controller.signal,
-  );
+  const pending = invoker.analyze(input.subject, input.tool, input.contextSection, translations,
+    "typesafe/jev-latest", controller.signal, { modelRegistry: registry } as unknown as ExtensionCtx);
+  await Promise.resolve();
   controller.abort();
-
-  assert.deepEqual(await pending, { matched: true, analysis: null });
+  assert.equal(await pending, null);
   assert.equal(requestSignal?.aborted, true);
 });

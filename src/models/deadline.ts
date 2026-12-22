@@ -3,6 +3,7 @@ export async function withDeadline<T>(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<T>,
+  onTimeout?: () => void,
 ): Promise<T | null> {
   const controller = new AbortController();
   const cancellation = Promise.withResolvers<null>();
@@ -15,7 +16,7 @@ export async function withDeadline<T>(
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", onParentAbort, { once: true });
   const timer = timeoutMs > 0 && !controller.signal.aborted
-    ? setTimeout(abort, timeoutMs)
+    ? setTimeout(() => { abort(); onTimeout?.(); }, timeoutMs)
     : undefined;
 
   try {

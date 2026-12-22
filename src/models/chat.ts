@@ -1,3 +1,4 @@
+import { isRecord, verdict } from "./native-decision-protocol";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
 import { cleanRule } from "../approval/rule-types";
@@ -26,10 +27,6 @@ function resolveChat(ctx: ExtensionCtx, spec: string): ChatModel | undefined {
   if (model && `${model.provider}/${model.id}` === spec) return model;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** Require a complete, attributable assistant turn and a single JSON object. */
 export function readChatReply(reply: unknown, model: ChatModel, semantic?: SemanticReview): RiskAnalysis | null {
   if (!isRecord(reply) || reply.role !== "assistant" || reply.stopReason !== "stop" ||
@@ -43,11 +40,11 @@ export function readChatReply(reply: unknown, model: ChatModel, semantic?: Seman
   try {
     const value: unknown = JSON.parse(json);
     if (!isRecord(value)) return null;
-    const analysis: RiskAnalysis = {};
-    for (const field of ["risk", "recommend", "summary", "detail"] as const) {
+    const analysis = verdict(value.risk, value.authorization, value.recommend);
+    if (!analysis) return null;
+    for (const field of ["summary", "detail"] as const) {
       if (typeof value[field] === "string") analysis[field] = value[field];
     }
-    if (!analysis.risk && !analysis.recommend) return null;
     if (semantic) {
       const words = value.suggestedWords;
       if (semantic.suggestWords && Array.isArray(words) && words.length > 0 && words.length <= 6 &&
@@ -82,7 +79,9 @@ export async function completeChat(
     if (!registry.resolver || !registry.resolveModelHeaders) return null;
     const complete = await load();
     if (signal.aborted) return null;
+    if (signal.aborted) return null;
     const headers = await registry.resolveModelHeaders(model, signal);
+    if (signal.aborted) return null;
     if (signal.aborted) return null;
     pending = complete(model, transcript, {
       ...options, disableReasoning: true, headers,

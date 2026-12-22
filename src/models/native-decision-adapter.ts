@@ -1,4 +1,3 @@
-import { withDeadline } from "./deadline";
 import type { LoggerLike } from "../runtime/logger";
 import type { RiskAnalysis } from "../types";
 import type { NativeDecisionProtocol } from "./native-decision-protocol";
@@ -12,11 +11,10 @@ export type NativeDecisionAttempt =
   | { matched: false }
   | { matched: true; analysis: RiskAnalysis | null };
 
-/** Shared host-neutral selector parsing and cancellation/deadline lifecycle. */
-export class NativeDecisionAdapter {
+/** Only a definite non-match allows the caller to probe another backend. */
+export abstract class NativeDecisionAdapter {
   constructor(
     protected readonly protocol: NativeDecisionProtocol,
-    protected readonly timeoutMs: number,
     protected readonly logger: LoggerLike,
   ) {}
 
@@ -27,12 +25,5 @@ export class NativeDecisionAdapter {
       provider: selector.slice(0, separator),
       modelId: selector.slice(separator + 1),
     };
-  }
-
-  protected runWithDeadline<T>(
-    signal: AbortSignal | undefined,
-    run: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T | null> {
-    return withDeadline(this.timeoutMs, signal, run);
   }
 }

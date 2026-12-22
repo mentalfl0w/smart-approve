@@ -54,7 +54,7 @@ async function check(totals: Counts, source: string, expected: Expected, id: str
   h.deps.modelInvoker.analyze = async subject => {
     reviewerInput = subject;
     reviews++;
-    return { risk: "low", recommend: "allow" };
+    return { risk: "low", authorization: "in_scope" };
   };
   h.dispatch = async params => {
     hostInput = params;

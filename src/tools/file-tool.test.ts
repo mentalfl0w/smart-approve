@@ -8,9 +8,8 @@ test("direct protected writes omit change bodies and skip history by default", a
   const h = makeHarness();
   let reads = 0;
   const prompts: string[] = [];
-  h.deps.contextGatherer.gather = () => ++reads;
-  h.deps.contextGatherer.format = () => "conversation fixture";
-  h.deps.modelInvoker.analyze = async (subject, _, __, context) => {
+  h.deps.contextGatherer.gather = () => { reads++; return []; };
+  h.deps.modelInvoker.analyze = async (subject, _, context) => {
     prompts.push(subject + context);
     return null;
   };
@@ -37,10 +36,10 @@ test("sharing a requested change respects the independent history budget", async
   for (const budget of [0, 3000]) {
     const h = makeHarness({ shareProtectedContent: true, contextMaxChars: budget });
     const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
-    h.deps.contextGatherer.format = () => "history";
+    h.deps.contextGatherer.gather = () => ["history"];
     let evidence: string[] = [];
-    h.deps.modelInvoker.analyze = async (subject, _, __, context) => {
-      evidence = [subject, context];
+    h.deps.modelInvoker.analyze = async (subject, _, context) => {
+      evidence = [subject, context.join("")];
       return null;
     };
     await gate.authorize({ toolName: "write", input: { path: ".env", content: "example" } }, h.ctx);

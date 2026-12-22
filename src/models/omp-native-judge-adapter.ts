@@ -42,11 +42,10 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
 
   constructor(
     protocol: NativeDecisionProtocol,
-    timeoutMs: number,
     logger: LoggerLike,
     supportLoader?: OmpNativeJudgmentSupportLoader,
   ) {
-    super(protocol, timeoutMs, logger);
+    super(protocol, logger);
     this.supportLoader = supportLoader ?? (() => this.loadSupport());
   }
 
@@ -64,11 +63,12 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     let model: Model<Api> | undefined;
     try {
       model = registry.find(selected.provider, selected.modelId);
-    } catch (e) {
-      this.logger.log(`OMP model lookup failed: ${e instanceof Error ? e.message : String(e)}`);
-      return { matched: false };
+    } catch {
+      this.logger.log(`OMP model lookup failed`);
+      return { matched: true, analysis: null };
     }
     if (!model) return { matched: false };
+    if (model.provider !== selected.provider || model.id !== selected.modelId) return { matched: true, analysis: null };
 
     // OMP marks judgment rows with `kind: "judge"`; other known kinds are not
     // decision models, so they keep the chat path without loading the host API.
@@ -82,18 +82,18 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     let support: OmpNativeJudgmentSupport | null;
     try {
       support = await this.supportLoader();
-    } catch (e) {
-      this.logger.log(`OMP native judgment API load failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log(`OMP native judgment API load failed`);
       support = null;
     }
 
     let nativeApi = isJudgeModel;
     try {
-      if (support?.isJudgmentApi) nativeApi = support.isJudgmentApi(model.api);
+      if (!nativeApi && support?.isJudgmentApi) nativeApi = support.isJudgmentApi(model.api);
       else if (!nativeApi) nativeApi = Object.hasOwn(KNOWN_JUDGMENT_APIS, model.api);
-    } catch (e) {
-      this.logger.log(`OMP native judgment API lookup failed: ${e instanceof Error ? e.message : String(e)}`);
-      return isJudgeModel ? { matched: true, analysis: null } : { matched: false };
+    } catch {
+      this.logger.log(`OMP native judgment API lookup failed`);
+      return { matched: true, analysis: null };
     }
     if (!nativeApi) return { matched: false };
     if (live) {
@@ -109,21 +109,20 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     }
 
     try {
+      if (signal?.aborted) return { matched: true, analysis: null };
       const apiKey: ApiKey = registry.resolver(model);
-      const result = await this.runWithDeadline(signal, async (requestSignal) => {
-        const headers = await registry.resolveModelHeaders!(model, requestSignal);
-        if (requestSignal.aborted) return null;
-        const judge = support.createNativeJudge!(model, { apiKey, headers });
-        return judge.judge({
-          state: this.protocol.state(input),
-          questions: this.protocol.questions(t),
-        }, { signal: requestSignal });
-      });
+      const headers = await registry.resolveModelHeaders(model, signal);
+      if (signal?.aborted) return { matched: true, analysis: null };
+      const judge = support.createNativeJudge(model, { apiKey, headers });
+      const result = await judge.judge({
+        state: this.protocol.state(input),
+        questions: this.protocol.questions(t),
+      }, { signal });
       const analysis = this.protocol.parse(result);
       if (!analysis) this.logger.log("OMP native judge returned no valid analysis");
       return { matched: true, analysis };
-    } catch (e) {
-      this.logger.log(`OMP native judgment failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log(`OMP native judgment failed`);
       return { matched: true, analysis: null };
     }
   }

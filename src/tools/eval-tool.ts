@@ -86,7 +86,4 @@ export class EvalToolGate extends ToolGate {
     return this.deps.t.code;
   }
 
-  protected promptSubjectLabel(): string {
-    return this.deps.t.promptCode;
-  }
 }

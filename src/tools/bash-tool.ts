@@ -49,10 +49,6 @@ export class BashToolGate extends ToolGate {
     return this.deps.t.command;
   }
 
-  protected promptSubjectLabel(): string {
-    return this.deps.t.promptCommand;
-  }
-
   // Native Bash reports the effective command and service identity on completion.
   onResult(event: ToolResultEvent, ctx: ExtensionCtx): void {
     const { name, command } = event.input;

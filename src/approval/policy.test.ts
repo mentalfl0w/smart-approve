@@ -34,19 +34,19 @@ function decided(policy: AutoDecisionPolicy, analysis: RiskAnalysis | null): Pol
 
 test("recommend deny blocks regardless of risk", () => {
   const p = new AutoDecisionPolicy(makeConfig());
-  const d = decided(p, { risk: "low", recommend: "deny" });
+  const d = decided(p, { risk: "low", authorization: "out_of_scope" });
   assert.equal(d.verdict, "block");
   assert.equal(d.reason, "ai-recommend");
 });
 
 test("risk high blocks even when recommend says allow (conflict resolves stricter)", () => {
   const p = new AutoDecisionPolicy(makeConfig());
-  assert.equal(decided(p, { risk: "high", recommend: "allow" }).verdict, "block");
+  assert.equal(decided(p, { risk: "high", authorization: "in_scope" }).verdict, "block");
   assert.equal(decided(p, { risk: "high" }).verdict, "block");
 });
 
 test("risk medium blocks only when autoBlockRisk is medium", () => {
-  assert.equal(decided(new AutoDecisionPolicy(makeConfig()), { risk: "medium", recommend: "allow" }).verdict, "allow");
+  assert.equal(decided(new AutoDecisionPolicy(makeConfig()), { risk: "medium", authorization: "in_scope" }).verdict, "allow");
   assert.equal(
     decided(new AutoDecisionPolicy(makeConfig({ autoBlockRisk: "medium" })), {
       risk: "medium",
@@ -58,21 +58,21 @@ test("risk medium blocks only when autoBlockRisk is medium", () => {
 test("only complete low-risk approval passes", () => {
   const p = new AutoDecisionPolicy(makeConfig());
   assert.equal(p.decide({ risk: "low" }), null);
-  assert.equal(p.decide({ recommend: "allow" }), null);
-  assert.equal(p.decide({ risk: "unknown", recommend: "allow" }), null);
-  assert.equal(decided(p, { risk: "low", recommend: "allow" }).verdict, "allow");
+  assert.equal(p.decide({ authorization: "in_scope" }), null);
+  assert.equal(p.decide({ risk: "unknown", authorization: "in_scope" }), null);
+  assert.equal(decided(p, { risk: "low", authorization: "in_scope" }).verdict, "allow");
 });
 
-test("recommend values are normalized (yes/no variants)", () => {
+test("unclear defers and legacy veto blocks", () => {
   const p = new AutoDecisionPolicy(makeConfig());
-  assert.equal(decided(p, { risk: "low", recommend: "yes" }).verdict, "allow");
-  assert.equal(decided(p, { recommend: "NO" }).verdict, "block");
+  assert.equal(p.decide({ risk: "low", authorization: "unclear" }), null);
+  assert.equal(decided(p, { legacyVeto: true }).verdict, "block");
 });
 
 test("missing or unreadable analysis returns no verdict (no regex fallback)", () => {
   const regexFallback = new AutoDecisionPolicy(makeConfig());
   assert.equal(regexFallback.decide(null), null);
-  assert.equal(regexFallback.decide({ risk: "banana", recommend: "maybe" }), null);
+  assert.equal(regexFallback.decide({ risk: "banana", authorization: "unclear" }), null);
   assert.equal(regexFallback.decide({ summary: "text only" }), null);
 
   // The legacy autoFallback setting must not turn no-verdict into allow.
