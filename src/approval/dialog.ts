@@ -11,6 +11,16 @@ import type { ApprovalRequest } from "./flow";
 import { keywordList } from "./command-form";
 import { cleanRule } from "./rule-types";
 
+// Preserve layout added by the dialog. Mark continuation lines from tool input.
+export function displayPrompt(text: string): string {
+  return text.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, ch =>
+    ch === "\n" ? ch : ch === "\r" ? "\\r" : ch === "\t" ? "\\t" : "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+function displayField(text: string): string {
+  return displayPrompt(text).replaceAll("\n", "\\n");
+}
+
 /** The operator sees the operation and scope before the model's advice.
  * The model never receives this local-only presentation of the grant. */
 export function formatReviewBody(
@@ -26,14 +36,14 @@ export function formatReviewBody(
   if (request.manualReview === "restart") lines.push(t.restartReview);
   if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
   if (options.reviewNote) lines.push(options.reviewNote);
-  lines.push(`${request.subjectLabel}: ${request.displaySubject}`);
+  lines.push(`${request.subjectLabel}: ${request.displaySubject.replaceAll("\n", "\n│ ")}`);
   if (options.workflowDetails) {
     lines.push(`cwd = ${JSON.stringify(request.cwd)}`, request.semantic?.turnReads?.taskRead ? t.taskReadDisclosure(!!request.discloseChild) : request.semantic?.turnReads ? t.turnReadsDisclosure : t.workflowDisclosure, options.workflowDetails);
   } else if (options.remember) {
     const paths = typeof request.grants[0] !== "string";
-    lines.push(t.grantScope(request.toolName, request.cwd, paths));
+    lines.push(t.grantScope(request.toolName, displayField(request.cwd), paths));
   }
-  lines.push(`${t.promptRule}: ${request.behaviorLabels.join("; ") || request.label}`, "");
+  lines.push(`${t.promptRule}: ${displayField(request.behaviorLabels.join("; ") || request.label)}`, "");
 
   if (!options.enabled) {
     if (!request.reviewLogs && request.manualReview !== "restart") lines.push(t.decisionSourceAnalysisDisabled);
@@ -97,6 +107,8 @@ export async function confirmWithRemember(
   suggestion?: { hint: string; review: () => Promise<void> },
 ): Promise<Answer> {
   const { ui } = ctx;
+  title = displayField(title);
+  body = displayPrompt(body);
   const full = title + "\n\n" + body;
   if (ui.approve && (!rememberDecisions || scope === "session" || !ui.select)) {
     const prompt = {
@@ -158,7 +170,7 @@ export async function confirmWithRemember(
   if (more.length) choices.push(t.moreChoices);
   choices.push(t.deny);
   const select = async (prompt: string, labels: string[]) => {
-    const selected = await waitForDialog(signal, () => ui.select!(prompt, labels, {
+    const selected = await waitForDialog(signal, () => ui.select!(displayPrompt(prompt), labels, {
       signal, approval: true, blockedKind: "permission",
     }));
     const label = typeof selected === "number" ? labels[selected] : selected;
@@ -178,13 +190,13 @@ export async function confirmWithRemember(
   if (choice === t.extendRule && extension) {
     let rule = extension.text;
     if (extension.revise) {
-      const text = await waitForDialog(signal, () => ui.editor!(t.reviseLimit + "\n" + extension.details, rule, { signal }));
+      const text = await waitForDialog(signal, () => ui.editor!(displayPrompt(t.reviseLimit + "\n" + extension.details), rule, { signal }));
       const revised = cleanRule(text);
       if (!revised || revised === rule || !ctx.hasUI) return denied;
       rule = revised;
     }
     const prompt = [extension.details, t.rulePreview(rule), "", full].join("\n");
-    const ok = await waitForDialog(signal, () => ui.confirm(t.extendRule, prompt, { signal }));
+    const ok = await waitForDialog(signal, () => ui.confirm(t.extendRule, displayPrompt(prompt), { signal }));
     return ok === true && ctx.hasUI && !signal?.aborted ? { ok: true, remember: "extend", rule } : denied;
   }
   if (choice === t.onceAllow) return { ok: true, remember: "none" };
@@ -195,7 +207,7 @@ export async function confirmWithRemember(
     const hints = proposal?.suggestions ? [t.suggestedWords(proposal.suggestions)] : [];
     const prompt = [t.wordEditor, ruleScope, ...hints, body].join("\n");
     // Never preselect a model-proposed term, even in a one-click editor.
-    const input = await waitForDialog(signal, () => ui.editor!(prompt, word, { signal }));
+    const input = await waitForDialog(signal, () => ui.editor!(displayPrompt(prompt), word, { signal }));
     if (typeof input !== "string" || !ctx.hasUI) return denied;
     const words = keywordList(input, word);
     if (!words) {
@@ -211,7 +223,7 @@ export async function confirmWithRemember(
   let titleText = editorTitle;
   let prefill = draft;
   for (;;) {
-    const edited = await waitForDialog(signal, () => ui.editor!(titleText, prefill, { signal }));
+    const edited = await waitForDialog(signal, () => ui.editor!(displayPrompt(titleText), prefill, { signal }));
     if (typeof edited !== "string" || !ctx.hasUI) return denied;
     const rule = cleanRule(edited);
     if (rule) return { ok: true, remember: "similar", rule };

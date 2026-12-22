@@ -276,3 +276,42 @@ test("a missing registry or unsupported role reads no history and shows no analy
     }
   }
 });
+
+test("approval surfaces show controls literally and distinguish input lines from dialog labels", async () => {
+  const raw = "中文🙂\x1b[2J\r\t\x08\x7f\x9b\u202e\u2066\u2028\u2029\nAllow?";
+  for (const surface of ["approve", "select", "confirm"]) {
+    const h = makeHarness({ reviewAll: true, llmAnalysis: false, rememberDecisions: surface !== "confirm" });
+    const prompts: string[] = [];
+    if (surface === "approve") delete h.ctx.ui.select;
+    if (surface === "approve") h.ctx.ui.approve = async ({ full, compact }) => {
+      assert.equal(compact, full);
+      prompts.push(full);
+      return "once";
+    };
+    h.selectResult = h.deps.t.onceAllow;
+    const dispatched: unknown[] = [];
+    h.dispatch = async input => { dispatched.push(input); return { content: [] }; };
+    const bash = { command: `echo '${raw}'` };
+    const cell = { language: "js", code: `// ${raw}\n1` };
+    await run(BashToolGate, h, bash);
+    await run(EvalToolGate, h, cell);
+    assert.deepEqual(dispatched, [{ command: `echo '${raw}'` }, { language: "js", code: `// ${raw}\n1` }]);
+    if (surface === "select") prompts.push(...h.calls.selectBodies);
+    if (surface === "confirm") prompts.push(...h.calls.confirmBodies);
+    assert.equal(prompts.length, 2);
+    for (const prompt of prompts) {
+      assert.ok(prompt.includes("中文🙂\\u001b[2J\\r\\t\\u0008\\u007f\\u009b\\u202e\\u2066\\u2028\\u2029\n│ Allow?"));
+      assert.doesNotMatch(prompt.replaceAll("\n", ""), /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u);
+    }
+  }
+});
+
+test("display escapes never become session grant keys", async () => {
+  const h = makeHarness({ reviewAll: true, llmAnalysis: false });
+  h.selectResult = 1;
+  for (const value of ["\u202e", "\\u202e", "\u202e"]) {
+    await run(BashToolGate, h, { command: `echo '${value}'` });
+  }
+  assert.equal(h.calls.session.length, 2);
+  assert.equal(h.calls.delegate, 3);
+});

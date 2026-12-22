@@ -1,7 +1,7 @@
 import { confirmed, describeForms, type CommandForm } from "../approval/command-form";
 import { inspectCommand } from "../approval/semantic-scope";
 import { relative } from "node:path";
-import { waitForDialog } from "../approval/dialog";
+import { displayPrompt, waitForDialog } from "../approval/dialog";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { cleanRule, ruleFamilies, type ManagedRule, type Suggestion } from "../approval/rule-types";
 import { projectRoot, type SemanticRules } from "../approval/semantic";
@@ -38,7 +38,7 @@ function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined
       ctx.ui.notify?.(t.ruleUIRequired, "warning");
       return;
     }
-    const answer = await waitForDialog(signal, () => ctx.ui.select!(title, labels, options));
+    const answer = await waitForDialog(signal, () => ctx.ui.select!(displayPrompt(title), labels, options));
     if (typeof answer === "number") return labels[answer];
     if (answer !== undefined && labels.includes(answer)) return answer;
   }
@@ -48,7 +48,7 @@ function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined
     // A complete inline draft goes straight to explicit confirmation.
     // Management commands still allow editing before promotion.
     if (ctx.ui.editor && (!text || action)) {
-      const edited = await waitForDialog(signal, () => ctx.ui.editor!(`${t.ruleDraft}\n${details}`, text ?? "", { signal }));
+      const edited = await waitForDialog(signal, () => ctx.ui.editor!(`${t.ruleDraft}\n${displayPrompt(details)}`, text ?? "", { signal }));
       if (edited === undefined || !active()) return;
       text = cleanRule(edited);
       if (!text) {
@@ -60,7 +60,7 @@ function ruleDialogs(ctx: ExtensionCtx, t: I18n, signal: AbortSignal | undefined
       return;
     }
     const body = `${details}\n${t.rulePreview(text)}\n\n${t.ruleEffects}`;
-    const approved = await waitForDialog(signal, () => ctx.ui.confirm(t.ruleConfirmation, body, options));
+    const approved = await waitForDialog(signal, () => ctx.ui.confirm(t.ruleConfirmation, displayPrompt(body), options));
     if (approved === true) return text;
   }
 
@@ -146,7 +146,7 @@ export async function handleRuleCommand(
       if (action === "suggestions") {
         const items = project ? rules.suggestions(project, config.config.model) : [];
         if (!items.length) return ctx.ui.notify?.(t.suggestionsEmpty, "info");
-        const labels = items.map((item, i) => `${i + 1}. ${t.suggestionHint(item)}`);
+        const labels = items.map((item, i) => displayPrompt(`${i + 1}. ${t.suggestionHint(item)}`));
         const choice = await choose(t.suggestionsTitle, labels);
         if (!choice || !active()) return;
         return reviewSuggestion(ctx, t, rules, items[labels.indexOf(choice)], signal);

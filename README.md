@@ -37,6 +37,8 @@ Both hosts keep native Bash and Eval. OMP still applies its own Bash policies, i
 
 Smart Approve reviews the Bash command or Eval cell visible in `tool_call`. See [Known boundaries](#known-boundaries-honest-scope) before combining extensions that rewrite tool inputs.
 
+Approval dialogs show terminal controls, Unicode bidi controls and Unicode line separators as visible escapes. A leading `│` marks each continuation line of the displayed operation. Execution and grant matching use the original input.
+
 Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
 
 ## How it works

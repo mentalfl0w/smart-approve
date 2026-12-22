@@ -2,6 +2,7 @@
 
 ## 3.2.0 (unreleased)
 
+- Show terminal controls and Unicode direction changes as visible escapes in approvals. Mark continuation lines in commands, code and paths without changing execution or grant matching.
 - Keep native Bash and Eval on OMP and Pi. OMP retains its deny and prompt policies. Save new Bash and Eval grants only on matching successful results and track named services from native results.
 - Review the input visible in `tool_call`. OMP can apply other extensions’ replacements after this check. Smart Approve no longer adds a capability marker to the Eval tool description.
 - Approve bounded SSH reads for the current turn. A disclosed raw Docker log grant can cover counts and filtered previews. Combine separately approved sources within their individual limits.

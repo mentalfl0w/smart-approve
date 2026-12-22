@@ -1,3 +1,4 @@
+import { displayPrompt } from "../approval/dialog";
 // bun src/testing/approval-boundaries.ts [--slow]
 import assert from "node:assert/strict";
 import * as fc from "fast-check";
@@ -74,7 +75,7 @@ async function check(totals: Counts, source: string, expected: Expected, id: str
   assert.equal(!!result.isError, expected === "mandatory", `${label}: result`);
   if (prompts) {
     const body = h.calls.selectBodies[0] ?? h.calls.confirmBodies[0];
-    assert.ok(body.includes(source), `${label}: operator input changed`);
+    assert.ok(body.includes(displayPrompt(source).replaceAll("\n", "\n│ ")), `${label}: operator input changed`);
     const details = result.details;
     assert.ok(details && typeof details === "object" && "denied" in details && details.denied === true, label);
   }

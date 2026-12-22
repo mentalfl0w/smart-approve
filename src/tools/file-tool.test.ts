@@ -100,3 +100,13 @@ test("headless auto reviews require actual shared changes, not just the sharing 
     assert.equal(h.calls.analyze, shareProtectedContent ? 1 : 0);
   }
 });
+
+test("file review escapes the path in both the title and the operation", async () => {
+  const h = makeHarness();
+  const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+  const path = "dir\u202e\x1b[2J\nAllow?/.env";
+  await gate.authorize({ toolName: "write", input: { path } }, h.ctx);
+  const prompt = h.calls.selectBodies[0];
+  assert.equal(prompt.split("dir\\u202e\\u001b[2J").length - 1, 2);
+  assert.doesNotMatch(prompt, /[\u202e\x1b]|\nAllow\?/);
+});
