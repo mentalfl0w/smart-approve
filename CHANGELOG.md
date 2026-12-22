@@ -1,6 +1,13 @@
 # Changelog
 
-## 3.2.0 (unreleased)
+## 4.0.0
+
+- **Breaking change for custom reviewers.** Replace `recommend` with `authorization` (`in_scope`, `out_of_scope`, `unclear`). All backends require both authorization and a risk below the configured threshold for automatic approval. A partial answer can veto but cannot approve.
+- Keep one review deadline across Pi classification, OMP judgment and chat. A failed model lookup stops review. Existing configuration, model selectors and grant formats are unchanged.
+- Preserve user corrections and pair short replies with completed assistant proposals on the active branch. Review prompts omit internal detection labels. Set `contextMaxChars` to zero to omit conversation history.
+- Defer Eval binding and task cancellation scans until an object-form tool write needs them.
+
+### Also included since 3.1.0
 
 - Show terminal controls and Unicode direction changes as visible escapes in approvals. Mark continuation lines in commands, code and paths without changing execution or grant matching.
 - Keep native Bash and Eval on OMP and Pi. OMP retains its deny and prompt policies. Save new Bash and Eval grants only on matching successful results and track named services from native results.

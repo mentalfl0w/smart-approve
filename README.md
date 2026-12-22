@@ -4,9 +4,9 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. By defa
 
 ## Quick start
 
-This guide covers **Smart Approve 3.2.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
+This guide covers **Smart Approve 4.0.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
 
-**[New in 3.2](https://github.com/mentalfl0w/smart-approve/blob/main/CHANGELOG.md)** — [Approve a line range for an SSH log-count pipeline](#ssh-log-count-pipelines) and see [why a call needs review](#why-am-i-being-asked-again). Existing fixed approvals stay fixed.
+**[New in 4.0](CHANGELOG.md)** — Model reviews assess risk and user authorization separately. If you maintain a custom reviewer, read [the migration notes](#migration-from-3x). Existing settings and saved grants keep their formats.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -98,9 +98,9 @@ The current mode is shown as a persistent status-bar chip, or `off` while disabl
 
 Auto-mode decision rules:
 
-- Automatic approval requires both a recognized `risk` below the configured threshold and an affirmative `recommend`. `recommend: "deny"` blocks; `risk` at or above `autoBlockRisk` blocks; `risk=high` but `recommend=allow` blocks (the stricter signal wins — command text is untrusted input).
+- Automatic approval requires a recognized `risk` below `autoBlockRisk` and `authorization: "in_scope"`. A valid risk at or above the threshold or an explicit `out_of_scope` can each block the call independently. Missing fields cannot authorize it.
 - To keep automatic approvals but review denials, set `"mode": "auto"` and `"autoAskOnDeny": true` in `smart-approve.json`. The dialog shows the existing verdict and operation, and offers the usual approval choices. Eligible decisions you choose to remember still apply to the same operation; this setting does not broaden them. Without a UI, a model-based denial still blocks.
-- No valid verdict (model chain failure, invalid answer, timeout, cancellation, or `llmAnalysis: false`): with a UI the user is asked; without a UI the operation is blocked. There is no regex fallback and no automatic allow.
+- If authorization is unclear or the answer is unusable and no veto applies, a UI session asks for confirmation and a headless session blocks. Cancellation invalidates the pending review. There is no automatic regex fallback.
 - Automatic model approvals are **not** written to the allow-list. Only decisions the operator chooses to remember are saved.
 - Force-push to `main`/`master`/`production`/`prod`/`release`/`trunk` is a reviewed behavior, not a silent regex block. Critical behaviors always require the user's confirmation.
 
@@ -122,7 +122,13 @@ Pi uses `ctx.modelRegistry.complete` or `classify`. OMP uses `@oh-my-pi/pi-ai` w
 
 **Migration from 2.x**. Review your model selector, especially on Pi. The old `@tiny` → `@smol` → `@default` retry chain has been retired. `rpcIdleTimeoutMs` is ignored and preserved when other settings are saved. `analysisTimeoutMs` now covers the entire review. A partial positive response never authorizes an operation.
 
-Native classifier and judge APIs receive the configured conversation excerpts, detected behavior labels and review subject as untrusted evidence. They return typed choices for risk (`low`/`medium`/`high`) and recommendation (`allow`/`deny`); auto mode passes valid results through `AutoDecisionPolicy`. Native results do not include chat summaries or details.
+### Migration from 3.x
+
+Keep your configuration and grant files. Custom classifiers and judges must answer two typed choices, `risk` (low, medium, high) and `authorization` (in_scope, out_of_scope, unclear). Chat reviewers return the same fields in a JSON object. Replace the former `recommend` field. A legacy denial can still veto an operation. A legacy approval cannot authorize one.
+
+Reviewers receive the tool, proposed operation and eligible conversation excerpts. Detection labels stay in the local UI and diagnostics. The active branch supplies user requests in chronological order. When a user replies to a completed assistant proposal, the review may include it to clarify the reply. Only the user grants permission. An assistant plan, a previous tool result or an isolated test environment cannot grant it.
+
+Native classifier and judge responses contain choices only. Chat can also provide explanations and rule suggestions in interactive reviews. The plugin applies the same local risk thresholds to all three paths. It does not retry a failed review on a different backend.
 
 For example, OMP 18.10+ can use `openrouter/openai/gpt-6-luna-decisions`. Pi requires a registered classifier model, such as `openai/gpt-6-luna` with `OPENAI_API_KEY` or OpenRouter's TypeSafe Jev classifier. Use the exact `provider/model-id` exposed by that host; Pi's current OpenRouter classifier catalog does not list the OpenAI Decisions model.
 
@@ -523,7 +529,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total excerpt budget, in priority order: latest user message, original task if different (up to 1,000 characters each), then up to two assistant messages since the latest user message. Zero skips history for all reviews |
+| `contextMaxChars` | `3000` | Total excerpt budget. User requests take priority, newest first, up to 1,000 characters each. Remaining space can include up to two immediately preceding assistant proposals of up to 400 characters each. Zero skips history. |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 
