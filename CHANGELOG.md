@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.1.0
+
+- Use `/smart-approve history` to see the last 20 reviews in the current session. Notifications and history distinguish model explanations from local policy decisions. Chat reviewers now receive a request for reasons even when they approve. Choice-only reviewers need no changes.
+- Auto mode can accept `low` + `unclear` for a small set of local reads that pass static checks. High-risk operations with `in_scope` or `unclear` now require confirmation. Without a UI, they remain blocked.
+- Critical operations and direct changes to built-in sensitive files require fresh approval. Old grants no longer cover them. Truncated protected edits also require confirmation. Detected destructive and remote mutations cannot reuse ordinary grants.
+- **Review privacy:** Reviewers now receive working directories, available workspace roots, behavior labels and relevant write targets. Recent replies retain their related proposals before older messages. Set `contextMaxChars` to zero to omit conversation excerpts, or `llmAnalysis` to `false` to disable model review.
+- Distinguish timeouts, unavailable models, invalid responses and request failures. A missing explanation does not invalidate an otherwise complete verdict.
+
 ## 4.0.0
 
 - **Breaking change for custom reviewers.** Replace `recommend` with `authorization` (`in_scope`, `out_of_scope`, `unclear`). All backends require both authorization and a risk below the configured threshold for automatic approval. A partial answer can veto but cannot approve.

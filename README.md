@@ -4,9 +4,9 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. By defa
 
 ## Quick start
 
-This guide covers **Smart Approve 4.0.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
+This guide covers **Smart Approve 4.1.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
 
-**[New in 4.0](CHANGELOG.md)** — Model reviews assess risk and user authorization separately. If you maintain a custom reviewer, read [the migration notes](#migration-from-3x). Existing settings and saved grants keep their formats.
+**[New in 4.1](CHANGELOG.md)** — Use `/smart-approve history` to see recent decisions and their reasons. Auto mode can approve a narrow set of low-risk local reads when authorization is unclear. Critical operations require fresh confirmation. Existing settings and saved grants keep their formats. If you maintain a 3.x reviewer, read [the migration notes](#migration-from-3x).
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -43,8 +43,8 @@ Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `p
 
 ## How it works
 
-1. The tool gate checks the input visible at review time against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant, including for critical operations.
-2. For a new critical operation, only a person can approve it. A headless session blocks it before calling the model.
+1. The tool gate checks the input visible at review time against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant.
+2. Each critical operation requires a new human decision. A headless session blocks it before calling the model.
 3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
 4. The host applies its own permissions and runs the native tool.
 
@@ -57,9 +57,9 @@ An automatic verdict can decide a call only when the review starts and finishes 
 | `interactive` (default) | You decide unless an exact grant or a confirmed scope covers the call. Even a low-risk recommendation cannot approve a miss. |
 | `auto` | A valid model verdict decides ordinary flagged operations by default. Set `autoAskOnDeny: true` to ask you when it would block. Critical operations and missing verdicts still ask when a UI is available |
 
-For direct writes to protected files, a path alone cannot authorize a change. An existing human grant still applies. Otherwise the default is to ask you or block without a UI. [Sharing the proposed change](#4-protected-paths-and-eval-file-writes) makes ordinary protected writes eligible for automatic decisions.
+Direct writes to built-in sensitive paths require a fresh confirmation. For additional protected paths, a person can grant access by path. [Sharing the proposed change](#4-protected-paths-and-eval-file-writes) makes a complete, ordinary protected edit eligible for automatic approval.
 
-Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. Only an explicit exact grant can satisfy that requirement without a new prompt. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
+Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. Old grants cannot skip this check. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
 
 Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
@@ -98,15 +98,20 @@ The current mode is shown as a persistent status-bar chip, or `off` while disabl
 
 Auto-mode decision rules:
 
-- Automatic approval requires a recognized `risk` below `autoBlockRisk` and `authorization: "in_scope"`. A valid risk at or above the threshold or an explicit `out_of_scope` can each block the call independently. Missing fields cannot authorize it.
+- An `in_scope` operation below `autoBlockRisk` can proceed. A complete `low` + `unclear` verdict can also approve a narrow set of statically recognized local reads, such as a literal `git status` in the workspace. This exception does not cover Eval, process input, writes, or network requests. Missing fields cannot authorize a call.
+- `high` with `in_scope` or `unclear` needs your confirmation even when `autoAskOnDeny` is off. Without a UI it blocks. An explicit veto or `out_of_scope` takes priority. Setting `autoBlockRisk` to `medium` also blocks medium risk by default.
 - To keep automatic approvals but review denials, set `"mode": "auto"` and `"autoAskOnDeny": true` in `smart-approve.json`. The dialog shows the existing verdict and operation, and offers the usual approval choices. Eligible decisions you choose to remember still apply to the same operation; this setting does not broaden them. Without a UI, a model-based denial still blocks.
-- If authorization is unclear or the answer is unusable and no veto applies, a UI session asks for confirmation and a headless session blocks. Cancellation invalidates the pending review. There is no automatic regex fallback.
+- For other unclear or unusable answers, a UI session asks for confirmation unless a veto applies. A headless session blocks. Cancellation invalidates the pending review. There is no automatic regex fallback.
 - Automatic model approvals are **not** written to the allow-list. Only decisions the operator chooses to remember are saved.
 - Force-push to `main`/`master`/`production`/`prod`/`release`/`trunk` is a reviewed behavior, not a silent regex block. Critical behaviors always require the user's confirmation.
 
 See the [project layout](#project-layout) and [contributor guide](CONTRIBUTING.md) for the code behind these steps.
 
 ## Model risk analysis
+
+Chat reviewers must provide a short `summary` and `detail` for every decision, including approval. The explanation should identify both the impact and the evidence for permission. Missing prose does not change an otherwise valid verdict. Native choice-only reviewers cannot supply prose. In either case, the UI identifies missing reasons instead of attributing a policy explanation to the model.
+
+Use `/smart-approve history` to see the last 20 reviews in this session, newest first. These are authorization decisions, not proof that a tool succeeded. Unflagged pass-through calls are not reviews. The list is in memory only and clears on session switch or shutdown. It does not store raw commands or conversation excerpts. Model text is shortened and common secrets are masked on a best-effort basis; check it before sharing.
 
 Set `"llmAnalysis": "auto-only"` to skip advisory calls. Interactive reviews, path-only file reviews and critical operations then go straight to a person, without collecting conversation excerpts. Ordinary auto reviews still use the model and the same risk threshold. A headless session still needs `autoInHeadless` enabled to use any model verdict.
 
@@ -126,9 +131,9 @@ Pi uses `ctx.modelRegistry.complete` or `classify`. OMP uses `@oh-my-pi/pi-ai` w
 
 Keep your configuration and grant files. Custom classifiers and judges must answer two typed choices, `risk` (low, medium, high) and `authorization` (in_scope, out_of_scope, unclear). Chat reviewers return the same fields in a JSON object. Replace the former `recommend` field. A legacy denial can still veto an operation. A legacy approval cannot authorize one.
 
-Reviewers receive the tool, proposed operation and eligible conversation excerpts. Detection labels stay in the local UI and diagnostics. The active branch supplies user requests in chronological order. When a user replies to a completed assistant proposal, the review may include it to clarify the reply. Only the user grants permission. An assistant plan, a previous tool result or an isolated test environment cannot grant it.
+Reviewers receive the tool, proposed operation, working directory, workspace root when available, static behavior labels, relevant write targets and context availability. Eligible conversation excerpts follow the active branch in chronological order. A recent assistant proposal can clarify a reply but cannot grant permission. Only user requests can authorize a task.
 
-Native classifier and judge responses contain choices only. Chat can also provide explanations and rule suggestions in interactive reviews. The plugin applies the same local risk thresholds to all three paths. It does not retry a failed review on a different backend.
+Native classifier and judge responses contain choices only. Chat can also suggest rules in interactive reviews. The plugin applies the same local risk thresholds to all three paths. It does not retry a failed review on a different backend.
 
 For example, OMP 18.10+ can use `openrouter/openai/gpt-6-luna-decisions`. Pi requires a registered classifier model, such as `openai/gpt-6-luna` with `OPENAI_API_KEY` or OpenRouter's TypeSafe Jev classifier. Use the exact `provider/model-id` exposed by that host; Pi's current OpenRouter classifier catalog does not list the OpenAI Decisions model.
 
@@ -198,7 +203,7 @@ Force-push to a protected branch is reviewed by the model, distinct from these c
 - `**/id_rsa`, `**/id_ed25519`, `**/*.pem`, `**/*.key`, `**/*.p12`, `**/*.kdbx`
 - `**/auth.json`, `**/.config/gh/hosts.yml`, `**/.config/gcloud/**`
 
-**Review privacy.** For direct file tools, the reviewer receives the tool name, flagged paths and risk labels by default. A path-only review is advisory even in `auto` mode. Without a UI, an unapproved path-only write blocks before contacting the model. Set `shareProtectedContent` to `true` only if you accept sending up to 4,000 characters of the proposed change and session excerpts to your reviewer. This also enables automatic decisions on ordinary protected writes when a change is available. Missing or unreadable changes still require confirmation. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
+**Review privacy.** Direct file reviews omit change bodies and conversation excerpts by default. A path-only review is advisory even in `auto` mode. Set `shareProtectedContent` to `true` only if you accept sending up to 4,000 characters of the proposed change and session excerpts. Truncated changes require a fresh human decision, as do direct edits to built-in sensitive paths, even when an older grant exists. Missing or unreadable changes cannot receive a new model approval. The plugin does not read the original file for the prompt. Bash and Eval reviews still send the command or cell, which may itself contain sensitive data. Set `llmAnalysis` to `false` for local checks and manual review.
 
 Matching is **symlink-aware** for file paths. `apply_patch` targets are extracted from patch headers; `edit` uses the host's derived `path`/`paths`; `ast_edit` checks explicit `paths` before its staged preview.
 
@@ -224,11 +229,11 @@ When available, OMP's native `ui.approve` handles one-time and session-only prom
 | Always allow | `smart-approve-allow.json` in the active host profile | Persists across restarts |
 | Deny | — | Blocks the operation |
 
-For direct file tools, a remembered grant covers the tool, working directory and approved path with its resolved destination. Future changes to the same file can reuse that grant even if their contents differ. Choose **Allow once** to review the next edit separately.
+For additional protected paths, a remembered grant covers the tool, working directory and approved path with its resolved destination. Future changes to the same file can reuse that grant even if their contents differ. Choose **Allow once** to review the next edit separately.
 
 Bash and Eval keys include the tool, exact command or code (including Eval language), and working directory. Paths resolve relative to that directory, so the same command in a different project still triggers review. When the UI doesn't support `select`, it degrades to a simple `confirm` (two-way).
 
-Exact grants are checked after user-imposed log limits and before model analysis. They can cover critical operations. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
+Eligible exact grants are checked after user-imposed log limits and before model analysis. Critical operations, detected destructive or remote mutations, and sensitive writes do not reuse ordinary exact grants. Operations whose actual target depends on runtime state (an unresolved working directory, a dynamically dispatched host tool, a write target that cannot be resolved statically, or `%run`/`%load` source that can change) are still reviewed but do not offer a remembered decision, and existing remembered entries do not cover them.
 
 #### Allow similar for this session
 
@@ -521,7 +526,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `taskScopedApprovals` | `false` | [Task-scoped approvals](#task-scoped-approvals) for bounded reads and fresh decisions for reviewed scripts, recording starts and restarts. |
 | `requireTurnApprovalForLogs` | `false` | Require a human decision in the current turn for [recognized log reads](#session-log-limits). Applies in both modes. |
 | `reviewAll` | `false` | Force every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing. Static behaviors remain evidence; critical operations still require human confirmation; grants and confirmed scopes still apply. Combine with `mode`, `llmAnalysis`, and `autoInHeadless`; set `rememberDecisions` to `false` if remembered approvals should not skip the model |
-| `autoBlockRisk` | `"high"` | Auto mode: a valid model verdict with risk at or above this level blocks (`"high"` or `"medium"`) |
+| `autoBlockRisk` | `"high"` | Auto mode: risk at or above this level cannot auto-approve (`"high"` or `"medium"`). High risk with a complete, non-vetoed verdict goes to a person when a UI is available. |
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
 | `autoInHeadless` | `false` | Auto mode in headless/subagent sessions: a valid model verdict may decide ordinary operations. With no valid verdict, or for a critical operation, the operation is blocked |
 | `coverage.eval` | `true` | Enable Eval analysis when the host exposes an Eval tool |
@@ -529,7 +534,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total excerpt budget. User requests take priority, newest first, up to 1,000 characters each. Remaining space can include up to two immediately preceding assistant proposals of up to 400 characters each. Zero skips history. |
+| `contextMaxChars` | `3000` | Total excerpt budget. Newest user requests first, up to 1,000 characters each. Up to two immediately preceding assistant proposals (400 characters each) travel with their replies before older requests. Zero skips history. |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 
