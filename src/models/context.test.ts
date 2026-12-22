@@ -115,6 +115,25 @@ test("only the last two completed proposals explain replies, never synthetic ins
   assert.deepEqual(g.gather(ctx, 8), ["go ahead"]);
 });
 
+test("latest reply and proposal take precedence over older requests within the budget", () => {
+  const ctx = { sessionManager: { getBranch: () => [
+    { role: "user", content: "older request consumes the budget" },
+    { role: "assistant", stopReason: "stop", content: "delete tests?" },
+    { role: "user", content: "no" },
+  ] } } as unknown as ExtensionCtx;
+  const context = new SessionContextGatherer().gather(ctx, 15);
+  assert.deepEqual(context, [{ assistant: "delete tests?" }, "no",]);
+  assert.equal(context.truncated, true);
+  assert.equal(JSON.stringify(context), '[{"assistant":"delete tests?"},"no"]');
+});
+
+test("context marks actual excerpts, but not complete input, as truncated", () => {
+  const ctx = { sessionManager: { getBranch: () => [{ role: "user", content: "hello" }] } } as unknown as ExtensionCtx;
+  const gatherer = new SessionContextGatherer();
+  assert.equal(gatherer.gather(ctx, 5).truncated, undefined);
+  assert.equal(gatherer.gather(ctx, 4).truncated, true);
+});
+
 test("keep test deletion and data-copy proposals separate from user authority", () => {
   const g = new SessionContextGatherer();
   for (const proposal of [

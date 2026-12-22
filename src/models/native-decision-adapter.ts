@@ -9,7 +9,7 @@ export interface QualifiedModelSelector {
 
 export type NativeDecisionAttempt =
   | { matched: false }
-  | { matched: true; analysis: RiskAnalysis | null };
+  | { matched: true; analysis: RiskAnalysis | null; failure?: "unavailable" | "invalid" | "error" };
 
 /** Only a definite non-match allows the caller to probe another backend. */
 export abstract class NativeDecisionAdapter {

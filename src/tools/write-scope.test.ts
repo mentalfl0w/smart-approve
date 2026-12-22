@@ -13,6 +13,7 @@ import { makeHarness, run } from "./gate-harness";
 test("the model cannot authorize writes to its own persistent rules or recommendation history", async () => {
   const h = makeHarness({ mode: "auto", shareProtectedContent: true });
   h.selectResult = h.deps.t.deny;
+  h.confirmResult = false;
   const files = new FileToolGate(h.deps, new ProtectedPathMatcher([]));
   for (const name of ["smart-approve-rules.json", "smart-approve-history.json"]) {
     const target = `/work/project/${name}`;
@@ -36,10 +37,12 @@ function fixture() {
   h.ctx.cwd = cwd;
   const storage = join(cwd, "memory.json");
   h.deps.allowList = new AllowList(storage);
-  const files = new FileToolGate(h.deps, new ProtectedPathMatcher());
-  const write = () => files.authorize({ toolName: "write", input: { path: "active/.env" } }, h.ctx);
-  const cell = () => run(EvalToolGate, h, { language: "js", code: "await write('active/.env', 'sample')" });
-  return { h, storage, write, cell, retarget, cleanup: () => rmSync(cwd, { recursive: true, force: true }) };
+  const matcher = new ProtectedPathMatcher(["**/protected.txt"]);
+  h.deps.protectedPathMatcher = matcher;
+  const files = new FileToolGate(h.deps, matcher);
+  const write = () => files.authorize({ toolName: "write", input: { path: "active/protected.txt" } }, h.ctx);
+  const cell = () => run(EvalToolGate, h, { language: "js", code: "await write('active/protected.txt', 'sample')" });
+  return { h, storage, matcher, write, cell, retarget, cleanup: () => rmSync(cwd, { recursive: true, force: true }) };
 }
 
 test("session and persisted grants for a protected alias follow the approved destination only", async t => {
@@ -48,30 +51,30 @@ test("session and persisted grants for a protected alias follow the approved des
     t.after(cleanup);
     h.selectResult = persistent ? h.deps.t.permanentAllow : h.deps.t.sessionAllow;
     assert.equal(await write(), undefined);
-    assert.match(h.selectTitle ?? "", /first\/\.env/);
+    assert.match(h.selectTitle ?? "", /first\/protected\.txt/);
     if (persistent) h.deps.allowList = new AllowList(storage);
     h.selectResult = h.deps.t.deny;
     assert.equal(await write(), undefined);
     assert.equal(h.calls.selectBodies.length, 1);
     retarget();
     assert.ok((await write())?.block);
-    assert.match(h.selectTitle ?? "", /second\/\.env/);
+    assert.match(h.selectTitle ?? "", /second\/protected\.txt/);
     assert.equal(h.calls.selectBodies.length, 2);
   }
 });
 
-test("identical Eval source requires review again after a literal write target changes", async t => {
+test("protected Eval writes require confirmation each time and show the current target", async t => {
   const { h, cell, retarget, cleanup } = fixture();
   t.after(cleanup);
-  h.selectResult = h.deps.t.sessionAllow;
+  h.confirmResult = true;
   await cell();
-  h.selectResult = h.deps.t.deny;
   await cell();
   assert.equal(h.calls.delegate, 2);
-  assert.equal(h.calls.selectBodies.length, 1);
+  assert.equal(h.calls.confirmBodies.length, 2);
   retarget();
+  h.confirmResult = false;
   assert.equal((await cell()).isError, true);
-  assert.match(h.selectTitle ?? "", /second\/\.env/);
+  assert.match(h.calls.confirmBodies[2], /second\/protected\.txt/);
   assert.equal(h.calls.delegate, 2);
 });
 
@@ -83,7 +86,7 @@ test("a changed destination invalidates pending human approval and creates no pe
   assert.ok(result?.block);
   assert.equal(result.reason, h.deps.t.targetChanged);
   const saved = new AllowList(storage);
-  assert.equal(saved.isAllowed("write", "active/.env", h.ctx.cwd!), false);
+  assert.equal(saved.isAllowed("write", "active/protected.txt", h.ctx.cwd!), false);
   h.ctx.ui.select = async () => h.deps.t.deny;
   assert.ok((await write())?.block);
 });
@@ -129,12 +132,12 @@ test("an unsaved permanent decision allows only this call and warns the operator
 
 for (const mode of ["interactive", "auto"] as const) {
   test(`a revoked grant invalidates a partial ${mode} file review`, async t => {
-    const { h, storage, cleanup } = fixture();
+    const { h, storage, matcher, cleanup } = fixture();
     t.after(cleanup);
     const dir = h.ctx.cwd!;
-    const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+    const gate = new FileToolGate(h.deps, matcher);
     const memory = new AllowList(storage);
-    assert.ok(memory.rememberPermanent("write", ["first/.env"], dir));
+    assert.ok(memory.rememberPermanent("write", ["first/protected.txt"], dir));
     h.deps.config.mode = mode;
     h.deps.config.shareProtectedContent = true;
     let evidence = "";
@@ -148,12 +151,12 @@ for (const mode of ["interactive", "auto"] as const) {
       return h.deps.t.permanentAllow;
     };
     const result = await gate.authorize({
-      toolName: "write", input: { paths: ["first/.env", "second/.env"], content: "sample" },
+      toolName: "write", input: { paths: ["first/protected.txt", "second/protected.txt"], content: "sample" },
     }, h.ctx);
     assert.ok(result?.block);
     assert.equal(result.reason, h.deps.t.grantRevoked);
     assert.match(evidence, /second/);
     assert.doesNotMatch(evidence, /first/);
-    assert.equal(memory.isAllowed("write", "second/.env", dir), false);
+    assert.equal(memory.isAllowed("write", "second/protected.txt", dir), false);
   });
 }

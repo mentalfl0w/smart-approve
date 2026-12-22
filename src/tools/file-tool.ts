@@ -1,6 +1,6 @@
 import type { I18n } from "../i18n";
 import type { ToolCallEvent, ExtensionCtx } from "../types";
-import type { ProtectedPathMatcher } from "../analysis/paths";
+import { ProtectedPathMatcher } from "../analysis/paths";
 import { inspectWrite, describePath } from "../analysis/write-scope";
 import { reviewPlan, usesModel } from "../approval/policy";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
@@ -42,6 +42,7 @@ function collectProtectedTargets(event: ToolCallEvent): string[] {
 }
 
 const MAX_REVIEW_CHANGE_CHARS = 4000;
+const sensitivePaths = new ProtectedPathMatcher();
 
 /** Pull the requested content/patch/edits for the model prompt, clipped. */
 function readRequestedChange(event: ToolCallEvent): string | undefined {
@@ -110,21 +111,29 @@ export class FileToolGate {
       .filter(target => !/^(?:proc|xd|agent|out):\/\//i.test(target))
       .map(target => inspectWrite(target, cwd, this.pathMatcher));
     const id = sessionIdOf(ctx);
-    const protectedWrites = writes.filter(write => write.system || write.protected);
-    const needsReview = config.rememberDecisions
-      ? this.deps.allowList.unapproved(event.toolName, protectedWrites, cwd, id)
-      : protectedWrites;
+    const sensitive = writes.some(write =>
+      write.system || sensitivePaths.isProtected(write.input, cwd, write.paths));
+    const protectedWrites = writes.filter(write =>
+      write.system || write.protected || sensitivePaths.isProtected(write.input, cwd, write.paths));
+    if (protectedWrites.length === 0) return;
+
+    const plan = reviewPlan(config, ctx.hasUI === true, sensitive);
+    const share = config.shareProtectedContent && usesModel(config.llmAnalysis, plan);
+    // Detect incomplete evidence even when a previously granted path or a
+    // headless policy would otherwise skip the model call.
+    const mayShare = !sensitive && config.shareProtectedContent &&
+      (config.llmAnalysis === true || (config.llmAnalysis === "auto-only" && config.mode === "auto"));
+    const change = share || mayShare ? readRequestedChange(event) : undefined;
+    const truncated = change !== undefined && change.length > MAX_REVIEW_CHANGE_CHARS;
+    const needsReview = sensitive || truncated || !config.rememberDecisions
+      ? protectedWrites
+      : this.deps.allowList.unapproved(event.toolName, protectedWrites, cwd, id);
     if (needsReview.length === 0) return;
 
     const t = this.deps.t;
     const targets = needsReview.map(describePath);
     const targetLabel = targets.join("\n");
     const system = needsReview.some(write => write.system);
-    // Use the same evidence for policy and prompting. Opting in to sharing
-    // cannot make an absent or unserializable change reviewable by a model.
-    const plan = reviewPlan(config, ctx.hasUI === true, system);
-    const share = config.shareProtectedContent && usesModel(config.llmAnalysis, plan);
-    const change = share ? readRequestedChange(event) : undefined;
     const pathOnly = !config.shareProtectedContent || (share && change === undefined);
     const title = system
       ? t.systemSensitivePathLabel
@@ -146,14 +155,15 @@ export class FileToolGate {
         promptSubject: () => formatProtectedReviewSubject(event, targets, change, t),
         writes,
         includeContext: change !== undefined,
+        contentTruncated: truncated,
         displaySubject: targetLabel,
         behaviorLabels,
-        grants: needsReview,
-        requiredGrants: needsReview.length < protectedWrites.length ? protectedWrites : undefined,
+        grants: sensitive || truncated ? [] : needsReview,
+        requiredGrants: !sensitive && !truncated && needsReview.length < protectedWrites.length ? protectedWrites : undefined,
         cwd,
         rememberScope: "both",
         title,
-        manualReview: system ? "critical" : pathOnly ? "path-only" : undefined,
+        manualReview: sensitive ? "critical" : truncated ? "truncated" : pathOnly ? "path-only" : undefined,
       },
       ctx,
       reviewSignal(ctx.signal, parent?.signal),

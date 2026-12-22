@@ -55,7 +55,8 @@ async function setup(home: string, mode = "interactive") {
     return choices.length === 1 ? labels.find(label => label === t.editSimilar) : t.deny;
   };
   ctx.ui.editor = async () => edited;
-  ctx.ui.confirm = async () => true;
+  // Reject uncovered one-shot operations just like the selector's fallback.
+  ctx.ui.confirm = async (title, body) => title === t.extendRule || !body.includes(`${t.command}: `);
   return { host, ctx, prompts, choices, run, manage, setReview: (next: typeof review) => { review = next; } };
 }
 
@@ -253,14 +254,10 @@ test("unbound SSH destinations explain why the similar option is absent", async 
   await withTemporaryHome(async home => {
     const h = await setup(home);
     let prompt = "";
-    h.ctx.ui.select = async (title, labels) => {
-      prompt = title;
-      h.choices.push(labels);
-      return t.onceAllow;
-    };
+    h.ctx.ui.confirm = async (_, body) => { prompt = body; return true; };
     await h.run(`ssh "$HOST" 'docker ps'`);
     assert.ok(prompt.includes(t.sshScopeHint));
-    assert.ok(!h.choices[0].includes(t.similarAllow) && !h.choices[0].includes(t.editSimilar));
+    assert.deepEqual(h.choices, []);
     assert.equal(await h.manage("rules"), t.rulesEmpty);
   });
 });
@@ -430,6 +427,7 @@ test("history never stores an activity copied verbatim from a command or argumen
   await withTemporaryHome(async home => {
     const h = await setup(home, "interactive");
     h.ctx.ui.select = async () => t.onceAllow;
+    h.ctx.ui.confirm = async () => true;
     h.setReview(async () => ({ risk: "low", authorization: "in_scope", activity: "backup-private-ledger" }));
     await h.run("ssh server01 'backup-private-ledger'");
     await h.run("ssh server01 'docker logs BACKUP-PRIVATE-LEDGER'");
@@ -488,7 +486,12 @@ test("durable reviews distinguish workspace-relative directories and never cover
       const result = await h.host.nativeBash.execute("cwd", { cwd, command }, undefined, undefined, h.ctx);
       assert.equal(!!result.isError, cwd !== "test");
       assert.equal(h.prompts.length, cwd === "test" ? 0 : 1);
-      assert.ok(h.prompts.every(p => !p.includes(project) && !p.includes("Read reports only")));
+      for (const prompt of h.prompts) {
+        const state = JSON.parse(prompt.split("\n")[1]);
+        assert.equal(state.projectRoot, project);
+        assert.equal(state.cwd, path.join(project, cwd));
+        assert.ok(!prompt.includes("Read reports only"));
+      }
     }
     h.setReview(async () => ({ ...chain, activity: "read-reports", matchedRuleId: saved.rule.id,
       operationRuleIds: [saved.rule.id, saved.rule.id, saved.rule.id] }));

@@ -6,9 +6,70 @@ import { getI18n } from "../i18n";
 import { EvalToolGate } from "../tools/eval-tool";
 import { BashToolGate } from "../tools/bash-tool";
 import { confirmWithRemember } from "./dialog";
+import { SessionLifetimes } from "../runtime/session";
+import { reviewHistory } from "./explanation";
 
 const cell = { language: "js", code: "Bun.spawn(['pwd'])" };
-const command = { command: "git push -f origin main" };
+const command = { command: "curl https://example.invalid/status" };
+
+test("auto approval shows model evidence and separate policy, with session-local redacted history", async () => {
+  const h = makeHarness({ mode: "auto" }, { analyzeResult: {
+    risk: "low", authorization: "in_scope", summary: "Check status",
+    detail: "Read-only check requested by user.\nBearer private-value /home/user/secret",
+  } });
+  h.ctx.sessionManager = { getSessionId: () => "review" };
+  const sessions = h.deps.lifetimes = new SessionLifetimes();
+  const t = h.deps.t;
+  await run(BashToolGate, h, command);
+  assert.equal(h.calls.delegate, 1);
+  assert.equal(h.calls.analyze, 1);
+  for (const text of [h.calls.notify.at(-1)!, reviewHistory(sessions.signal("review"), t)]) {
+    assert.match(text, /Check status.*Read-only check requested by user/);
+    assert.ok(text.includes(t.review.inScope));
+    assert.doesNotMatch(text, /private-value|home\/user|example\.invalid/);
+  }
+  assert.equal(reviewHistory(sessions.signal("other"), t), t.review.empty);
+  sessions.end("review");
+  assert.equal(reviewHistory(sessions.signal("review"), t), t.review.empty);
+});
+
+test("high risk gets a human decision except for vetoes and headless calls", async () => {
+  for (const authorization of ["in_scope", "unclear", "out_of_scope"] as const) {
+    for (const hasUI of [true, false]) {
+      const h = makeHarness({ mode: "auto", autoInHeadless: true }, {
+        hasUI, analyzeResult: { risk: "high", authorization, detail: "May replace remote data" },
+      });
+      h.selectResult = h.deps.t.onceAllow;
+      const result = await run(BashToolGate, h, command);
+      const ask = hasUI && authorization !== "out_of_scope";
+      assert.equal(h.calls.delegate, ask ? 1 : 0);
+      assert.equal(h.calls.analyze, 1);
+      if (ask) {
+        assert.ok(h.calls.confirmBodies[0].includes(h.deps.t.review.high));
+        assert.match(h.calls.confirmBodies[0], /May replace remote data/);
+      } else {
+        assert.equal(result.isError, true);
+        assert.match(h.calls.notify.at(-1)!, /May replace remote data/);
+      }
+    }
+  }
+});
+
+test("missing prose never overrides a verdict; unavailable and invalid reviews are distinct", async () => {
+  const h = makeHarness({ mode: "auto" });
+  await run(BashToolGate, h, command);
+  assert.equal(h.calls.delegate, 1);
+  assert.ok(h.calls.notify[0].includes(h.deps.t.review.missingDetail));
+  for (const reason of ["unavailable", "invalid", "timeout", "error"] as const) {
+    h.deps.modelInvoker.analyze = async (...args) => {
+      args[8]?.onFailure?.(reason);
+      return null;
+    };
+    await run(BashToolGate, h, command);
+    assert.ok(h.calls.selectBodies.at(-1)?.includes(h.deps.t.review[reason]));
+    assert.equal(h.calls.delegate, 1);
+  }
+});
 
 test("OMP native approvals accept only offered scopes and reuse an explicit session grant", async () => {
   for (const answer of ["once", "session", "deny", { grant: "target", always: true }, undefined]) {

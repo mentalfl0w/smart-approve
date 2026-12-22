@@ -291,6 +291,28 @@ test("an invalid profile warns at startup and status without exposing its values
   });
 });
 
+test("history reports the operator's actual decision and clears on session switch", async () => {
+  await withTemporaryHome(async home => {
+    fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), '{"llmAnalysis":false}');
+    const host = makeHost([builtin("write", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, true);
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const t = getI18n(detectLang());
+    const result = await host.handlers.get("tool_call")!.at(-1)!(
+      { toolName: "write", input: { path: ".env", content: "private-value" } }, ctx);
+    assert.ok(isBlocked(result));
+    await command.handler("history", ctx);
+    const text = host.notices.at(-1)!;
+    assert.ok(text.includes(t.review.blocked) && text.includes(t.review.human));
+    assert.doesNotMatch(text, /\.env|private-value/);
+    for (const handler of host.handlers.get("session_switch") ?? []) await handler({}, ctx);
+    await command.handler("history", ctx);
+    assert.equal(host.notices.at(-1), t.review.empty);
+  });
+});
+
 test("host completions cover multi-word options without accessing a model or creating a profile", async () => {
   await withTemporaryHome(async home => {
     const host = makeHost([builtin("bash", {})]);
@@ -343,7 +365,8 @@ test("review commands preserve model case and save only explicit settings", asyn
 });
 
 test("changing reviewer cancels old approvals and ignores a late session grant", async () => {
-  await withTemporaryHome(async () => {
+  await withTemporaryHome(async home => {
+    fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), '{"protectedPaths":["*.review"]}');
     const host = makeHost([builtin("write", {})]);
     smartApprove(host.api);
     const ctx = makeContext(host.notices, true);
@@ -353,7 +376,7 @@ test("changing reviewer cancels old approvals and ignores a late session grant",
     const late = Promise.withResolvers<string>();
     ctx.ui.select = async () => { opened.resolve(); return late.promise; };
     const write = () => host.handlers.get("tool_call")!.at(-1)!(
-      { toolName: "write", input: { path: ".env" } }, ctx);
+      { toolName: "write", input: { path: "a.review" } }, ctx);
     const pending = write();
     await opened.promise;
     const queued = write();

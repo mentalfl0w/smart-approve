@@ -1,13 +1,15 @@
 import type { ReviewContext } from "../models/context";
 import type { RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
+import type { ReviewEvidence } from "./reviewer";
 
 export interface NativeDecisionInput {
   subject: string;
   tool: string;
   contextSection: ReviewContext;
+  evidence?: ReviewEvidence;
 }
-export type NativeDecisionState = Record<string, string | string[]>;
+export type NativeDecisionState = Record<string, string | string[] | boolean>;
 export interface NativeDecisionChoiceQuestion {
   type: "choice";
   instructions: string;
@@ -34,11 +36,22 @@ export function verdict(risk: unknown, authorization: unknown, legacy?: unknown)
 }
 
 export class NativeDecisionProtocol {
-  state({ tool, subject, contextSection }: NativeDecisionInput): NativeDecisionState {
-    if (!contextSection.length) return { tool, subject };
-    if (contextSection.every(turn => typeof turn === "string")) return { tool, subject, userRequests: contextSection };
-    const dialogue = contextSection.map(turn => typeof turn === "string" ? "user: " + turn : "assistant: " + turn.assistant);
-    return { tool, subject, dialogue };
+  state({ tool, subject, contextSection, evidence }: NativeDecisionInput): NativeDecisionState {
+    const state: NativeDecisionState = { tool, subject };
+    if (evidence) {
+      state.cwd = evidence.cwd;
+      if (evidence.projectRoot !== undefined) state.projectRoot = evidence.projectRoot;
+      state.behaviors = evidence.behaviors;
+      state.targets = evidence.targets;
+      if (evidence.contentTruncated !== undefined) state.contentTruncated = evidence.contentTruncated;
+      state.contextStatus = evidence.contextStatus;
+    }
+    if (contextSection.every(turn => typeof turn === "string")) {
+      if (contextSection.length) state.userRequests = contextSection as string[];
+    } else {
+      state.dialogue = contextSection.map(turn => typeof turn === "string" ? "user: " + turn : "assistant: " + turn.assistant);
+    }
+    return state;
   }
 
   questions(t: I18n): NativeDecisionQuestions {

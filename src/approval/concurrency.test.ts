@@ -7,7 +7,7 @@ import { FileToolGate } from "../tools/file-tool";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { makeHarness, run } from "../tools/gate-harness";
 
-const command = { command: "git push -f origin main" };
+const command = { command: "curl https://example.invalid/status" };
 const cell = { language: "js", code: "Bun.spawn(['pwd'])" };
 
 test("parallel requests wait for an explicit grant, even across host context objects", async () => {
@@ -87,18 +87,18 @@ test("session shutdown cancels both active and queued requests without saving a 
 
 test("file reviews require all requested targets to be covered by remembered grants", async () => {
   const h = makeHarness();
-  const files = new FileToolGate(h.deps, new ProtectedPathMatcher());
+  const files = new FileToolGate(h.deps, new ProtectedPathMatcher(["*.review"]));
   const submit = (...paths: string[]) => files.authorize({ toolName: "edit", input: { paths } }, h.ctx);
   h.selectResult = h.deps.t.sessionAllow;
-  const paths = [".env", ".env.local"];
+  const paths = ["a.review", "b.review"];
   await Promise.all([submit(...paths), submit(...paths)]);
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.session.length, 2);
   h.selectResult = h.deps.t.deny;
-  assert.ok((await submit(...paths, "src/.env"))?.block);
+  assert.ok((await submit(...paths, "src/c.review"))?.block);
   assert.equal(h.calls.selectBodies.length, 2);
-  assert.match(h.calls.selectBodies[1], /src\/\.env/);
-  assert.doesNotMatch(h.calls.selectBodies[1], /\.env\.local/);
+  assert.match(h.calls.selectBodies[1], /src\/c\.review/);
+  assert.doesNotMatch(h.calls.selectBodies[1], /b\.review/);
 });
 
 test("a model approval and an unstable target cannot grant a second request", async () => {
@@ -111,6 +111,33 @@ test("a model approval and an unstable target cannot grant a second request", as
   await Promise.all([run(BashToolGate, dynamic, params), run(BashToolGate, dynamic, params)]);
   assert.equal(dynamic.calls.confirmBodies.length, 2);
   assert.equal(dynamic.calls.analyze, 2);
+});
+
+test("a queued high-risk edit cannot consume a grant saved by the previous dialog", async () => {
+  const h = makeHarness({ mode: "auto", shareProtectedContent: true });
+  const files = new FileToolGate(h.deps, new ProtectedPathMatcher(["*.review"]));
+  const submit = (content: string) => files.authorize({ toolName: "write", input: { path: "a.review", content } }, h.ctx);
+  const opened = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<string>();
+  const classified = Promise.withResolvers<void>();
+  h.ctx.ui.select = async () => { opened.resolve(); return release.promise; };
+  h.confirmResult = false;
+  h.deps.modelInvoker.analyze = async subject => {
+    if (subject.includes("replace everything")) {
+      classified.resolve();
+      return { risk: "high", authorization: "in_scope" };
+    }
+    return { risk: "medium", authorization: "unclear" };
+  };
+  const first = submit("minor edit");
+  await opened.promise;
+  const second = submit("replace everything");
+  await classified.promise;
+  release.resolve(h.deps.t.sessionAllow);
+  assert.equal(await first, undefined);
+  assert.equal(h.calls.session.length, 1);
+  assert.ok((await second)?.block);
+  assert.equal(h.calls.confirmBodies.length, 1);
 });
 
 test("waiting in one session leaves another session free to decide", async () => {

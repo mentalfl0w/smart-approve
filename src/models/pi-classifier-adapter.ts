@@ -22,18 +22,18 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
       model = registry.getModelOfType("classifier", selected.provider, selected.modelId);
     } catch {
       this.logger.log(`Pi classifier model lookup failed`);
-      return { matched: true, analysis: null };
+      return { matched: true, analysis: null, failure: "error" };
     }
     if (model === undefined || model === null) return { matched: false };
     if (requireExact && (typeof model !== "object" ||
       !("provider" in model) || model.provider !== selected.provider ||
       !("id" in model) || model.id !== selected.modelId)) {
       this.logger.log("Pi classifier does not match the current model");
-      return { matched: true, analysis: null };
+      return { matched: true, analysis: null, failure: "unavailable" };
     }
     if (typeof registry.classify !== "function") {
       this.logger.log("Pi classifier model is registered but classify() is unavailable");
-      return { matched: true, analysis: null };
+      return { matched: true, analysis: null, failure: "unavailable" };
     }
 
     try {
@@ -45,10 +45,10 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
       }, { signal, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
       const analysis = this.protocol.parse(result);
       if (!analysis) this.logger.log("Pi classifier returned an invalid answer");
-      return { matched: true, analysis };
+      return analysis ? { matched: true, analysis } : { matched: true, analysis: null, failure: "invalid" };
     } catch {
       this.logger.log(`Pi classifier failed`);
-      return { matched: true, analysis: null };
+      return { matched: true, analysis: null, failure: "error" };
     }
   }
 }

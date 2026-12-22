@@ -4,6 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AllowList } from "./allowlist";
+import { fileGrantKey } from "../analysis/write-scope";
+import { resolveFilesystemPathCandidates } from "../analysis/paths";
 
 test("exact source and cwd scope, separate sessions and versioned persistent Bash grants", () => {
   const dir = mkdtempSync(join(tmpdir(), "sa-grants-"));
@@ -11,7 +13,7 @@ test("exact source and cwd scope, separate sessions and versioned persistent Bas
     const file = join(dir, "allow.json");
     writeFileSync(file, JSON.stringify([
       { tool: "bash", key: "echo ok", cwd: dir },
-      { tool: "write", key: join(dir, "doc"), cwd: dir },
+      { tool: "write", version: 2, key: fileGrantKey(resolveFilesystemPathCandidates("doc", dir)), cwd: dir },
     ]));
     const grants = new AllowList(file);
     assert.equal(grants.isAllowed("bash", "echo ok", dir), false);
@@ -99,7 +101,7 @@ test("same-size external edits invalidate the index even with an unchanged modif
   const grants = new AllowList(file);
   const timestamp = new Date("2026-01-01T00:00:00Z");
   for (const name of ["one", "two", "one"]) {
-    writeFileSync(file, JSON.stringify([{ tool: "write", cwd: dir, key: join(dir, name) }]));
+    writeFileSync(file, JSON.stringify([{ tool: "write", version: 2, cwd: dir, key: fileGrantKey(resolveFilesystemPathCandidates(name, dir)) }]));
     utimesSync(file, timestamp, timestamp);
     const missing = name === "one" ? "two" : "one";
     assert.deepEqual(grants.unapproved("write", ["one", "two"], dir), [missing]);

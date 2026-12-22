@@ -2,6 +2,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeDecisionProtocol } from "./native-decision-protocol";
 
+test("native state carries review evidence without serializing the callback", () => {
+  const callback = () => {};
+  const state = new NativeDecisionProtocol().state({
+    subject: "rm file", tool: "bash", contextSection: ["clean up"],
+    evidence: {
+      cwd: "/repo", projectRoot: "/repo", behaviors: ["delete"], targets: ["/repo/file"],
+      contentTruncated: true, contextStatus: "truncated", onFailure: callback,
+    },
+  });
+  assert.deepEqual(state, {
+    subject: "rm file", tool: "bash", userRequests: ["clean up"], cwd: "/repo",
+    projectRoot: "/repo", behaviors: ["delete"], targets: ["/repo/file"],
+    contentTruncated: true, contextStatus: "truncated",
+  });
+});
+
 test("native decisions preserve high risk even when authorization is in scope", () => {
   assert.deepEqual(new NativeDecisionProtocol().parse({
     answers: {

@@ -37,7 +37,7 @@ async function exercise(backend: Backend, fields: Record<string, string>, lang: 
   const support = { createNativeJudge: () => ({ judge: native }) } as unknown as OmpNativeJudgmentSupport;
   const invoker = new ModelInvoker({ log: s => logs.push(s) }, 1000, async () => support);
   const result = await invoker.analyze(subject, "bash", context, getI18n(lang), "dummy/offline", undefined,
-    { modelRegistry: registry } as ExtensionCtx, "compact");
+    { modelRegistry: registry } as ExtensionCtx);
   assert.equal(calls, 1);
   assert.ok(payload);
   assert.deepEqual((payload as { state: unknown }).state, { tool: "bash", subject, userRequests: context });
@@ -57,7 +57,12 @@ test("three offline adapters have identical evidence, choices and policy results
           for (const threshold of ["medium", "high"] as const) {
             const block = risk === "high" || (risk === "medium" && threshold === "medium") || authorization === "out_of_scope";
             const expected = block ? "block" : authorization === "unclear" ? undefined : "allow";
-            assert.equal(makeHarness({ autoBlockRisk: threshold }).deps.policy.decide(row.result)?.verdict, expected);
+            const policy = makeHarness({ autoBlockRisk: threshold }).deps.policy;
+            assert.equal(policy.decide(row.result)?.verdict, expected);
+            const lowImpactExpected = risk === "low" && authorization === "unclear" ? "allow" : expected;
+            assert.equal(policy.decide(row.result, true)?.verdict, lowImpactExpected);
+            if (risk === "low" && authorization === "unclear")
+              assert.equal(policy.decide(row.result, true)?.reason, "ai-low-impact");
           }
         }
       }
@@ -77,6 +82,7 @@ test("partial, legacy and unrecognized results cannot grant permission", async (
     const { result } = await exercise(path, fields);
     const verdict = policy.decide(result)?.verdict;
     assert.notEqual(verdict, "allow");
+    assert.notEqual(policy.decide(result, true)?.verdict, "allow");
     if (fields.recommend === "deny" || fields.risk === "high" || fields.authorization === "out_of_scope")
       assert.equal(verdict, "block");
   }

@@ -57,7 +57,7 @@ test("Pi classifier errors do not produce an approval result", async () => {
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
-    { matched: true, analysis: null },
+    { matched: true, analysis: null, failure: "invalid" },
   );
 });
 
@@ -71,7 +71,7 @@ test("Pi classifier lookup errors stop backend selection", async () => {
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
-    { matched: true, analysis: null },
+    { matched: true, analysis: null, failure: "error" },
   );
 });
 
@@ -81,7 +81,7 @@ test("Pi registered classifiers without classify() return no verdict", async () 
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
-    { matched: true, analysis: null },
+    { matched: true, analysis: null, failure: "unavailable" },
   );
 });
 
@@ -96,7 +96,7 @@ test("Pi classifier request rejection returns no verdict", async () => {
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, "typesafe/jev-latest", input, translations),
-    { matched: true, analysis: null },
+    { matched: true, analysis: null, failure: "error" },
   );
 });
 

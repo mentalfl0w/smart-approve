@@ -23,7 +23,9 @@ interface Scenario {
 const verdicts: readonly [string, RiskAnalysis | null, Route, Route, Route][] = [
   ["allow", { risk: "low", authorization: "in_scope" }, "model", "model", "model"],
   ["deny", { risk: "low", authorization: "out_of_scope" }, "auto", "fallback", "auto"],
-  ["conflict", { risk: "high", authorization: "in_scope" }, "auto", "fallback", "auto"],
+  ["conflict", { risk: "high", authorization: "in_scope" }, "fallback", "fallback", "auto"],
+  ["high-unclear", { risk: "high", authorization: "unclear" }, "fallback", "fallback", "auto"],
+  ["high-incomplete", { risk: "high" }, "auto", "fallback", "auto"],
   ["depends", { risk: "low", authorization: "unclear" }, "fallback", "fallback", "no-verdict"],
   ["incomplete", { authorization: "in_scope" }, "fallback", "fallback", "no-verdict"],
   ["missing", null, "fallback", "fallback", "no-verdict"],

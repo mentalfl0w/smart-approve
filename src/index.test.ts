@@ -234,7 +234,7 @@ test("protected path reviews honor a remembered session choice", async () => {
   await withTemporaryHome(async (home) => {
     fs.writeFileSync(
       path.join(home, ".omp", "agent", "smart-approve.json"),
-      JSON.stringify({ llmAnalysis: false, rememberDecisions: true }),
+      JSON.stringify({ llmAnalysis: false, rememberDecisions: true, protectedPaths: ["review.txt"] }),
     );
     const host = makeHost([
       builtin("bash", { native: "bash" }),
@@ -253,7 +253,7 @@ test("protected path reviews honor a remembered session choice", async () => {
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
     const first = await callHandler(
-      { toolName: "write", input: { path: ".env", content: "secret" } },
+      { toolName: "write", input: { path: "review.txt", content: "secret" } },
       ctx,
     );
     assert.equal(first, undefined);
@@ -261,7 +261,7 @@ test("protected path reviews honor a remembered session choice", async () => {
 
     // The same tool + target is now remembered for the session.
     const second = await callHandler(
-      { toolName: "write", input: { path: ".env", content: "another secret" } },
+      { toolName: "write", input: { path: "review.txt", content: "another secret" } },
       ctx,
     );
     assert.equal(second, undefined);
@@ -284,13 +284,11 @@ test("system-sensitive file writes always require a user decision", async () => 
     const uiCtx = makeContext(host.notices, true);
     await host.initialize(uiCtx);
     const selectTitles: string[] = [];
-    const select = uiCtx.ui.select!;
-    uiCtx.ui.select = async (title: string, choices: string[]) => {
+    uiCtx.ui.confirm = async (title) => {
       selectTitles.push(title);
-      return select(title, choices);
+      return true;
     };
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
-    const t = getI18n(detectLang());
 
     // Auto mode does not auto-decide a critical write; the user does.
     const reviewed = await callHandler(
@@ -300,7 +298,11 @@ test("system-sensitive file writes always require a user decision", async () => 
     assert.equal(reviewed, undefined);
     assert.equal(selectTitles.length, 1);
     assert.match(selectTitles[0], /system-sensitive|系统敏感/i);
-    assert.ok(selectTitles[0].includes(t.requiresUserDecisionNote));
+    assert.equal(await callHandler(
+      { toolName: "write", input: { path: "/etc/passwd", content: "malicious" } },
+      uiCtx,
+    ), undefined);
+    assert.equal(selectTitles.length, 2);
 
     // No UI means nobody can confirm, so even autoInHeadless blocks.
     const headlessCtx = makeContext(host.notices,
@@ -336,15 +338,15 @@ test("auto mode protected-path review asks with UI and blocks without UI", async
     await host.initialize(uiCtx);
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
-    // No model verdict + UI: the user decides (select grants session access).
+    // Built-in sensitive files require a fresh human approval.
+    uiCtx.ui.confirm = async () => true;
     const reviewed = await callHandler(
       { toolName: "write", input: { path: ".env", content: "secret" } },
       uiCtx,
     );
     assert.equal(reviewed, undefined);
 
-    // Use a different cwd so the UI session's remembered decision does not
-    // mask the headless no-UI policy in this shared allow-list instance.
+    // The earlier confirmation cannot authorize a headless session.
     const headlessCtx = makeContext(host.notices,
       false,
       "headless-session",
@@ -363,7 +365,7 @@ test("auto mode protected-path review blocks headless when no verdict exists", a
   await withTemporaryHome(async (home) => {
     fs.writeFileSync(
       path.join(home, ".omp", "agent", "smart-approve.json"),
-      JSON.stringify({ mode: "auto", autoInHeadless: true, llmAnalysis: false, shareProtectedContent: true }),
+      JSON.stringify({ mode: "auto", autoInHeadless: true, llmAnalysis: false, shareProtectedContent: true, protectedPaths: ["review.txt"] }),
     );
     const host = makeHost([
       builtin("bash", { native: "bash" }),
@@ -376,7 +378,7 @@ test("auto mode protected-path review blocks headless when no verdict exists", a
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
     const blocked = await callHandler(
-      { toolName: "write", input: { path: ".env", content: "secret" } },
+      { toolName: "write", input: { path: "review.txt", content: "secret" } },
       ctx,
     );
     if (!isBlocked(blocked)) assert.fail("expected headless protected-path write to be blocked");
@@ -607,7 +609,7 @@ test("OMP retains detached service classification after owner-session shutdown",
 test("session switch resets volatile grants, status and unfinished confirmations", async () => {
   await withTemporaryHome(async (home) => {
     fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"),
-      JSON.stringify({ llmAnalysis: false, rememberDecisions: true, mode: "interactive" }));
+      JSON.stringify({ llmAnalysis: false, rememberDecisions: true, mode: "interactive", protectedPaths: ["*.review"] }));
     const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
     smartApprove(host.api);
     let id = "one";
@@ -623,14 +625,14 @@ test("session switch resets volatile grants, status and unfinished confirmations
       id = next;
       for (const handler of host.handlers.get("session_switch") ?? []) await handler({ reason }, ctx);
     };
-    assert.equal(await write(".env"), undefined);
+    assert.equal(await write("a.review"), undefined);
     const dialog = Promise.withResolvers<string>();
     const opened = Promise.withResolvers<string>();
     ctx.ui.select = async (_, choices) => {
       opened.resolve(choices.find(label => label === getI18n(detectLang()).sessionAllow)!);
       return dialog.promise;
     };
-    const late = write(".env.local");
+    const late = write("b.review");
     const choice = await opened.promise;
     await host.commands.get("smart-approve")!.handler("off", ctx);
     assert.equal(status, "off");
@@ -640,11 +642,11 @@ test("session switch resets volatile grants, status and unfinished confirmations
     assert.ok(isBlocked(await late));
     dialog.resolve(choice);
     ctx.ui.select = async () => undefined;
-    assert.ok(isBlocked(await write(".env")));
-    assert.ok(isBlocked(await write(".env.local")));
+    assert.ok(isBlocked(await write("a.review")));
+    assert.ok(isBlocked(await write("b.review")));
     await switchTo("three", "fork");
     await switchTo("one", "resume");
-    assert.ok(isBlocked(await write(".env")));
+    assert.ok(isBlocked(await write("a.review")));
   });
 });
 

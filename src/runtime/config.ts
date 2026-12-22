@@ -28,7 +28,7 @@ export interface SmartApproveConfig {
   /** Require explicit approval in the current turn for recognized log reads. */
   requireTurnApprovalForLogs?: boolean;
   taskScopedApprovals?: boolean;
-  /** Auto mode: AI verdict at or above this risk level blocks. */
+  /** Risk at or above this level cannot auto-allow. High risk can require human review. */
   autoBlockRisk: AutoBlockRisk;
   /** Auto mode: ask the operator instead of blocking on a model-based denial when a UI is available. */
   autoAskOnDeny: boolean;

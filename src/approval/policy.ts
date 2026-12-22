@@ -41,13 +41,18 @@ export function usesModel(setting: SmartApproveConfig["llmAnalysis"], plan: Revi
 export interface PolicyDecision {
   verdict: "allow" | "block";
   /** Stable machine id for logging; not user-facing. */
-  reason: "ai-risk" | "ai-recommend";
+  reason: "ai-risk" | "ai-recommend" | "ai-low-impact";
+}
+
+export function requiresRiskReview(analysis: RiskAnalysis | null): boolean {
+  return analysis?.risk === "high" && !analysis.legacyVeto &&
+    (analysis.authorization === "in_scope" || analysis.authorization === "unclear");
 }
 
 export class AutoDecisionPolicy {
   constructor(private readonly config: SmartApproveConfig) {}
 
-  decide(analysis: RiskAnalysis | null): PolicyDecision | null {
+  decide(analysis: RiskAnalysis | null, lowImpact = false): PolicyDecision | null {
     if (analysis?.legacyVeto || analysis?.authorization === "out_of_scope")
       return { verdict: "block", reason: "ai-recommend" };
     const risk = analysis?.risk;
@@ -55,6 +60,8 @@ export class AutoDecisionPolicy {
       return { verdict: "block", reason: "ai-risk" };
     if ((risk === "low" || risk === "medium") && analysis?.authorization === "in_scope")
       return { verdict: "allow", reason: "ai-risk" };
+    if (risk === "low" && analysis?.authorization === "unclear" && lowImpact)
+      return { verdict: "allow", reason: "ai-low-impact" };
     return null;
   }
 }

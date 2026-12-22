@@ -52,7 +52,7 @@ function messageAt(entry: unknown): Message | undefined {
 }
 
 /** Strings are user messages. Assistant text can explain a reply but cannot authorize. */
-export type ReviewContext = (string | { assistant: string })[];
+export type ReviewContext = (string | { assistant: string })[] & { readonly truncated?: boolean };
 export class SessionContextGatherer {
   constructor(private readonly logger?: LoggerLike) {}
 
@@ -62,32 +62,41 @@ export class SessionContextGatherer {
     try {
       const branch = ctx.sessionManager?.getBranch?.();
       if (!Array.isArray(branch)) return [];
-      const users: { i: number; text: string; proposal?: string }[] = [];
-      for (let i = branch.length - 1; i >= 0 && remaining > 0; i--) {
+      const users: { text: string; proposal?: string }[] = [];
+      let pairs = 0;
+      let truncated = false;
+      for (let i = branch.length - 1; i >= 0; i--) {
         const m = messageAt(branch[i]);
         if (m?.role !== "user") continue;
-        const text = userExcerpt(stripAnsi(extractMessageText(m) ?? "").trim(), remaining);
-        if (!text) continue;
-        users.push({ i, text });
+        if (!remaining) {
+          truncated = true;
+          break;
+        }
+        const full = stripAnsi(extractMessageText(m) ?? "").trim();
+        if (!full) continue;
+        const text = userExcerpt(full, remaining);
+        if (text.length < full.length) truncated = true;
         remaining -= text.length;
-      }
-      let pairs = 0;
-      for (const u of users) {
-        if (!remaining || pairs === 2) break;
-        const m = messageAt(branch[u.i - 1]);
-        if (m?.role !== "assistant" || m.stopReason !== "stop") continue;
-        if (Array.isArray(m.content) && m.content.some(block => block?.type === "toolCall")) continue;
-        const text = stripAnsi(extractMessageText(m) ?? "").trim();
-        if (!text) continue;
-        u.proposal = userExcerpt(text, Math.min(400, remaining));
-        remaining -= u.proposal.length;
-        pairs++;
+        const previous = messageAt(branch[i - 1]);
+        let proposal: string | undefined;
+        if (previous?.role === "assistant" && previous.stopReason === "stop" &&
+            !(Array.isArray(previous.content) && previous.content.some(block => block?.type === "toolCall"))) {
+          const fullProposal = stripAnsi(extractMessageText(previous) ?? "").trim();
+          if (fullProposal) {
+            proposal = pairs < 2 ? userExcerpt(fullProposal, Math.min(400, remaining)) : "";
+            if (proposal.length < fullProposal.length) truncated = true;
+            remaining -= proposal.length;
+            pairs++;
+          }
+        }
+        if (text) users.push({ text, proposal });
       }
       const turns: ReviewContext = [];
       for (const u of users.reverse()) {
         if (u.proposal) turns.push({ assistant: u.proposal });
         turns.push(u.text);
       }
+      if (truncated) Object.defineProperty(turns, "truncated", { value: true });
       return turns;
     } catch {
       this.logger?.log("Review context unavailable");

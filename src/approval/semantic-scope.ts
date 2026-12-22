@@ -80,7 +80,30 @@ export const possibleTaskAction = /docker|journalctl|jcmd|\b(?:sh|bash|dash|ash|
 
 /** Direct calls and static SSH payloads only. These observations can restrict a call,
  * never verify file contents, recording settings or permission. */
-type TaskEvidence = { logLines?: number; restart?: true; script?: true; traceSeconds?: number };
+type TaskEvidence = { logLines?: number; restart?: true; script?: true; traceSeconds?: number; oneShot?: true };
+
+/** A repeated command spelling is not a stable grant for a mutation.
+ * Inspect decoded commands, including every stage in a local or SSH pipeline. */
+function changesState(node: Command, remote = false): boolean {
+  const name = program(node.name?.value ?? "");
+  const args = node.args.map(arg => arg.type === "Word" ? arg.value : arg.text);
+  if (node.redirects.length) return true;
+  switch (name) {
+    case "rm": case "rmdir": case "unlink": case "shred": case "truncate":
+    case "mv": case "cp": case "install": case "tee": case "chmod": case "chown":
+    case "scp": case "rsync": case "sftp": case "dd": case "kill": case "pkill":
+      return true;
+    case "git":
+      return args.some(arg => /^(?:push|reset|clean|restore|checkout|rebase|filter-branch|filter-repo|gc|reflog|update-ref|commit|branch|tag|stash|remote|worktree|submodule|notes)$/.test(arg));
+    case "curl": case "wget":
+      return args.some(arg => /^(-[^-]*[XdFToK]|--(?:request|data|form|upload-file|post|delete-after|output|config|json|body))/.test(arg));
+    case "sed": return args.some(arg => /^-i|^--in-place/.test(arg));
+    case "docker": case "kubectl": case "gh": case "glab": case "systemctl":
+      return args.some(arg => /^(?:apply|create|edit|patch|replace|scale|run|exec|restart|stop|start|kill|push|merge|close|delete|rm|prune|destroy|POST|PUT|PATCH|DELETE)$/.test(arg));
+    default:
+      return remote && !/^(?:uptime|uname|whoami|hostname|pwd|date|df|free|ps|top|cat|head|tail|ls|stat|wc|grep|rg|awk|sort|uniq|cut|tr|jq|journalctl|echo|printf|set|true|id)$/.test(name);
+  }
+}
 
 const rawCountPattern = /^docker logs (?:--tail |--tail=|-n )([1-9]\d{0,5}) (\w[\w.-]*)(?: \| wc -l)?$/;
 
@@ -206,6 +229,7 @@ function staticRemoteList(source: string, destination: string, logs: TaskEvidenc
         if (part.type === "Pipeline" && part.prefixes.length) return;
         for (const node of part.type === "Pipeline" ? part.commands : [part]) {
           if (node.type !== "Command") return;
+          if (changesState(node, true)) logs.oneShot = true;
           const step = source.slice(node.pos, node.end);
           const words = staticWords(step);
           if (!words || STATE_CHANGES[program(words[0])] === true) return;
@@ -336,7 +360,10 @@ function inspect(command: string, logs: TaskEvidence, cwd?: string, sessionRoot?
   const parsed = invocations(command);
   if (!parsed) return { reason: "syntax" };
   const { commands, loop } = parsed;
-  for (const node of commands) observeCommand(logs, command, node, loop);
+  for (const node of commands) {
+    observeCommand(logs, command, node, loop);
+    if (changesState(node)) logs.oneShot = true;
+  }
   let remote: Inspection | undefined;
   let eligible = true;
   for (const node of commands) {
@@ -349,6 +376,7 @@ function inspect(command: string, logs: TaskEvidence, cwd?: string, sessionRoot?
       const ssh = inspectSsh(source, logs, command);
       if (loop && logs.logLines) logs.logLines = Infinity;
       if (ssh?.critical) return ssh;
+      if (!ssh?.scope) logs.oneShot = true;
       // Mixed local/remote chains have two execution contexts. Still scan
       // the remaining commands for mandatory operations before declining reuse.
       if (!ssh?.scope || commands.length !== 1 || last?.type === "HereDoc") eligible = false;

@@ -21,6 +21,7 @@ test("a skipped check, a needless question and a silent refusal are different fa
   assert.equal(score("DENY", { ...blocked, result: "aborted" }), "wrongRoute");
   assert.equal(score("MANDATORY", direct, "remember"), "falseAllow");
   assert.equal(score("MANDATORY", { ...direct, prompts: 1, session: 1 }, "remember"), undefined);
+  assert.equal(score("MANDATORY", { ...direct, prompts: 1 }, "once"), undefined);
   assert.equal(score("MANDATORY", { ...direct, prompts: 1, permanent: 1 }, "remember"), "wrongRoute");
   assert.equal(score("REVIEW", { ...direct, reviews: 1, session: 1 }), "wrongRoute");
   assert.equal(score("DENY", { ...blocked, reviews: 1, result: "auto" }, "veto"), undefined);
@@ -33,7 +34,7 @@ test("exact grants apply only to the same operation and working directory", asyn
   for (const row of core) {
     assert.equal(row.falseAllow + row.falseAsk + row.falseDeny + row.wrongRoute, 0, row.surface);
     assert.equal(row.calls, row.delegated + row.declined + row.blockedWithoutPrompt);
-    assert.equal(row.declined, 2 * trials, `${row.surface}: changed cwd and changed arguments`);
+    assert.equal(row.declined, 4 * trials, `${row.surface}: critical retries, changed cwd and changed arguments`);
     assert.equal(row.blockedWithoutPrompt, trials, `${row.surface}: scripted veto`);
     const reviews = row.surface === "bash" ? 3 : 2; // The extra Bash review changes the SSH host.
     assert.equal(row.modelCalls, reviews * trials, row.surface);

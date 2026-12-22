@@ -112,11 +112,14 @@ test("eval: auto mode sends object tool.write host-tool invocations to AI review
     { mode: "auto" },
     { analyzeResult: { risk: "high", authorization: "in_scope" } },
   );
+  blocked.confirmResult = false;
   const denied = await run(EvalToolGate, blocked, { language: "js", code });
   assert.equal(denied.isError, true);
-  assert.equal(reasonOf(denied), "auto");
   assert.equal(blocked.calls.analyze, 1);
   assert.equal(blocked.calls.delegate, 0);
+  assert.equal(blocked.calls.selectBodies.length, 0);
+  assert.equal(blocked.calls.confirmBodies.length, 1);
+  assert.ok(blocked.calls.confirmBodies[0].includes(blocked.deps.t.review.high));
 });
 
 test("eval: direct MCP calls are reviewed by the model in auto mode", async () => {
@@ -134,11 +137,14 @@ test("eval: direct MCP calls are reviewed by the model in auto mode", async () =
     { mode: "auto" },
     { analyzeResult: { risk: "high", authorization: "in_scope" } },
   );
+  blocked.confirmResult = false;
   const denied = await run(EvalToolGate, blocked, { language: "js", code });
   assert.equal(denied.isError, true);
-  assert.equal(reasonOf(denied), "auto");
   assert.equal(blocked.calls.analyze, 1);
   assert.equal(blocked.calls.delegate, 0);
+  assert.equal(blocked.calls.selectBodies.length, 0);
+  assert.equal(blocked.calls.confirmBodies.length, 1);
+  assert.ok(blocked.calls.confirmBodies[0].includes(blocked.deps.t.review.high));
 });
 
 test("eval: direct MCP calls cannot be auto-allowed without a model verdict", async () => {
@@ -235,8 +241,8 @@ test("eval: template-interpolated content cannot hide a system write", async () 
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 1);
-  assert.match(h.selectTitle ?? "", /Eval writes a system-sensitive file/);
-  assert.equal(h.selectChoices?.[0].length, 3);
+  assert.match(h.calls.confirmBodies[0], /Eval writes a system-sensitive file/);
+  assert.equal(h.selectChoices, null);
 });
 
 test("eval: template-interpolated content cannot hide a protected write", async () => {
@@ -255,8 +261,8 @@ test("eval: template-interpolated content cannot hide a protected write", async 
   const reviewed = await run(EvalToolGate, interactive, { language: "js", code });
   assert.equal(reviewed.content[0].text, "native-run");
   assert.equal(interactive.calls.analyze, 1);
-  assert.equal(interactive.selectChoices?.[0].length, 3);
-  assert.match(interactive.calls.selectBodies[0], /Writes a protected file/);
+  assert.equal(interactive.selectChoices, null);
+  assert.match(interactive.calls.confirmBodies[0], /Writes a protected file/);
 
   const noUI = makeHarness(
     { mode: "auto", autoInHeadless: true },
@@ -304,14 +310,14 @@ test("eval: direct protected write helper is auto-decided by a valid model verdi
   assert.equal(h.selectChoices, null);
 });
 
-test("eval protected writes honor a remembered approval", async () => {
+test("eval protected writes ignore a remembered approval", async () => {
   const h = makeHarness({ mode: "auto" }, { isAllowed: true });
   const r = await run(EvalToolGate, h, {
     language: "js",
     code: 'await write(".env", "secret")',
   });
   assert.equal(r.content[0].text, "native-run");
-  assert.equal(h.calls.analyze, 0);
+  assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 1);
   assert.equal(h.selectChoices, null);
 });
@@ -383,7 +389,7 @@ test("eval reviews sensitive system-file writes without subprocess intent", asyn
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 1);
-  assert.match(h.calls.selectBodies[0], /always requires your decision/);
+  assert.match(h.calls.confirmBodies[0], /always requires your decision/);
 });
 
 test("eval blocks system-sensitive positional tool.write targets without a UI", async () => {
@@ -428,7 +434,7 @@ test("eval reviews relative writes after changing into a sensitive directory", a
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 1);
-  assert.match(h.selectTitle ?? "", /Changes into a sensitive system directory/);
+  assert.match(h.calls.confirmBodies[0], /Changes into a sensitive system directory/);
 });
 
 test("eval: relative writes after a dynamic directory change go through the model", async () => {
@@ -495,7 +501,7 @@ test("eval gates Python shell magics and writefile targets", async () => {
   assert.equal(reviewedSystemWrite.content[0].text, "native-run");
   assert.equal(systemWrite.calls.analyze, 1);
   assert.equal(systemWrite.calls.delegate, 1);
-  assert.match(systemWrite.selectTitle ?? "", /Eval writes a system-sensitive file/);
+  assert.match(systemWrite.calls.confirmBodies[0], /Eval writes a system-sensitive file/);
 
   const sensitiveCwd = makeHarness();
   sensitiveCwd.selectResult = "Allow for this session";
@@ -506,7 +512,7 @@ test("eval gates Python shell magics and writefile targets", async () => {
   assert.equal(reviewedCwd.content[0].text, "native-run");
   assert.equal(sensitiveCwd.calls.analyze, 1);
   assert.equal(sensitiveCwd.calls.delegate, 1);
-  assert.match(sensitiveCwd.selectTitle ?? "", /Changes into a sensitive system directory/);
+  assert.match(sensitiveCwd.calls.confirmBodies[0], /Changes into a sensitive system directory/);
 });
 
 test("eval external Python source and unresolved proc cwd go through the model", async () => {
@@ -569,8 +575,8 @@ test("eval: subprocess + dangerous payload requires a user decision", async () =
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 1);
-  assert.equal(h.selectChoices?.[0].length, 3);
-  assert.match(h.calls.selectBodies[0], /always requires your decision/);
+  assert.equal(h.selectChoices, null);
+  assert.match(h.calls.confirmBodies[0], /always requires your decision/);
 
   const headless = makeHarness({ mode: "auto", autoInHeadless: true }, { hasUI: false });
   const blocked = await run(EvalToolGate, headless, {

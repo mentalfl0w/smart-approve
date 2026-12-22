@@ -11,6 +11,10 @@ import { ApprovalFlow, cancelledResult } from "../approval/flow";
 import { logReview } from "../approval/policy";
 import { inspectCommand, possibleTaskAction } from "../approval/semantic-scope";
 import { reviewSignal, sessionIdOf, type RestartUse } from "../runtime/session";
+import * as path from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { ProtectedPathMatcher, resolveFilesystemPathCandidates } from "../analysis/paths";
+import { shellWords } from "../analysis/shell/syntax";
 
 export type {
   AllowListLike,
@@ -46,6 +50,65 @@ function onlyLogReads(call: ReturnType<typeof inspectCommand>): boolean {
   if (call.workflowRange) return true;
   const reads = call.turnReads?.reads ?? (call.form && (call.scope === "docker" || call.scope === "journalctl") ? [call.form] : []);
   return reads.length > 0 && reads.every(r => !r.preview && (r.limit?.option === "--tail" || r.limit?.option === "--lines"));
+}
+
+const sensitivePaths = new ProtectedPathMatcher();
+
+function inside(candidate: string, root: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+}
+
+/** Only literal, single-command local reads qualify for low + unclear. */
+function lowImpactBash(subject: string, cwd: string, workspace: string, matcher?: PathMatcher): (() => boolean) | undefined {
+  if (!/^[ \tA-Za-z0-9_./-]+$/.test(subject)) return;
+  const words = shellWords(subject);
+  if (!words) return;
+  const [command, ...args] = words;
+  const status = command === "git" && args.length === 1 && args[0] === "status";
+  const version = ["node", "npm", "pnpm", "yarn", "bun", "python", "python3", "git"].includes(command) &&
+    args.length === 1 && (args[0] === "--version" ||
+      (args[0] === "-v" && command !== "python" && command !== "python3"));
+  if (!status && !version && (command !== "cat" || !args.length ||
+      args.some(file => file.startsWith("-") || path.isAbsolute(file) || file.split("/").includes("..")))) return;
+  const roots = resolveFilesystemPathCandidates(workspace, workspace);
+  const dir = resolveFilesystemPathCandidates(cwd, workspace).at(-1);
+  const root = roots.at(-1);
+  if (!dir || !root || !inside(dir, root)) return;
+  const files = command === "cat" ? args : [];
+  const targets: string[] = [];
+  // Resolve actual files, not hypothetical missing paths. A symlink may
+  // change while the reviewer is running or waiting for dispatch.
+  const unchanged = (): boolean => {
+    try {
+      if (resolveFilesystemPathCandidates(cwd, workspace).at(-1) !== dir) return false;
+      for (const [i, file] of files.entries()) {
+        const target = realpathSync.native(path.join(cwd, file));
+        if (!inside(target, root) || !statSync(target).isFile() ||
+            (targets[i] !== undefined && targets[i] !== target)) return false;
+        const paths = [path.resolve(cwd, file), target];
+        if (sensitivePaths.isProtected(file, cwd, paths) || matcher?.isProtected(file, cwd, paths)) return false;
+        targets[i] = target;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return unchanged() ? unchanged : undefined;
+}
+
+/** Exact decisions must not persist for destructive or indirect operations. */
+function reusableOperation(tool: string, subject: string, danger: DangerAnalysis): boolean {
+  if (danger.requiresUserApproval || danger.memoryEligible === false ||
+      danger.writes?.some(write => write.protected || write.system) ||
+      danger.behaviors.some(id => /^(?:git-|recursive-force-delete|docker-destroy|kubectl-delete|permission-change|dd-write|force-kill|analysis-limit)/.test(id))) return false;
+  if (tool !== "eval") return true;
+  // The host inventory identifies MCP calls even when the cell uses a
+  // namespace alias. It does not attest that a method is read-only.
+  if (danger.behaviors.some(id => id === "eval-mcp-tool-invocation" || id === "eval-host-tool-invocation" ||
+      /dangerous-payload|dynamic|external|protected|system/.test(id))) return false;
+  return !/\b(?:unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|remove(?:dirs)?|rmtree|delete|rename(?:Sync)?|truncate(?:Sync)?|push|post|put|patch)\b/i.test(subject);
 }
 
 export abstract class ToolGate {
@@ -190,6 +253,12 @@ export abstract class ToolGate {
     // Mandatory stops and missing evidence have already been checked above.
     const fresh = taskScoped && (diagnostic || restart) && !pass;
     const danger = analysis.requiresUserApproval ? analysis : inspection?.critical ?? analysis;
+    const reusable = !danger.requiresUserApproval && (restartReview ||
+      (!inspection?.oneShot && reusableOperation(this.toolName, subject, analysis)));
+    const lowImpact = config.mode === "auto" && origin === "tool" && bash && plain && !named && !!input &&
+      Object.keys(input).every(key => ["command", "cwd", "timeout", "pty", "async", "notify"].includes(key)) &&
+      !reviewLogs && !restart && !diagnostic && !linked && !writes.length &&
+      !danger.requiresUserApproval && lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher);
     const emptyLabels = danger.labels.length === 0;
     const label = danger.labels[0]?.[lang] || danger.labels[0]?.en
       || (this.deps.config.reviewAll ? this.deps.t.reviewAllLabel : "danger");
@@ -219,6 +288,7 @@ export abstract class ToolGate {
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
+        lowImpact: !!lowImpact,
         afterSuccess,
         reviewLogs, childMatch, discloseChild: !!(scoped && !linked && guard?.delegateLogsOnly && life?.canDelegateRead(ctx)),
         restartDialog,
@@ -237,7 +307,8 @@ export abstract class ToolGate {
           workflowRange: rangeReady && direct.workflowRange
             ? { ...direct.workflowRange, hostTimeout: timeout } : undefined,
         } : undefined,
-        cwdUnchanged: () => !policyChanged() && (!(rawCountRead || outputReads) || (!config.reviewAll && config.mode === "interactive")) && (!scoped || logReview(config) === "task") &&
+        cwdUnchanged: () => !policyChanged() && (!lowImpact || lowImpact()) &&
+          (!(rawCountRead || outputReads) || (!config.reviewAll && config.mode === "interactive")) && (!scoped || logReview(config) === "task") &&
           (!childMatch || (config.rememberDecisions && config.model === parentRead?.model && !ctx.hasUI &&
             life?.taskGuard(ctx)?.parentRead === parentRead && queueClear())) &&
           this.resolveCwd(params, ctx) === effectiveCwd &&
@@ -245,7 +316,7 @@ export abstract class ToolGate {
           sameArgs(),
         behaviorLabels: danger.labels.map((item) => item[lang] || item.en),
         title,
-        grants: fresh || analysis.memoryEligible === false || (restartReview && !use) ? [] : [scopedKey],
+        grants: fresh || !reusable || (restartReview && !use) ? [] : [scopedKey],
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
         manualReview: restartReview ? "restart" : fresh ? "task" : danger.requiresUserApproval ? "critical" : undefined,

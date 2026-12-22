@@ -20,12 +20,13 @@ import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
 import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
-import type { ChatReview } from "../models/reviewer";
+import type { ChatReview, ReviewEvidence } from "../models/reviewer";
+import { modelExplanation, policyExplanation, rememberReview } from "./explanation";
 import { projectRoot, type RuleReview, type SemanticRules } from "./semantic";
 import { reviewSuggestion } from "../runtime/rule-command";
 import { reviewSignal, sessionIdOf, watchReviewHistory, type RestartDialog, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
-import { logReview, reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
+import { logReview, requiresRiskReview, reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
 import type { I18n, Lang } from "../i18n";
 import { confirmWithRemember, formatReviewBody } from "./dialog";
@@ -49,6 +50,7 @@ export interface ModelInvokerLike {
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
     chatReview?: ChatReview,
+    evidence?: ReviewEvidence,
   ): Promise<RiskAnalysis | null>;
 }
 
@@ -79,6 +81,9 @@ export interface ApprovalRequest {
   promptSubject: string | (() => string);
   /** Some reviews must omit conversation excerpts even when globally enabled. */
   includeContext?: boolean;
+  contentTruncated?: boolean;
+  /** Positive static evidence, not the absence of a danger label. */
+  lowImpact?: boolean;
   writes?: readonly WriteTarget[];
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
@@ -98,7 +103,7 @@ export interface ApprovalRequest {
   /** Overrides the default "Dangerous command" dialog title. */
   title?: string;
   /** Only a person can approve these requests. A model verdict is advisory. */
-  manualReview?: "critical" | "task" | "path-only" | "restart";
+  manualReview?: "critical" | "task" | "path-only" | "restart" | "truncated";
   /** Session and persistent grants cannot satisfy a turn-only log check. */
   reviewLogs?: boolean;
   childMatch?: boolean;
@@ -193,8 +198,11 @@ export class ApprovalFlow {
 
     // Recheck after waiting. Only an explicit grant covering every target
     // can spare the next caller its own review.
-    const preflight = (): ApprovalOutcome | undefined => {
+    const preflight = (fresh = false): ApprovalOutcome | undefined => {
       if (stale()) return this.aborted();
+      // Once a veto or high-risk assessment has escalated, a grant saved
+      // by a concurrent dialog cannot substitute for this user's answer.
+      if (fresh) return this.validateApproval(request, sessionId);
       const invalid = this.validateTargets(request);
       if (invalid) return invalid;
       const pending = request.reviewLogs && !request.childMatch ? request.grants : this.pendingGrants(request, sessionId);
@@ -237,17 +245,22 @@ export class ApprovalFlow {
     let dispatch: ReturnType<typeof Promise.withResolvers<void>> | undefined;
     const untilDispatch = () => dispatch?.promise;
     const release = () => dispatch?.resolve();
+    let assessment: RiskAnalysis | null = null;
+    let basis = "";
     const review = async (): Promise<ApprovalOutcome> => {
       const early = preflight();
       if (early) return early;
       const start = plan();
       const enabled = request.manualReview !== "restart" && request.manualReview !== "task" && !request.reviewLogs && usesModel(config.llmAnalysis, start);
-      const compact = start.kind === "auto" && !start.askOnDeny;
+      let failure = "";
       // Only scope and operation names enter the chat prompt. No stored permissions or IDs.
       const advice = semantic && initialMode === "interactive" ? {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
-      } : compact ? "compact" : undefined;
-      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice) : null;
+      } : undefined;
+      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice, reason => {
+        failure = t.review[reason];
+      }) : null;
+      assessment = analysis;
       if (stale()) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
@@ -255,9 +268,10 @@ export class ApprovalFlow {
 
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
-      const decision = this.deps.policy.decide(analysis);
+      const decision = this.deps.policy.decide(analysis, request.lowImpact === true);
+      basis = analysis ? policyExplanation(analysis, decision, t) : enabled ? failure || t.review.invalid : t.decisionSourceAnalysisDisabled;
       const prompt = (note?: string) => inReviewTurn(dialog?.owner ?? owner, DIALOG, signal, async () => {
-        const stopped = preflight();
+        const stopped = preflight(current.kind === "auto" && decision?.verdict === "block");
         if (stopped) return stopped;
         if (!hasUI()) return this.noUI(request, "interactive");
         if (dialog) dialog.asked = true;
@@ -272,17 +286,25 @@ export class ApprovalFlow {
         }
         return answer;
       }, untilDispatch);
-      if (current.kind === "human") return prompt();
-      if (!decision) {
-        if (current.askOnMissing) return prompt();
-        return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, t.decisionSourceNoVerdictNoUI);
+      if (current.kind === "human") {
+        basis = request.reviewLogs ? t.logReview : request.manualReview === "truncated" ? t.review.truncated
+          : request.manualReview === "path-only" ? t.pathOnlyReview : request.manualReview === "restart" ? t.restartReview
+          : request.manualReview === "task" ? t.taskStatus : request.manualReview ? t.requiresUserDecisionNote : t.review.interactive;
+        return prompt(failure || undefined);
       }
-      if (decision.verdict === "block" && current.askOnDeny) return prompt(t.autoDenyReviewNote);
+      const note = `${t.review.policy}: ${basis}`;
+      if (!decision) {
+        if (current.askOnMissing) return prompt(enabled ? note : undefined);
+        return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, `${t.decisionSourceNoVerdictNoUI}\n${note}`);
+      }
+      if (decision.verdict === "block" && (current.askOnDeny || (hasUI() && requiresRiskReview(analysis)))) {
+        return prompt(`${t.autoDenyReviewNote}\n${note}`);
+      }
       if (decision.verdict === "allow") {
         const invalid = this.validateApproval(request, sessionId);
         if (invalid) return invalid;
       }
-      return this.applyAutoDecision(request, decision, analysis, ctx);
+      return this.applyAutoDecision(request, decision, analysis, ctx, basis);
     };
 
     const reviewOrQueue = () => {
@@ -291,7 +313,22 @@ export class ApprovalFlow {
       return inReviewTurn(owner, JSON.stringify([request.toolName, request.cwd, subjects]), signal, review, untilDispatch);
     };
     const outcome = await reviewOrQueue();
-    if (!outcome.allowed) return outcome;
+    const record = () => {
+      if (!sessionId || !lifetime || outcome.source === "aborted") return;
+      const r = t.review;
+      const source = outcome.source === "allowlist" ? r.grant : outcome.source === "user" ? r.human
+        : outcome.source === "model" ? r.automatic : outcome.source;
+      const lines = [`${request.toolName} · ${outcome.allowed ? r.allowed : r.blocked} · ${source}`];
+      if (outcome.source !== "allowlist") {
+        if (basis) lines.push(`${r.policy}: ${basis}`);
+        if (assessment) lines.push(`${modelDetail(assessment)} · ${modelExplanation(assessment, t)}`);
+      }
+      rememberReview(lifetime, lines.join("\n"));
+    };
+    if (!outcome.allowed) {
+      record();
+      return outcome;
+    }
     // The caller runs commit synchronously just before dispatch. A queued
     // answer or a grant lookup alone is never the last authorization check.
     let consumed = false;
@@ -308,9 +345,12 @@ export class ApprovalFlow {
           request.afterSuccess(() => {
             if (!stale() && !this.validateApproval(request, sessionId)) outcome.commit?.();
           });
+          record();
           return;
         }
-        return outcome.commit?.();
+        const stopped = outcome.commit?.();
+        if (!stopped) record();
+        return stopped;
       } finally {
         signal?.removeEventListener("abort", release);
         release();
@@ -322,7 +362,8 @@ export class ApprovalFlow {
     const { t, logger } = this.deps;
     logger.log(`${request.toolName}: blocked (no UI, ${reason})`);
     const sources = {
-      mandatory: request.manualReview === "path-only" ? t.pathOnlyReview : t.decisionSourceMandatoryReview,
+      mandatory: request.manualReview === "path-only" ? t.pathOnlyReview
+        : request.manualReview === "truncated" ? t.review.truncated : t.decisionSourceMandatoryReview,
       interactive: t.decisionSourceNoUI,
       "headless-disabled": t.decisionSourceAutoHeadless,
     };
@@ -335,15 +376,19 @@ export class ApprovalFlow {
     request: ApprovalRequest,
     ctx: ExtensionCtx,
     owner: object,
-    signal?: AbortSignal,
-    chatReview?: ChatReview,
+    signal: AbortSignal | undefined,
+    chatReview: ChatReview | undefined,
+    onFailure: NonNullable<ReviewEvidence["onFailure"]>,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
-    if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
+    if (modelInvoker.canAnalyze?.(ctx, config.model) === false) {
+      onFailure("unavailable");
+      return null;
+    }
 
     beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
-      const contextSection = request.includeContext !== false && config.contextMaxChars > 0
+      const contextSection: ReviewContext = request.includeContext !== false && config.contextMaxChars > 0
         ? contextGatherer.gather(ctx, config.contextMaxChars)
         : [];
       logger.log(
@@ -358,11 +403,19 @@ export class ApprovalFlow {
         signal,
         ctx,
         chatReview,
+        {
+          cwd: request.cwd, projectRoot: projectRoot(ctx), behaviors: request.behaviorLabels,
+          targets: request.writes?.filter(write => request.includeContext === undefined || write.protected || write.system)
+            .flatMap(write => write.paths) ?? [],
+          contentTruncated: request.contentTruncated,
+          contextStatus: request.includeContext === false ? "withheld" : config.contextMaxChars <= 0 ? "disabled"
+            : !contextSection.length ? "unavailable" : contextSection.truncated ? "truncated" : "available",
+          onFailure,
+        },
       );
-    } catch (e) {
-      logger.log(
-        `${request.toolName}: LLM analysis failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
+    } catch {
+      onFailure("error");
+      logger.log(`${request.toolName}: model request failed`);
       return null;
     } finally {
       endAnalysisStatus(owner, ctx);
@@ -374,19 +427,21 @@ export class ApprovalFlow {
     decision: PolicyDecision,
     analysis: RiskAnalysis | null,
     ctx: ExtensionCtx,
+    basis: string,
   ): ApprovalOutcome {
     const { logger, t } = this.deps;
     const detail = modelDetail(analysis);
+    const explanation = `\n${t.review.policy}: ${basis}` + (analysis ? `\n${t.modelAdvice}: ${modelExplanation(analysis, t)}` : "");
     logger.log(
       `${request.toolName}: auto decision=${decision.verdict} reason=${decision.reason} (${request.label})`,
     );
     if (decision.verdict === "allow") {
-      ctx.ui.notify?.(t.autoAllowedByModel(request.label, detail), "info");
+      ctx.ui.notify?.(t.autoAllowedByModel(request.label, detail) + explanation, "info");
       return { allowed: true, source: "model" };
     }
     const message = t.autoBlockedByModel(request.label, detail);
-    ctx.ui.notify?.(message, "warning");
-    return this.denied("model", `${message}\n${request.subjectLabel}: ${request.displaySubject}`, { blocked: true, reason: "auto" });
+    ctx.ui.notify?.(message + explanation, "warning");
+    return this.denied("model", `${message}\n${t.review.policy}: ${basis}\n${request.subjectLabel}: ${request.displaySubject}`, { blocked: true, reason: "auto" });
   }
 
   private async askUser(
@@ -409,7 +464,8 @@ export class ApprovalFlow {
         logger.log(`${request.toolName}: unable to display approval notification`);
       }
     };
-    const remember = request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0;
+    const remember = request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
+      !(config.mode === "auto" && requiresRiskReview(analysis));
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
     const mode = config.mode;

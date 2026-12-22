@@ -10,6 +10,7 @@ import type { I18n } from "../i18n";
 import type { ApprovalRequest } from "./flow";
 import { keywordList } from "./command-form";
 import { cleanRule } from "./rule-types";
+import { reviewText } from "./explanation";
 
 // Preserve layout added by the dialog. Mark continuation lines from tool input.
 export function displayPrompt(text: string): string {
@@ -35,6 +36,7 @@ export function formatReviewBody(
   if (request.restartDialog) lines.push(t.restartChild, `cwd = ${JSON.stringify(request.cwd)}`);
   if (request.manualReview === "restart") lines.push(t.restartReview);
   if (request.manualReview === "path-only") lines.push(t.pathOnlyReview);
+  if (request.manualReview === "truncated") lines.push(t.review.truncated);
   if (options.reviewNote) lines.push(options.reviewNote);
   lines.push(`${request.subjectLabel}: ${request.displaySubject.replaceAll("\n", "\n│ ")}`);
   if (options.workflowDetails) {
@@ -47,12 +49,13 @@ export function formatReviewBody(
 
   if (!options.enabled) {
     if (!request.reviewLogs && request.manualReview !== "restart") lines.push(t.decisionSourceAnalysisDisabled);
-  } else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
+  } else if (!options.hasVerdict && !analysis) lines.push(t.decisionSourceNoVerdict);
   else if (!request.manualReview) lines.push(t.modelAdvice);
   if (analysis) {
     for (const key of ["risk", "authorization", "summary", "detail"] as const) {
-      const value = analysis[key];
-      if (value) lines.push(`${t[key]}: ${value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")}`);
+      const value = reviewText(analysis[key]);
+      if (value) lines.push(`${t[key]}: ${value}`);
+      else if (key === "detail") lines.push(t.review.missingDetail);
     }
   }
   return [...lines, "", t.allowPrompt].join("\n");

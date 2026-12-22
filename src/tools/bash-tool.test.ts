@@ -54,13 +54,13 @@ test("bash: reviewAll keeps critical operations manual", async () => {
     { mode: "auto", reviewAll: true },
     { analyzeResult: { risk: "low", authorization: "in_scope" } },
   );
-  h.selectResult = "Deny";
+  h.confirmResult = false;
   const r = await run(BashToolGate, h, { command: "sudo id" });
   assert.equal(r.isError, true);
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 0);
-  assert.equal(h.calls.selectBodies.length, 1);
-  assert.match(h.calls.selectBodies[0], /This critical operation always requires your decision/);
+  assert.equal(h.calls.confirmBodies.length, 1);
+  assert.match(h.calls.confirmBodies[0], /This critical operation always requires your decision/);
 });
 
 test("bash: native host handles an empty command", async () => {
@@ -72,6 +72,7 @@ test("bash: native host handles an empty command", async () => {
 
 test("bash: tilde cwd expands before sensitive-directory analysis", async () => {
   const h = makeHarness();
+  h.confirmResult = false;
   const r = await run(BashToolGate, h, { command: "ls", cwd: "~/.ssh" });
   assert.equal(r.isError, true);
   assert.equal(h.calls.delegate, 0);
@@ -88,6 +89,7 @@ test("bash: tilde cwd expands before sensitive-directory analysis", async () => 
 test("bash: $HOME and ${HOME} cwd forms expand before analysis", async () => {
   for (const cwd of ["$HOME/.ssh", "${HOME}/.ssh"]) {
     const h = makeHarness();
+    h.confirmResult = false;
     const r = await run(BashToolGate, h, { command: "ls", cwd });
     assert.equal(r.isError, true, `cwd ${cwd}`);
     assert.equal(h.calls.delegate, 0);
@@ -104,6 +106,7 @@ test("bash: $HOME and ${HOME} cwd forms expand before analysis", async () => {
 
 test("bash: only the first leading cd target determines the effective cwd", async () => {
   const h = makeHarness();
+  h.confirmResult = false;
   const r = await run(BashToolGate, h, { command: "cd /etc && echo safe && touch marker" });
   assert.equal(r.isError, true);
   assert.equal(h.calls.delegate, 0);
@@ -116,6 +119,7 @@ test("bash: only the first leading cd target determines the effective cwd", asyn
   assert.equal(inside.calls.delegate, 1);
 
   const commented = makeHarness();
+  commented.confirmResult = false;
   const commentedResult = await run(BashToolGate, commented, {
     command: "# change directory\ncd /etc && echo safe",
   });
@@ -137,7 +141,7 @@ test("bash: literal cd segments entering sensitive directories require confirmat
     assert.equal(r.content[0].text, "native-run", command);
     assert.equal(h.calls.analyze, 1, command);
     assert.equal(h.calls.delegate, 1, command);
-    assert.match(h.selectTitle ?? "", /sensitive directory/, command);
+    assert.match(h.calls.confirmBodies[0], /sensitive directory/, command);
   }
 
   // A literal, non-sensitive cd followed by `;` should not demand confirmation.
@@ -179,6 +183,7 @@ test("bash: symlinked cwd aliases are canonicalized before sensitivity analysis"
   fs.symlinkSync("/etc", alias, "dir");
   try {
     const h = makeHarness();
+    h.confirmResult = false;
     const r = await run(BashToolGate, h, { command: "ls", cwd: alias });
     assert.equal(r.isError, true);
     assert.equal(h.calls.delegate, 0);
@@ -229,9 +234,9 @@ test("bash: critical behaviors ask the user even in auto mode", async () => {
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.delegate, 1);
   assert.equal(h.calls.analyze, 1);
-  assert.notEqual(h.selectChoices, null);
-  assert.match(h.selectTitle ?? "", /Recursive force delete/);
-  assert.match(h.calls.selectBodies[0], /always requires your decision/);
+  assert.equal(h.selectChoices, null);
+  assert.match(h.calls.confirmBodies[0], /Recursive force delete/);
+  assert.match(h.calls.confirmBodies[0], /always requires your decision/);
 
   // Recursive deletes confined to temporary subdirectories are safe.
   const temp = makeHarness({ mode: "auto" });
@@ -259,7 +264,7 @@ test("bash: critical behaviors ask the user even in auto mode", async () => {
   assert.equal(vetoResult.content[0].text, "native-run");
   assert.equal(veto.calls.analyze, 1);
   assert.equal(veto.calls.delegate, 1);
-  assert.match(veto.calls.selectBodies[0], /Risk: high/);
+  assert.match(veto.calls.confirmBodies[0], /Risk: high/);
 
   // A headless auto session cannot present the question, so it must block
   // even when autoInHeadless would accept a model verdict.
@@ -270,17 +275,18 @@ test("bash: critical behaviors ask the user even in auto mode", async () => {
   assert.equal(headless.calls.analyze, 0);
   assert.equal(headless.calls.delegate, 0);
 
-  // A remembered human decision is still honored without a dialog.
+  // An old grant cannot bypass a fresh critical confirmation.
   const remembered = makeHarness({}, { isAllowed: true });
   const allowed = await run(BashToolGate, remembered, { command: "rm -rf /" });
   assert.equal(allowed.content[0].text, "native-run");
   assert.equal(remembered.calls.delegate, 1);
-  assert.equal(remembered.calls.analyze, 0);
+  assert.equal(remembered.calls.analyze, 1);
+  assert.equal(remembered.calls.confirmBodies.length, 1);
 });
 
-test("bash: allowlist hit delegates without dialog", async () => {
+test("bash: allowlist hit delegates an eligible read without dialog", async () => {
   const h = makeHarness({}, { isAllowed: true });
-  const r = await run(BashToolGate, h, { command: "git push -f origin main" });
+  const r = await run(BashToolGate, h, { command: "ps" });
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.delegate, 1);
   assert.equal(h.calls.analyze, 0);
@@ -307,16 +313,16 @@ test("bash: interactive deny blocks", async () => {
 test("bash: interactive select session-allow remembers session", async () => {
   const h = makeHarness();
   h.selectResult = "Allow for this session";
-  const r = await run(BashToolGate, h, { command: "git push -f" });
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid/status" });
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.delegate, 1);
   assert.equal(h.calls.session.length, 1);
-  assert.match(h.calls.session[0], /^bash:git push -f:/);
+  assert.match(h.calls.session[0], /^bash:curl https:\/\/example\.invalid\/status:/);
 });
 
 test("bash: auto mode AI allow delegates and notifies", async () => {
   const h = makeHarness({ mode: "auto" });
-  const r = await run(BashToolGate, h, { command: "git push -f origin feature" });
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid/status" });
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.delegate, 1);
   assert.equal(h.calls.analyze, 1);
@@ -324,14 +330,16 @@ test("bash: auto mode AI allow delegates and notifies", async () => {
   assert.match(h.calls.notify[0], /Auto-allowed/);
 });
 
-test("bash: auto mode AI block returns auto-blocked", async () => {
+test("bash: auto mode escalates high risk to a human decision", async () => {
   const h = makeHarness({ mode: "auto" }, { analyzeResult: { risk: "high", authorization: "in_scope" } });
-  const r = await run(BashToolGate, h, { command: "git push -f" });
+  h.confirmResult = false;
+  const r = await run(BashToolGate, h, { command: "curl https://example.invalid/status" });
   assert.equal(r.isError, true);
-  assert.deepEqual(r.details, { blocked: true, reason: "auto" });
   assert.equal(h.calls.delegate, 0);
-  assert.equal(h.calls.notify.length, 1);
-  assert.match(h.calls.notify[0], /Auto-blocked/);
+  assert.equal(h.calls.analyze, 1);
+  assert.equal(h.calls.selectBodies.length, 0);
+  assert.equal(h.calls.confirmBodies.length, 1);
+  assert.ok(h.calls.confirmBodies[0].includes(h.deps.t.review.high));
 });
 
 test("bash: autoAskOnDeny asks once and remembers the operator's session approval", async (t) => {
@@ -345,7 +353,7 @@ test("bash: autoAskOnDeny asks once and remembers the operator's session approva
     analyzeResult: { risk: "low", authorization: "out_of_scope", detail: "Unexpected network request" },
   });
   h.selectResult = "Allow for this session";
-  const params = { command: "curl https://example.invalid" };
+  const params = { command: "ps" };
 
   const first = await run(BashToolGate, h, params);
   const repeat = await run(BashToolGate, h, params);
@@ -356,11 +364,11 @@ test("bash: autoAskOnDeny asks once and remembers the operator's session approva
   assert.equal(h.calls.selectBodies.length, 1);
   assert.match(h.calls.selectBodies[0], /Auto mode would block/);
   assert.match(h.calls.selectBodies[0], /Unexpected network request/);
-  assert.match(h.calls.selectBodies[0], /curl https:\/\/example\.invalid/);
+  assert.match(h.calls.selectBodies[0], /ps/);
   assert.equal(h.calls.permanent.length, 0);
 
   h.selectResult = "Deny";
-  const changedCommand = await run(BashToolGate, h, { command: "curl https://other.example.invalid" });
+  const changedCommand = await run(BashToolGate, h, { command: "ps -a" });
   h.ctx.cwd = "/work/other-project";
   const changedDirectory = await run(BashToolGate, h, params);
   assert.equal(changedCommand.isError, true);
@@ -391,7 +399,7 @@ test("bash: aborting auto denial review cannot execute or remember a late approv
     controller.abort();
     return "Allow for this session";
   };
-  const r = await run(BashToolGate, h, { command: "curl https://example.invalid" }, controller.signal);
+  const r = await run(BashToolGate, h, { command: "ps" }, controller.signal);
   assert.deepEqual(r.details, { aborted: true });
   assert.equal(h.calls.delegate, 0);
   assert.equal(h.calls.session.length, 0);
@@ -400,10 +408,10 @@ test("bash: aborting auto denial review cannot execute or remember a late approv
 test("bash: autoAskOnDeny honors an operator denial or dismissal", async () => {
   for (const choice of ["Deny", undefined]) {
     const h = makeHarness({ mode: "auto", autoAskOnDeny: true }, {
-      analyzeResult: { risk: "high", authorization: "in_scope" },
+      analyzeResult: { risk: "low", authorization: "out_of_scope" },
     });
     h.selectResult = choice;
-    const r = await run(BashToolGate, h, { command: "curl https://example.invalid" });
+    const r = await run(BashToolGate, h, { command: "ps" });
     assert.equal(r.isError, true);
     assert.equal(h.calls.selectBodies.length, 1);
     assert.equal(h.calls.delegate, 0);
@@ -434,12 +442,13 @@ test("bash: autoAskOnDeny never prompts or delegates a model denial without UI",
 
 test("bash: auto mode without a verdict asks the user instead of auto-allowing", async () => {
   const h = makeHarness({ mode: "auto" }, { analyzeResult: null });
+  h.confirmResult = false;
   const r = await run(BashToolGate, h, { command: "git push -f origin feature" });
   assert.equal(r.isError, true);
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 0);
-  assert.match(h.calls.selectBodies[0], /no usable model verdict/);
-  assert.match(h.calls.selectBodies[0], /Decision source: no usable model verdict/);
+  assert.match(h.calls.confirmBodies[0], /no usable model verdict/);
+  assert.match(h.calls.confirmBodies[0], /Decision source: no usable model verdict/);
 });
 
 test("bash: auto mode without a verdict can still be approved by the user", async () => {
@@ -449,7 +458,7 @@ test("bash: auto mode without a verdict can still be approved by the user", asyn
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.delegate, 1);
   assert.equal(h.calls.analyze, 1);
-  assert.equal(h.calls.session.length, 1);
+  assert.equal(h.calls.session.length, 0);
   assert.equal(h.calls.notify.length, 0);
 });
 
@@ -503,11 +512,12 @@ test("bash: auto mode + no UI + no verdict blocks even with autoInHeadless", asy
 
 test("bash: analysis failure is a no-verdict, never an auto-allow", async () => {
   const h = makeHarness({ mode: "auto" }, { analyzeThrows: true });
+  h.confirmResult = false;
   const r = await run(BashToolGate, h, { command: "git push -f origin feature" });
   assert.equal(r.isError, true);
   assert.equal(h.calls.analyze, 1);
   assert.equal(h.calls.delegate, 0);
-  assert.match(h.calls.selectBodies[0], /no usable model verdict/);
+  assert.match(h.calls.confirmBodies[0], /no usable model verdict/);
 });
 
 test("bash: auto mode with llmAnalysis disabled asks the user", async () => {
@@ -517,7 +527,7 @@ test("bash: auto mode with llmAnalysis disabled asks the user", async () => {
   assert.equal(r.content[0].text, "native-run");
   assert.equal(h.calls.analyze, 0);
   assert.equal(h.calls.delegate, 1);
-  assert.match(h.calls.selectBodies[0], /model analysis is disabled/);
+  assert.match(h.calls.confirmBodies[0], /model analysis is disabled/);
 });
 
 test("bash: a protected branch label still permits a valid model verdict", async () => {
@@ -540,7 +550,7 @@ test("bash: branch deletes need review, including plain -d", async () => {
     const r = await run(BashToolGate, h, { command });
     assert.equal(r.content[0].text, "native-run", command);
     assert.equal(h.calls.analyze, 1, command);
-    assert.match(h.selectTitle ?? "", /git branch -d\/-D \(delete local branch\)/, command);
+    assert.match(h.calls.confirmBodies[0], /git branch -d\/-D \(delete local branch\)/, command);
   }
 });
 
@@ -558,7 +568,7 @@ test("bash: forced branch deletes keep review", async () => {
     const r = await run(BashToolGate, h, { command });
     assert.equal(r.content[0].text, "native-run", command);
     assert.equal(h.calls.analyze, 1, command);
-    assert.match(h.selectTitle ?? "", /git branch -d\/-D \(delete local branch\)/, command);
+    assert.match(h.calls.confirmBodies[0], /git branch -d\/-D \(delete local branch\)/, command);
   }
 });
 
@@ -569,8 +579,8 @@ test("bash: remote-tracking branch delete keeps review under an accurate label",
     const r = await run(BashToolGate, h, { command });
     assert.equal(r.content[0].text, "native-run", command);
     assert.equal(h.calls.analyze, 1, command);
-    assert.match(h.selectTitle ?? "", /delete remote-tracking branch/, command);
-    assert.doesNotMatch(h.selectTitle ?? "", /force delete/, command);
+    assert.match(h.calls.confirmBodies[0], /delete remote-tracking branch/, command);
+    assert.doesNotMatch(h.calls.confirmBodies[0], /force delete/, command);
   }
 });
 
@@ -579,10 +589,11 @@ test("bash: rmdir root requires confirmation while ordinary targets pass", async
   root.selectResult = "Allow for this session";
   const allowed = await run(BashToolGate, root, { command: "rmdir /" });
   assert.equal(allowed.content[0].text, "native-run");
-  assert.match(root.selectTitle ?? "", /Recursive force delete/);
+  assert.match(root.calls.confirmBodies[0], /Recursive force delete/);
   assert.equal(root.calls.delegate, 1);
 
   const denied = makeHarness();
+  denied.confirmResult = false;
   const blocked = await run(BashToolGate, denied, { command: "rmdir /" });
   assert.equal(blocked.isError, true);
   assert.equal(denied.calls.delegate, 0);
@@ -613,7 +624,7 @@ test("bash: abort while the dialog is open neither executes nor remembers", asyn
       controller.abort();
       return choice;
     };
-    const r = await run(BashToolGate, h, { command: "git push -f" }, controller.signal);
+    const r = await run(BashToolGate, h, { command: "ps" }, controller.signal);
     assert.equal(r.content[0].text, "(aborted)", choice);
     assert.deepEqual(r.details, { aborted: true }, choice);
     assert.equal(h.calls.analyze, 1, choice);
@@ -626,7 +637,7 @@ test("bash: abort while the dialog is open neither executes nor remembers", asyn
 test("allow once delegates the current call without granting access to a repeat", async () => {
   for (const response of ["Allow once", 0]) {
     const h = makeHarness();
-    const params = { command: "git push -f" };
+    const params = { command: "ps" };
     h.selectResult = response;
     await run(BashToolGate, h, params);
     assert.equal(h.calls.delegate, 1);
@@ -648,7 +659,7 @@ test("an in-flight review uses the stricter mode when the operator changes it", 
       return { risk: "low", authorization: "in_scope" };
     };
     h.selectResult = "Deny";
-    await run(BashToolGate, h, { command: "git push -f origin main" });
+    await run(BashToolGate, h, { command: "ps" });
     assert.equal(h.calls.selectBodies.length, 1);
     assert.equal(h.calls.delegate, 0);
   }
@@ -673,7 +684,7 @@ test("a session changing during the dialog invalidates the answer before it is r
     id = "second";
     return h.deps.t.permanentAllow;
   };
-  const result = await run(BashToolGate, h, { command: "git push -f origin main" });
+  const result = await run(BashToolGate, h, { command: "ps" });
   assert.deepEqual(result.details, { aborted: true });
   assert.equal(h.calls.delegate, 0);
   assert.deepEqual(h.calls.permanent, []);
@@ -685,6 +696,7 @@ test("auto-only consults the model only when its verdict can decide the operatio
       for (const autoInHeadless of [true, false]) {
         for (const critical of [true, false]) {
           const h = makeHarness({ mode, llmAnalysis: "auto-only", autoInHeadless }, { hasUI });
+          h.confirmResult = false;
           const command = critical ? "sudo id" : "git push -f origin feature";
           let reads = 0;
           h.deps.contextGatherer.gather = () => { reads++; return []; };
@@ -694,8 +706,8 @@ test("auto-only consults the model only when its verdict can decide the operatio
           assert.equal(h.calls.analyze, Number(consult), scenario);
           assert.equal(reads, Number(consult), scenario);
           assert.equal(h.calls.delegate, Number(consult), scenario);
-          assert.equal(h.calls.selectBodies.length, Number(hasUI && !consult), scenario);
-          if (hasUI && !consult) assert.match(h.calls.selectBodies[0], /analysis is disabled/);
+          assert.equal(h.calls.confirmBodies.length, Number(hasUI && !consult), scenario);
+          if (hasUI && !consult) assert.match(h.calls.confirmBodies[0], /analysis is disabled/);
         }
       }
     }
@@ -705,10 +717,11 @@ test("auto-only consults the model only when its verdict can decide the operatio
 test("auto-only preserves missing verdict and denial escalation", async () => {
   for (const analyzeResult of [null, { risk: "high", authorization: "out_of_scope" }] as const) {
     const h = makeHarness({ mode: "auto", llmAnalysis: "auto-only", autoAskOnDeny: true }, { analyzeResult });
+    h.confirmResult = false;
     await run(BashToolGate, h, { command: "git push -f origin main" });
     assert.equal(h.calls.analyze, 1);
     assert.equal(h.calls.delegate, 0);
-    assert.equal(h.calls.selectBodies.length, 1);
-    assert.match(h.calls.selectBodies[0], analyzeResult ? /Auto mode would block/ : /no usable model verdict/);
+    assert.equal(h.calls.confirmBodies.length, 1);
+    assert.match(h.calls.confirmBodies[0], analyzeResult ? /Auto mode would block/ : /no usable model verdict/);
   }
 });

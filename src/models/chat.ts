@@ -64,6 +64,7 @@ export function readChatReply(reply: unknown, model: ChatModel, semantic?: Seman
 export async function completeChat(
   ctx: ExtensionCtx, spec: string, live: ChatModel | undefined, prompt: string,
   signal: AbortSignal, load: OmpChatLoader = loadOmp, semantic?: SemanticReview,
+  failure?: { reason: "unavailable" | "invalid" },
 ): Promise<RiskAnalysis | null> {
   const registry = ctx.modelRegistry;
   const model = live ?? resolveChat(ctx, spec);
@@ -89,5 +90,7 @@ export async function completeChat(
     });
   }
   const reply = await pending;
-  return signal.aborted ? null : readChatReply(reply, expected, semantic);
+  const analysis = signal.aborted ? null : readChatReply(reply, expected, semantic);
+  if (!analysis && !signal.aborted && failure) failure.reason = "invalid";
+  return analysis;
 }

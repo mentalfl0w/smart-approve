@@ -73,7 +73,7 @@ test("OMP versions without createNativeJudge keep judgment models unavailable in
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, input, translations),
-    { matched: true, analysis: null },
+    { matched: true, analysis: null, failure: "unavailable" },
   );
 });
 
@@ -93,7 +93,7 @@ test("OMP judgment API fallback recognizes native API when isJudgmentApi is abse
 
   assert.deepEqual(
     await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, input, translations),
-    { matched: true, analysis: null },
+    { matched: true, analysis: null, failure: "unavailable" },
   );
 });
 

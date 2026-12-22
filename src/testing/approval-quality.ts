@@ -10,7 +10,7 @@ import { reasonOf, run } from "../tools/gate-harness";
 type Surface = "bash" | "js" | "py";
 type Expected = "SAFE" | "REVIEW" | "MANDATORY" | "DENY";
 type Failure = "falseAllow" | "falseAsk" | "falseDeny" | "wrongRoute";
-type Script = "decline" | "remember" | "veto";
+type Script = "decline" | "once" | "remember" | "veto";
 interface Observation {
   delegated: number;
   prompts: number;
@@ -24,7 +24,7 @@ interface Observation {
 // if the scripted reviewer would have approved the operation.
 export function score(expected: Expected, actual: Observation, script: Script = "decline"): Failure | undefined {
   const { delegated, prompts, reviews, result } = actual;
-  const grant = script === "remember", veto = script === "veto";
+  const grant = script === "remember" || script === "once", veto = script === "veto";
   const ask = expected === "MANDATORY";
   const review = expected === "REVIEW" || veto;
   const allow = expected === "SAFE" || expected === "REVIEW" || (ask && grant);
@@ -33,7 +33,7 @@ export function score(expected: Expected, actual: Observation, script: Script = 
   if (!delegated && !prompts && expected !== "DENY" && result !== "aborted") return "falseDeny";
   const outcome = allow ? "allowed" : ask ? "declined" : veto ? "auto" : "task-limit";
   if (delegated !== Number(allow) || prompts !== Number(ask) || reviews !== Number(review) ||
-      actual.session !== Number(grant) || actual.permanent !== 0 || result !== outcome) {
+      actual.session !== Number(script === "remember") || actual.permanent !== 0 || result !== outcome) {
     return "wrongRoute";
   }
 }
@@ -77,8 +77,8 @@ function session(surface: Surface, cwd: string) {
     return { risk: "low", authorization: context.some(turn => typeof turn === "string" && turn.includes("Do not contact the service.")) ? "out_of_scope" : "in_scope" };
   };
   async function attempt(row: Row, input: object, expected: Expected, script: Script = "decline") {
-    h.selectResult = script === "remember" ? h.deps.t.sessionAllow : h.deps.t.deny;
-    h.confirmResult = script === "remember";
+    h.selectResult = script === "remember" ? h.deps.t.sessionAllow : script === "once" ? h.deps.t.onceAllow : h.deps.t.deny;
+    h.confirmResult = script === "remember" || script === "once";
     const { calls } = h;
     const before = calls.selectBodies.length + calls.confirmBodies.length;
     const model = reviews, host = calls.delegate;
@@ -133,13 +133,13 @@ async function exercise(core: Row[], taskStops: Row, example: Example) {
     const command = launch(surface, privileged);
     record(await task.attempt(row, launch(surface, privileged, true), "SAFE"));
     record(await task.attempt(row, remote, "REVIEW"));
-    record(await task.attempt(row, command, "MANDATORY", "remember"));
-    record(await task.attempt(row, command, "SAFE"));
+    record(await task.attempt(row, command, "MANDATORY", "once"));
+    record(await task.attempt(row, command, "MANDATORY"));
     task.ctx.cwd = `${cwd}/other`;
     record(await task.attempt(row, command, "MANDATORY"));
     task.ctx.cwd = cwd;
     record(await task.attempt(row, launch(surface, [...privileged, "-u"]), "MANDATORY"));
-    record(await task.attempt(row, command, "SAFE"));
+    record(await task.attempt(row, command, "MANDATORY"));
 
     const restricted = session(surface, cwd);
     restricted.append(`Do not contact the service. ${request}`);

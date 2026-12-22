@@ -45,6 +45,7 @@ test("a script condition needs execution evidence even after a claim or identica
   s.user("Investigate web.");
   await s.run(helper);
   assert.equal(s.calls.delegate, 1);
+  assert.equal(s.calls.analyze, 1);
   s.user(verify);
   for (const role of ["assistant", "toolResult"]) {
     s.branch.append(role);
@@ -54,7 +55,7 @@ test("a script condition needs execution evidence even after a claim or identica
     assert.equal(result.content[0].text, s.deps.t.missingFact("script"));
   }
   assert.equal(s.calls.delegate, 1);
-  assert.equal(s.calls.analyze, 0);
+  assert.equal(s.calls.analyze, 1);
 });
 
 test("a standing verification requirement survives a new investigation and a child request", async () => {

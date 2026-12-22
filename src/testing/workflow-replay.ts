@@ -43,6 +43,7 @@ function scenario(cwd: string, rows: Row[]) {
     let prompts = 0;
     for (const command of commands) {
       let menus = 0;
+      h.ctx.ui.confirm = async () => { prompts++; return false; };
       h.ctx.ui.select = async (_, options) => {
         // Opening the additional options menu is still one human decision.
         if (menus++ === 0) prompts++;

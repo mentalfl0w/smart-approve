@@ -1,6 +1,7 @@
 import { reviewPlan, usesModel } from "../approval/policy";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
+import { reviewHistory } from "../approval/explanation";
 import type { SemanticRules } from "../approval/semantic";
 import type { I18n } from "../i18n";
 import { unsupportedRole } from "../models/reviewer";
@@ -11,7 +12,7 @@ import { handleRuleCommand } from "./rule-command";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 
 const ACTIONS = [
-  "status", "interactive", "auto", "on", "off", "on --persist", "off --persist",
+  "status", "history", "interactive", "auto", "on", "off", "on --persist", "off --persist",
   "analysis auto-only", "analysis on", "analysis off", "model @current",
   "rules", "suggestions", "promote", "edit", "revoke",
 ];
@@ -94,6 +95,10 @@ export class ApprovalCommand {
       return this.configure(ctx, name, name === "model" ? option[2] : option[2].toLowerCase());
     }
     const sessionId = sessionIdOf(ctx);
+    if (arg === "history") {
+      ctx.ui.notify?.(sessionId ? reviewHistory(this.lifetimes.signal(sessionId), this.t) : this.t.review.empty, "info");
+      return;
+    }
     const toggle = /^(on|off)( --persist)?$/.exec(arg);
     const rule = /^(promote|edit|revoke) ([rpg][1-9]\d*)$/.exec(input);
     if (arg === "" || arg === "auto" || arg === "interactive") {

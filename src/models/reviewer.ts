@@ -9,8 +9,17 @@ import { NativeDecisionProtocol, type NativeDecisionInput } from "./native-decis
 import { OmpNativeJudgeDecisionAdapter, type OmpNativeJudgmentSupportLoader } from "./omp-native-judge-adapter";
 import { PiClassifierDecisionAdapter } from "./pi-classifier-adapter";
 
-/** Omit for ordinary reviews that may need a human-readable explanation. */
-export type ChatReview = "compact" | SemanticReview;
+export type ChatReview = SemanticReview;
+
+export interface ReviewEvidence {
+  cwd: string;
+  projectRoot?: string;
+  behaviors: string[];
+  targets: string[];
+  contentTruncated?: boolean;
+  contextStatus: string;
+  onFailure?: (reason: "timeout" | "unavailable" | "invalid" | "error") => void;
+}
 
 export const CURRENT_MODEL_SELECTOR = "@current";
 
@@ -50,12 +59,18 @@ export class ModelInvoker {
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
     review?: ChatReview,
+    evidence?: ReviewEvidence,
   ): Promise<RiskAnalysis | null> {
     const registry = ctx?.modelRegistry;
-    if (!registry || !ctx) { this.logger.log("review unavailable"); return null; }
-    const input = { subject, tool, contextSection };
+    if (!registry || !ctx) {
+      this.logger.log("review unavailable");
+      evidence?.onFailure?.("unavailable");
+      return null;
+    }
+    const input = { subject, tool, contextSection, evidence };
     try {
       let expired = false;
+      let failure: "unavailable" | "invalid" | "error" = "unavailable";
       const deadline = this.timeoutMs > 0 ? performance.now() + this.timeoutMs : undefined;
       const result = await withDeadline(this.timeoutMs, signal, async (requestSignal) => {
         const pinned = model === CURRENT_MODEL_SELECTOR;
@@ -64,37 +79,40 @@ export class ModelInvoker {
         if (pinned && (!identity || String(live?.api) === "pi-virtual")) return null;
         const spec = identity?.key ?? model;
         const pi = await this.pi.tryAnalyze(registry, spec, input, t, requestSignal, pinned, deadline);
-        if (pi.matched) return pi.analysis;
+        if (pi.matched) { failure = pi.failure ?? "unavailable"; return pi.analysis; }
         if (requestSignal.aborted) return null;
         const omp = await this.omp.tryAnalyze(registry, spec, input, t, requestSignal, live);
-        if (omp.matched) return omp.analysis;
+        if (omp.matched) { failure = omp.failure ?? "unavailable"; return omp.analysis; }
         if (requestSignal.aborted) return null;
-        const compact = review === "compact";
-        const semantic = compact ? undefined : review;
-        const prompt = chatPrompt(this.protocol, input, t, compact, semantic);
-        return completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, semantic);
+        const prompt = chatPrompt(this.protocol, input, t, review);
+        const chatFailure: { reason: "unavailable" | "invalid" } = { reason: "unavailable" };
+        const analysis = await completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, review, chatFailure);
+        failure = chatFailure.reason;
+        return analysis;
       }, () => { expired = true; });
       const status = signal?.aborted ? "cancelled" : expired ? "timeout" :
         result?.legacyVeto ? "legacy-veto" : !result ? "no-answer" :
         !result.risk || !result.authorization ? "partial" : result.authorization;
       this.logger.log("review " + status);
+      if (!result && !signal?.aborted) evidence?.onFailure?.(expired ? "timeout" : failure);
       return result;
     } catch {
       this.logger.log("Model review failed. No provider fallback was attempted.");
+      evidence?.onFailure?.("error");
       return null;
     }
   }
 }
 
 /** Keep all user-controlled evidence inside one JSON value, separate from the verdict format. */
-export function chatPrompt(protocol: NativeDecisionProtocol, input: NativeDecisionInput, t: I18n, compact: boolean, semantic?: SemanticReview): string {
+export function chatPrompt(protocol: NativeDecisionProtocol, input: NativeDecisionInput, t: I18n, semantic?: SemanticReview): string {
   const state = protocol.state(input);
   const questions = protocol.questions(t);
   const lines = [JSON.stringify(questions)];
   if (semantic) lines[0] += " " + t.promptSemantic;
   lines.push(JSON.stringify(semantic ? { ...state, scope: semantic.scope, operations: semantic.operations } : state), t.promptOutput,
     ...Object.entries(questions).map(([key,q]) => key + " = " + Object.keys(q.criteria).map(k => JSON.stringify(k)).join(" | ")));
-  if (!compact) lines.push(`- summary: ${t.promptSummaryDesc}`, `- detail: ${t.promptDetailDesc}`);
+  lines.push(`- summary: ${t.promptSummaryDesc}`, `- detail: ${t.promptDetailDesc}`);
   if (semantic) {
     if (semantic.suggestWords) lines.push(`- suggestedWords: ${t.promptWords}`);
     lines.push(`- proposedRule: ${t.promptProposedRuleDesc}`, `- activity: ${t.promptActivityDesc}`);

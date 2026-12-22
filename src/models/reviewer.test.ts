@@ -66,7 +66,7 @@ test("ModelInvoker routes Pi classifier models through ctx.modelRegistry.classif
   const invoker = new ModelInvoker(logger, 1_000);
 
   try {
-    for (const review of [semantic, "compact"] as const) {
+    for (const review of [semantic, undefined] as const) {
       const result = await invoker.analyze(
         subject,
         "bash",
@@ -110,7 +110,7 @@ test("ModelInvoker routes OMP judgment models through the OMP native factory", a
   const invoker = new ModelInvoker(logger, 1_000, async () => support);
 
   try {
-    for (const review of [semantic, "compact"] as const) {
+    for (const review of [semantic, undefined] as const) {
       const result = await invoker.analyze(
         subject,
         "bash",
@@ -397,7 +397,7 @@ test("terminal review matches supply evidence while auto mode still enforces the
   }
 });
 
-test("only direct auto decisions omit chat explanations, without changing evidence or fallback", async () => {
+test("all chat decisions request explanations, including auto and headless", async () => {
   for (const lang of ["en", "zh"] as const) {
     const t = getI18n(lang);
     const check = async (mode: "auto" | "interactive", ask: boolean, hasUI: boolean, command: string, verdict: unknown) => {
@@ -409,25 +409,79 @@ test("only direct auto decisions omit chat explanations, without changing eviden
     const full = await check("interactive", false, true, "pwd", denied);
     assert.ok(full.lines.includes(`- summary: ${t.promptSummaryDesc}`));
     assert.ok(full.lines.includes(`- detail: ${t.promptDetailDesc}`));
-    const compact = full.lines.filter(line => !/^- (summary|detail):/.test(line));
     const auto = await check("auto", false, true, "pwd", approved);
-    assert.deepEqual(auto.lines, compact);
+    assert.ok(auto.lines.includes(`- summary: ${t.promptSummaryDesc}`));
+    assert.ok(auto.lines.includes(`- detail: ${t.promptDetailDesc}`));
     assert.equal(auto.calls.delegate, 1);
     const headless = await check("auto", true, false, "pwd", { risk: "high", authorization: "in_scope" });
-    assert.deepEqual(headless.lines, compact);
+    assert.ok(headless.lines.includes(`- summary: ${t.promptSummaryDesc}`));
+    assert.ok(headless.lines.includes(`- detail: ${t.promptDetailDesc}`));
     assert.equal(headless.calls.delegate, 0);
     const missing = await check("auto", false, true, "pwd", { risk: "low" });
-    assert.deepEqual(missing.lines, compact);
+    assert.ok(missing.lines.includes(`- summary: ${t.promptSummaryDesc}`));
+    assert.ok(missing.lines.includes(`- detail: ${t.promptDetailDesc}`));
     assert.equal(missing.calls.selectBodies.length, 1);
     assert.equal(missing.calls.delegate, 0);
     const retry = await check("auto", true, true, "pwd", denied);
-    assert.deepEqual(retry.lines, full.lines);
+    assert.ok(retry.lines.includes(`- summary: ${t.promptSummaryDesc}`));
+    assert.ok(retry.lines.includes(`- detail: ${t.promptDetailDesc}`));
     assert.match(retry.calls.selectBodies[0], /outside scope/);
     const critical = await check("auto", false, true, "sudo id", approved);
     assert.ok(critical.lines.includes(`- detail: ${t.promptDetailDesc}`));
-    assert.equal(critical.calls.selectBodies.length, 1);
-    assert.equal(critical.calls.delegate, 0);
+    assert.equal(critical.calls.confirmBodies.length, 1);
+    assert.equal(critical.calls.selectBodies.length, 0);
+    assert.equal(critical.calls.delegate, 1);
+    assert.deepEqual(critical.calls.session, []);
+    assert.deepEqual(critical.calls.permanent, []);
   }
+});
+
+test("chat receives structured evidence without the failure callback", async () => {
+  let state: Record<string, unknown> | undefined;
+  const ctx = contextWithRegistry({
+    complete: async (_, transcript) => {
+      state = JSON.parse(transcript.messages[0].content.split("\n")[1]);
+      return reply();
+    },
+  });
+  ctx.model = currentChatModel();
+  const failures: string[] = [];
+  const evidence = {
+    cwd: "/workspace", projectRoot: "/workspace", behaviors: ["delete"],
+    targets: ["/workspace/file"], contentTruncated: true, contextStatus: "truncated",
+    onFailure: (reason: string) => failures.push(reason),
+  };
+  const result = await new ModelInvoker(silent, 500).analyze(
+    subject, "bash", contextSection, translations, "@current", undefined, ctx, undefined, evidence,
+  );
+  assert.deepEqual(result, approved);
+  assert.deepEqual(state, {
+    tool: "bash", subject, userRequests: contextSection,
+    cwd: evidence.cwd, projectRoot: evidence.projectRoot, behaviors: evidence.behaviors,
+    targets: evidence.targets, contentTruncated: true, contextStatus: "truncated",
+  });
+  assert.deepEqual(failures, []);
+});
+
+test("review failure callback distinguishes unavailable, invalid, error, and timeout", async () => {
+  const failures: string[] = [];
+  const evidence = {
+    cwd: "/workspace", behaviors: [], targets: [], contextStatus: "complete",
+    onFailure: (reason: string) => failures.push(reason),
+  };
+  const invoke = (ctx: ExtensionCtx, timeout = 500) =>
+    new ModelInvoker(silent, timeout).analyze(subject, "bash", [], translations, "@current", undefined, ctx, undefined, evidence);
+  await invoke({ hasUI: false } as ExtensionCtx);
+  const invalid = contextWithRegistry({ complete: async () => ({}) });
+  invalid.model = currentChatModel();
+  await invoke(invalid);
+  const error = contextWithRegistry({ complete: async () => { throw new Error("provider"); } });
+  error.model = currentChatModel();
+  await invoke(error);
+  const timeout = contextWithRegistry({ complete: async () => new Promise(() => {}) });
+  timeout.model = currentChatModel();
+  await invoke(timeout, 5);
+  assert.deepEqual(failures, ["unavailable", "invalid", "error", "timeout"]);
 });
 
 test("Pi uses a fresh tool-free context and observes model changes without relaunch", async () => {

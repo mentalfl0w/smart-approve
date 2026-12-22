@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AutoDecisionPolicy, reviewPlan } from "./policy";
+import { AutoDecisionPolicy, requiresRiskReview, reviewPlan } from "./policy";
 import type { PolicyDecision } from "./policy";
 import type { RiskAnalysis } from "../types";
 import type { SmartApproveConfig } from "../runtime/config";
@@ -63,10 +63,28 @@ test("only complete low-risk approval passes", () => {
   assert.equal(decided(p, { risk: "low", authorization: "in_scope" }).verdict, "allow");
 });
 
-test("unclear defers and legacy veto blocks", () => {
+test("only explicit low-impact low-risk unclear analysis can pass", () => {
   const p = new AutoDecisionPolicy(makeConfig());
   assert.equal(p.decide({ risk: "low", authorization: "unclear" }), null);
-  assert.equal(decided(p, { legacyVeto: true }).verdict, "block");
+  assert.deepEqual(p.decide({ risk: "low", authorization: "unclear" }, true),
+    { verdict: "allow", reason: "ai-low-impact" });
+  assert.equal(p.decide({ risk: "medium", authorization: "unclear" }, true), null);
+  assert.equal(p.decide({ risk: "low" }, true), null);
+  assert.deepEqual(p.decide({ risk: "low", authorization: "out_of_scope" }, true),
+    { verdict: "block", reason: "ai-recommend" });
+  assert.deepEqual(p.decide({ risk: "low", authorization: "unclear", legacyVeto: true }, true),
+    { verdict: "block", reason: "ai-recommend" });
+});
+
+test("high-risk review requires complete non-veto authorization evidence", () => {
+  for (const authorization of ["in_scope", "unclear"] as const) {
+    assert.equal(requiresRiskReview({ risk: "high", authorization }), true);
+  }
+  for (const analysis of [null, { risk: "high" }, { risk: "high", authorization: "out_of_scope" },
+    { risk: "high", authorization: "in_scope", legacyVeto: true },
+    { risk: "medium", authorization: "in_scope" }] as (RiskAnalysis | null)[]) {
+    assert.equal(requiresRiskReview(analysis), false);
+  }
 });
 
 test("missing or unreadable analysis returns no verdict (no regex fallback)", () => {

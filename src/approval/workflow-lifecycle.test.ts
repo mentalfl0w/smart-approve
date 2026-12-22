@@ -209,8 +209,10 @@ for (const lang of ["zh", "en"] as const) {
       assert.ok(!(await submit(50)).isError);
       const check = async (command: string, note: string, advice = t.modelAdvice) => {
         h.selectResult = t.deny;
+        h.confirmResult = false;
+        const before = h.calls.confirmBodies.length;
         assert.ok((await run(BashToolGate, h, { command })).isError);
-        const title = h.calls.selectBodies.at(-1)!;
+        const title = (h.calls.confirmBodies.length > before ? h.calls.confirmBodies : h.calls.selectBodies).at(-1)!;
         assert.ok(title.includes(note) && title.includes(advice), title);
         assert.equal(h.calls.delegate, 1);
       };
