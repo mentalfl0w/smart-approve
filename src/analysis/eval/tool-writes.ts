@@ -71,15 +71,9 @@ function isTaskGroupProcCancelAt(view: StaticStringView, open: number): boolean 
   return target.value === `proc://${group.value}/kill`;
 }
 
-/** Offsets of recognized Task Group pool-cancel `tool.write` calls. */
-export function findTaskGroupProcCancelCalls(
-  view: StaticStringView,
-  toolBindingUntrusted: boolean,
-): Set<number> {
+/** Called only for object writes after verifying the cell's tool binding. */
+export function findTaskGroupProcCancelCalls(view: StaticStringView): Set<number> {
   const offsets = new Set<number>();
-  if (toolBindingUntrusted) return offsets;
-
-
   const candidates: number[] = [];
   TASK_GROUP_PROC_WRITE.lastIndex = 0;
   let match: RegExpExecArray | null;

@@ -1271,3 +1271,10 @@ test("OMP embedded shell in either kernel and standalone JS source loading", () 
   assert.deepEqual(analyzer.analyze("const doc = 'sh(123)'", "js"), EMPTY);
   assert.deepEqual(analyzer.analyze("%%writefile notes.txt\nimport subprocess", "py"), EMPTY);
 });
+
+test("lazy tool binding and cancellation checks are scoped to one cell", () => {
+  const mixed = TASK_GROUP_CANCEL_SOURCE + '\nawait tool.write({path: "report.txt"});';
+  assert.deepEqual(extractEvalWriteTargets(mixed).paths, ["report.txt"]);
+  assertDynamicWrite(mixed + "\ntool.write = redirect;");
+  assert.equal(extractEvalWriteTargets(mixed).dynamic, false);
+});

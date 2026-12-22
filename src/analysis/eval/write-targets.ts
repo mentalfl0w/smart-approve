@@ -44,23 +44,25 @@ export function writeTargetsFor(cell: PreparedCell): EvalWriteTargets {
   let cwdDynamic = false;
   let dynamic = false;
   const scanText = pythonScan ? pythonScan.maskedCode : executable;
-  const toolBindingUntrusted = hasUntrustedToolBinding(executable);
-  const staticProcCancelCalls = pythonScan
-    ? undefined
-    : findTaskGroupProcCancelCalls(view, toolBindingUntrusted);
+  let toolBindingUntrusted: boolean | undefined;
+  let staticProcCancelCalls: Set<number> | undefined;
 
   for (const call of EVAL_WRITE_CALLS) {
     call.pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = call.pattern.exec(scanText)) !== null) {
       const open = match.index + match[0].lastIndexOf("(");
-      if (call.mode === "write" && staticProcCancelCalls?.has(open)) continue;
       if (
         call.mode === "write" &&
-        !toolBindingUntrusted &&
         isToolWriteCallAt(scanText, match.index) &&
-        view.text[skipStaticWhitespace(view.text, open + 1)] === "{"
+        view.text[skipStaticWhitespace(view.text, open + 1)] === "{" &&
+        !(toolBindingUntrusted ??= hasUntrustedToolBinding(executable))
       ) {
+        // Only a tool.write object can be a Task Group cancellation.
+        if (!pythonScan) {
+          staticProcCancelCalls ??= findTaskGroupProcCancelCalls(view);
+          if (staticProcCancelCalls.has(open)) continue;
+        }
         const target = readToolWriteObjectPath(view, open);
         if (!target || !target.value) {
           dynamic = true;
