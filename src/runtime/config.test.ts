@@ -19,6 +19,7 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
   const load = profile(t);
   assert.equal(load().config.llmAnalysis, true);
   assert.equal(load().config.reviewAll, false);
+  assert.equal(load().config.experimentalBashConsent, false);
   assert.equal(load().config.requireTurnApprovalForLogs, false);
   assert.equal(load().config.taskScopedApprovals, false);
   for (const raw of ["{", "null", "[]", "false"]) {
@@ -60,7 +61,7 @@ test("invalid path lists keep built-ins and usable additions, valid lists still 
 test("bad model, context and coverage fields report names and keep review local", t => {
   const load = profile(t);
   for (const [key, value] of Object.entries({
-    contextMaxChars: -1, analysisTimeoutMs: 2 ** 31, shareProtectedContent: "yes", reviewAll: "yes",
+    contextMaxChars: -1, analysisTimeoutMs: 2 ** 31, shareProtectedContent: "yes", reviewAll: "yes", experimentalBashConsent: "yes",
     model: "bad value", llmAnalysis: "false", mode: "automatic", autoBlockRisk: 0, coverage: [],
   })) {
     const store = load(JSON.stringify({ [key]: value }));
@@ -73,12 +74,13 @@ test("bad model, context and coverage fields report names and keep review local"
 
 test("a valid profile keeps custom settings and accepts nested model IDs", t => {
   const store = profile(t)(JSON.stringify({
-    llmAnalysis: "auto-only", reviewAll: true, taskScopedApprovals: true, requireTurnApprovalForLogs: true, contextMaxChars: 0, analysisTimeoutMs: 0,
+    llmAnalysis: "auto-only", reviewAll: true, experimentalBashConsent: true, taskScopedApprovals: true, requireTurnApprovalForLogs: true, contextMaxChars: 0, analysisTimeoutMs: 0,
     model: "provider/Org/Model-1:beta", extra: "untouched",
   }));
   assert.deepEqual(store.issues, []);
   assert.equal(store.config.llmAnalysis, "auto-only");
   assert.equal(store.config.reviewAll, true);
+  assert.equal(store.config.experimentalBashConsent, true);
   assert.equal(store.config.requireTurnApprovalForLogs, true);
   assert.equal(store.config.taskScopedApprovals, true);
   assert.equal(store.config.model, "provider/Org/Model-1:beta");
@@ -87,6 +89,7 @@ test("a valid profile keeps custom settings and accepts nested model IDs", t => 
   assert.ok(store.persist({ mode: "interactive" }));
   assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).extra, "untouched");
   assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).reviewAll, true);
+  assert.equal(JSON.parse(readFileSync(store.configPath, "utf8")).experimentalBashConsent, true);
 });
 
 test("a busy profile keeps the current reviewer and preserves another host's settings", t => {

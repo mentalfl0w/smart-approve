@@ -60,11 +60,12 @@ function inside(candidate: string, root: string): boolean {
 }
 
 /** Only literal, single-command local reads qualify for low + unclear. */
-function lowImpactBash(subject: string, cwd: string, workspace: string, matcher?: PathMatcher): (() => boolean) | undefined {
+function lowImpactBash(subject: string, cwd: string, workspace: string, matcher?: PathMatcher, pinFiles = false): (() => boolean) | undefined {
   if (!/^[ \tA-Za-z0-9_./-]+$/.test(subject)) return;
   const words = shellWords(subject);
   if (!words) return;
   const [command, ...args] = words;
+  if (pinFiles && (command !== "cat" || args.length !== 1)) return;
   const status = command === "git" && args.length === 1 && args[0] === "status";
   const version = ["node", "npm", "pnpm", "yarn", "bun", "python", "python3", "git"].includes(command) &&
     args.length === 1 && (args[0] === "--version" ||
@@ -77,6 +78,7 @@ function lowImpactBash(subject: string, cwd: string, workspace: string, matcher?
   if (!dir || !root || !inside(dir, root)) return;
   const files = command === "cat" ? args : [];
   const targets: string[] = [];
+  const versions: string[] | undefined = pinFiles ? [] : undefined;
   // Resolve actual files, not hypothetical missing paths. A symlink may
   // change while the reviewer is running or waiting for dispatch.
   const unchanged = (): boolean => {
@@ -84,8 +86,14 @@ function lowImpactBash(subject: string, cwd: string, workspace: string, matcher?
       if (resolveFilesystemPathCandidates(cwd, workspace).at(-1) !== dir) return false;
       for (const [i, file] of files.entries()) {
         const target = realpathSync.native(path.join(cwd, file));
-        if (!inside(target, root) || !statSync(target).isFile() ||
-            (targets[i] !== undefined && targets[i] !== target)) return false;
+        if (!inside(target, root) || (targets[i] !== undefined && targets[i] !== target)) return false;
+        const fileStat = statSync(target);
+        if (!fileStat.isFile()) return false;
+        if (versions) {
+          const version = `${fileStat.dev}:${fileStat.ino}:${fileStat.size}:${fileStat.mtimeMs}:${fileStat.ctimeMs}`;
+          if (versions[i] !== undefined && versions[i] !== version) return false;
+          versions[i] = version;
+        }
         const paths = [path.resolve(cwd, file), target];
         if (sensitivePaths.isProtected(file, cwd, paths) || matcher?.isProtected(file, cwd, paths)) return false;
         targets[i] = target;
@@ -255,10 +263,15 @@ export abstract class ToolGate {
     const danger = analysis.requiresUserApproval ? analysis : inspection?.critical ?? analysis;
     const reusable = !danger.requiresUserApproval && (restartReview ||
       (!inspection?.oneShot && reusableOperation(this.toolName, subject, analysis)));
-    const lowImpact = config.mode === "auto" && origin === "tool" && bash && plain && !named && !!input &&
-      Object.keys(input).every(key => ["command", "cwd", "timeout", "pty", "async", "notify"].includes(key)) &&
-      !reviewLogs && !restart && !diagnostic && !linked && !writes.length &&
-      !danger.requiresUserApproval && lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher);
+    const localRead = origin === "tool" && bash && plain && !named &&
+      !reviewLogs && !restart && !diagnostic && !linked && !writes.length && !danger.requiresUserApproval ? input : undefined;
+    const lowImpact = config.mode === "auto" && localRead &&
+      Object.keys(localRead).every(key => ["command", "cwd", "timeout", "pty", "async", "notify"].includes(key)) &&
+      lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher);
+    const turnRead = this.deps.explicitConsentReview && config.mode === "interactive" &&
+      config.rememberDecisions && ctx.hasUI && ctx.ui.select && localRead && !fresh && !danger.behaviors.length &&
+      Object.keys(localRead).every(key => key === "command" || key === "cwd")
+      ? lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher, true) : undefined;
     const emptyLabels = danger.labels.length === 0;
     const label = danger.labels[0]?.[lang] || danger.labels[0]?.en
       || (this.deps.config.reviewAll ? this.deps.t.reviewAllLabel : "danger");
@@ -289,6 +302,7 @@ export abstract class ToolGate {
       {
         toolName: this.toolName,
         lowImpact: !!lowImpact,
+        turnRead,
         afterSuccess,
         reviewLogs, childMatch, discloseChild: !!(scoped && !linked && guard?.delegateLogsOnly && life?.canDelegateRead(ctx)),
         restartDialog,

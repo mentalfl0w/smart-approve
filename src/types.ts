@@ -198,7 +198,7 @@ export interface RiskAnalysis {
   risk?: string;
   summary?: string;
   detail?: string;
-  authorization?: "in_scope" | "out_of_scope" | "unclear";
+  authorization?: "in_scope" | "out_of_scope" | "unclear" | "confirmation_required" | "prohibited";
   legacyVeto?: boolean;
   proposedRule?: string;
   suggestedWords?: readonly string[];

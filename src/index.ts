@@ -17,6 +17,7 @@ import { AllowList } from "./approval/allowlist";
 import { SemanticRules } from "./approval/semantic";
 import { SessionContextGatherer } from "./models/context";
 import { ModelInvoker } from "./models/reviewer";
+import { NativeDecisionProtocol } from "./models/native-decision-protocol";
 import { AutoDecisionPolicy } from "./approval/policy";
 import { ModeManager, type CoverageSummary } from "./runtime/mode-manager";
 import { BashToolGate } from "./tools/bash-tool";
@@ -37,6 +38,8 @@ class SmartApprove {
   private readonly coverage: CoverageSummary;
   private readonly modeManager: ModeManager;
   private readonly bashGate: BashToolGate;
+  private readonly consentBashGate?: BashToolGate;
+  private readonly consentUnavailable?: string;
   private readonly evalGate: EvalToolGate;
   private readonly pending = new Map<string, (input: unknown) => void>();
   private procInputEnabled = false;
@@ -72,6 +75,19 @@ class SmartApprove {
       hostTools: () => this.pi.getAllTools?.() ?? [],
     };
     this.bashGate = new BashToolGate(shared);
+    if (shared.config.experimentalBashConsent) {
+      if (pi.pi || pi.zod) {
+        this.consentBashGate = new BashToolGate({
+          ...shared,
+          explicitConsentReview: true,
+          modelInvoker: new ModelInvoker(this.logger, shared.config.analysisTimeoutMs, undefined, undefined, new NativeDecisionProtocol(true)),
+        });
+        this.coverage.bashConsentTrial = true;
+      } else {
+        this.consentUnavailable = t.experimentalBashConsentUnavailable;
+        this.logger.log(this.consentUnavailable);
+      }
+    }
     this.evalGate = new EvalToolGate(shared);
     this.files = new FileToolGate(shared, pathMatcher);
   }
@@ -87,7 +103,8 @@ class SmartApprove {
       const defer = (save: () => void) => {
         if (key) this.pending.set(key, actual => { if (isDeepStrictEqual(original, actual)) save(); });
       };
-      const result = await gate.authorize(params, invalidated.signal, ctx, toolName === "write" ? "proc" : "tool", defer);
+      const result = await gate.authorize(params, invalidated.signal, ctx, toolName === "write" ? "proc" : "tool",
+        !key && gate === this.consentBashGate ? undefined : defer);
       if (result.allowed) {
         if (ctx.signal?.aborted || event.toolCallId !== id || event.toolName !== toolName || !isDeepStrictEqual(original, event.input)) {
           invalidated.abort(); // Release any queued reviewer without publishing the decision.
@@ -99,7 +116,7 @@ class SmartApprove {
         return { block: true, reason: result.result.content[0]?.text || "Blocked by Smart Approve" };
       }
     };
-    if (toolName === "bash") return check(this.bashGate, input);
+    if (toolName === "bash") return check(this.consentBashGate ?? this.bashGate, input);
     if (toolName === "eval" && this.configStore.config.coverage.eval) return check(this.evalGate, input);
     if (toolName === "write" && this.procInputEnabled) {
       const call = serviceCall(event, ctx);
@@ -143,6 +160,7 @@ class SmartApprove {
       this.modeManager.start(this.hostSessionId);
       this.initializeHostTools(ctx);
       this.command.start(ctx);
+      if (this.consentUnavailable) ctx.ui.notify?.(this.consentUnavailable, "warning");
     });
 
     this.pi.registerCommand("smart-approve", {

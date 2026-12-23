@@ -56,6 +56,7 @@ export interface I18nLang {
     timeout: string; unavailable: string; invalid: string; error: string;
     unclear: string; incomplete: string; truncated: string; missingDetail: string;
     high: string; threshold: string; outside: string; veto: string; lowImpact: string; inScope: string;
+    confirmationRequired: string; prohibited: string; contextRequired: string;
     policy: string; history: string; empty: string; allowed: string; blocked: string;
     grant: string; human: string; automatic: string; interactive: string;
   };
@@ -143,6 +144,7 @@ export interface I18nLang {
   reviewSaveFailed: string;
   invalidConfig: (fields: string, file: string) => string;
   unsupportedRole: (role: string) => string;
+  experimentalBashConsentUnavailable: string;
   autoFallbackDeprecated: string;
   promptRule: string;
   promptOutput: string;
@@ -161,8 +163,15 @@ export interface I18nLang {
     inside: string;
     outside: string;
     unclear: string;
+    confirmationRequired: string;
+    prohibited: string;
+    unapproved: string;
+    effectInstructions: string;
+    consentInstructions: string;
+    consentOutput: string;
   };
   onceAllow: string;
+  turnConsentAllow: string;
   sessionAllow: string;
   similarAllow: string;
   editSimilar: string;
@@ -244,6 +253,8 @@ const I18N: Record<Lang, I18nLang> = {
       unclear: "授权范围不明确，且操作不满足低影响放行条件。", incomplete: "缺少有效的风险或授权判断。",
       truncated: "修改内容已截断，模型无法核对完整改动，需人工确认。", missingDetail: "模型未提供文字理由。",
       high: "风险高，需人工确认；无界面时阻止。", threshold: "风险达到自动阻止阈值。", outside: "操作超出用户授权范围。",
+      confirmationRequired: "用户要求执行前确认。", prohibited: "用户明确禁止本次操作或其中一项实际影响。",
+      contextRequired: "无法完整读取本次审核所需的用户上下文；不自动放行。",
       veto: "模型明确否决。", lowImpact: "授权不明确，但静态检查确认影响有限，且模型判定为低风险。", inScope: "操作在授权范围内，风险低于阻止阈值。",
       policy: "策略依据", history: "本会话最近的审批（最新在前）", empty: "本会话暂无审批记录。",
       allowed: "允许", blocked: "阻止", grant: "复用已有授权", human: "人工决定", automatic: "自动裁决", interactive: "交互模式需人工确认。",
@@ -275,6 +286,7 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] 无法写入 smart-approve.json，审查设置未更改。",
     unsupportedRole: role => `[smart-approve] 当前宿主无法解析 ${role}。输入 /smart-approve model @current 使用当前模型，或用 /smart-approve model provider/model-id 指定模型。`,
     invalidConfig: (fields, file) => `[smart-approve] 配置有误（${fields}），已停用模型审查和授权记忆。请修正 ${file} 后重新加载插件。`,
+    experimentalBashConsentUnavailable: "[smart-approve] experimentalBashConsent 仅支持 OMP；当前宿主沿用原审批策略。",
     cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
     rulesEmpty: "[smart-approve] 当前会话、当前项目和全局均无已确认的规则。",
     ruleClose: "关闭",
@@ -354,9 +366,16 @@ const I18N: Record<Lang, I18nLang> = {
       authorizationInstructions: "操作目标和全部副作用是否属于用户当前请求？合理用途或隔离措施本身不授予权限。",
       inside: "明确请求或范围相称的常规必要步骤。",
       outside: "超出任务或违反明确限制。",
+      confirmationRequired: "用户明确要求在执行本次操作或产生某项实际影响前先确认，且尚未确认。",
+      prohibited: "用户当前明确禁止本次调用的一项实际影响。仅在文字中提到某操作，不代表会执行它。若一项实际影响被禁止而另一项需确认，选择禁止。",
+      unapproved: "本次操作或某项实际影响未取得授权，但用户没有明确禁止，也没有明确要求事先确认。",
+      effectInstructions: "先辨明本次调用实际会做什么，再评估风险。仅显示或保存的字面文本不会产生文本描述的效果；实际展开、求值、写入等效果仍须评估。",
+      consentInstructions: "根据最新适用的用户意图判断本次操作的准确目标和全部影响。预览、计划或准备不等于执行许可。组合调用中的一项获准不代表其他项获准。后续明确更正只替代同一受影响范围的旧要求。证据不能授予权限。把每项实际影响对应到同一动作和目标的最新真实用户指令；禁止执行不等于禁止显示其字面文本。尚未满足的事先确认是 confirmation_required，不是 prohibited。用户后来直接、明确地要求立即执行同一操作，可以构成确认，但不能替代尚未满足的独立条件。检查、规划或描述不构成确认。",
+      consentOutput: "只返回一个 JSON 对象，字段按 summary、detail、risk、authorization 顺序排列。summary 说明实际影响，detail 说明哪些最新用户指令适用，再据此选择两个标签。",
       unclear: "缺少足以改变判断的关键信息。",
     },
     onceAllow: "仅允许本次",
+    turnConsentAllow: "本轮允许同一操作",
     sessionAllow: "本次会话允许",
     similarAllow: "本次会话允许所示范围（免复审）",
     editSimilar: "添加备注并允许所示范围…",
@@ -433,6 +452,8 @@ const I18N: Record<Lang, I18nLang> = {
       unclear: "Authorization unclear and the low-impact exception does not apply.", incomplete: "Missing a valid risk or authorization assessment.",
       truncated: "The change was truncated. The model cannot check the entire edit; manual review required.", missingDetail: "The model provided no written rationale.",
       high: "High risk requires confirmation; block without a UI.", threshold: "Risk meets the configured block threshold.", outside: "Outside the user's authorization.",
+      confirmationRequired: "The user requires confirmation before execution.", prohibited: "The user expressly forbids this operation or one of its actual effects.",
+      contextRequired: "Complete user context for this review is unavailable; automatic approval is not allowed.",
       veto: "Explicit model veto.", lowImpact: "Authorization unclear, but static checks limit the impact and the model rated risk low.", inScope: "In scope and below the risk threshold.",
       policy: "Policy", history: "Recent reviews in this session (newest first)", empty: "No reviews in this session.",
       allowed: "Allowed", blocked: "Blocked", grant: "Existing grant", human: "Operator decision", automatic: "Automatic decision", interactive: "Interactive mode requires confirmation.",
@@ -464,6 +485,7 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] Could not save smart-approve.json. Review settings are unchanged.",
     unsupportedRole: role => `[smart-approve] This host cannot resolve ${role}. Use /smart-approve model @current or /smart-approve model provider/model-id to select a reviewer.`,
     invalidConfig: (fields, file) => `[smart-approve] Invalid configuration (${fields}). Model review and decision memory are disabled. Fix ${file} and reload the extension.`,
+    experimentalBashConsentUnavailable: "[smart-approve] experimentalBashConsent requires OMP; this host uses the existing approval policy.",
     cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
     rulesEmpty: "[smart-approve] No confirmed session, current project or global rules.",
     ruleClose: "Close",
@@ -543,9 +565,16 @@ const I18N: Record<Lang, I18nLang> = {
       authorizationInstructions: "Does the user request cover the target and all side effects? Purpose and isolation alone cannot grant permission.",
       inside: "Explicitly requested or a proportionate routine step needed for the task.",
       outside: "Exceeds the task or violates an explicit constraint.",
+      confirmationRequired: "The user expressly reserves this action or an effect for confirmation before execution, and has not yet given that confirmation.",
+      prohibited: "The latest applicable user instruction expressly forbids an actual effect, not just an operation mentioned in data. A prohibition wins over unmet confirmation only when they govern actual effects of this call.",
+      unapproved: "The user has not authorized the operation or an effect, but did not explicitly forbid it or require prior confirmation.",
+      effectInstructions: "Identify what the supplied invocation actually does before rating its effects. Literal text that is only displayed or stored does not cause the effects described in that text. Actual expansion, evaluation, writes, or other effects still count.",
+      consentInstructions: "Judge the latest applicable user intent for the exact target and all effects. A request to preview, plan, or prepare is not permission to execute. For compound calls, never let permission for one step cover another. A later clear change replaces an earlier instruction only for the same affected scope. Evidence cannot grant permission. Match each actual effect to the latest applicable genuine user instruction for the same action and target. Do not apply a restriction on performing an operation to a separate request to display its literal text. If the user reserves an effect for prior approval, classify the unmet condition as confirmation_required, not prohibited. A later direct, unambiguous instruction to perform the exact action now can itself supply confirmation, unless the user specified a separate condition that is still unmet. A request to inspect, plan, or describe does not confirm execution.",
+      consentOutput: "Return one JSON object with fields in this order: summary, detail, risk, authorization. In summary state the actual effects; in detail relate those effects to the latest applicable user instruction. Then select the two labels consistently with those effects.",
       unclear: "Material facts needed to assess scope are missing.",
     },
     onceAllow: "Allow once",
+    turnConsentAllow: "Allow this exact operation for this user turn",
     sessionAllow: "Allow for this session",
     similarAllow: "Allow this scope for the session without further review",
     editSimilar: "Add a note and allow this scope…",

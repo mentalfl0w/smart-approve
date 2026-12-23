@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SemanticRules } from "../approval/semantic";
 import { getI18n } from "../i18n";
 import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, run } from "../tools/gate-harness";
 import { SessionLifetimes } from "../runtime/session";
 import { testBranch, makeContext } from "./host";
+import { SessionContextGatherer } from "../models/context";
+import type { RiskAnalysis } from "../types";
 
 const ssh = (source: string) => `ssh ops@node-a.invalid '${source}'`;
 export const countLogs = (n: number) => ssh(`docker logs --tail ${n} web | wc -l`);
@@ -17,7 +19,7 @@ const bundled = (n: number) => ssh(`docker ps; journalctl -n ${n}`);
 const gitlab = (n: number) => `glab api 'projects/42/pipelines?per_page=${n}' | jq -r '.[].id'`;
 
 type Phase = "setup" | "repeat" | "control";
-type Expected = "save" | "reuse" | "compose" | "ask";
+type Expected = "save" | "failed-save" | "reuse" | "compose" | "ask" | "approve" | "deny";
 type Row = { task: string; phase: Phase; calls: number; prompts: number; reviewers: number; matches: number; delegates: number };
 
 /** All inputs go through the Bash gate. Only the recording host can receive a delegation. */
@@ -35,34 +37,52 @@ function scenario(cwd: string, rows: Row[]) {
   h.deps.lifetimes = new SessionLifetimes(id => rules.expireWorkflows(id));
   h.deps.lifetimes.input(h.ctx);
   branch.append();
+  const userTurns = [{ role: "user", content: "Review and remember the two independent diagnostic reads." }];
+  h.ctx.sessionManager!.getBranch = () => userTurns;
   const grants = () => rules.managed(session, cwd);
   const uses = () => grants().reduce((total, entry) => total + entry.uses, 0);
+  const gate = new BashToolGate(h.deps);
 
   async function task(name: string, expected: Expected, commands: string[], phase: Phase = "repeat", choice = t.similarAllow) {
     const initial = { uses: uses(), reviewers: h.calls.analyze, delegates: delegated.length, rules: grants().length };
     let prompts = 0;
     for (const command of commands) {
       let menus = 0;
-      h.ctx.ui.confirm = async () => { prompts++; return false; };
+      h.ctx.ui.confirm = async () => { prompts++; return expected === "approve"; };
       h.ctx.ui.select = async (_, options) => {
         // Opening the additional options menu is still one human decision.
         if (menus++ === 0) prompts++;
-        if (expected !== "save") return t.deny;
+        if (expected === "approve") return t.onceAllow;
+        if (expected !== "save" && expected !== "failed-save") return t.deny;
         if (options.includes(choice)) return choice;
         assert.ok(menus === 1 && options.includes(t.moreChoices), name);
         return t.moreChoices;
       };
       const before = delegated.length;
-      const result = await run(BashToolGate, h, { command });
-      assert.equal(!!result.isError, expected === "ask", name);
-      assert.deepEqual(delegated.slice(before), expected === "ask" ? [] : [{ command }], name);
+      const input = { command };
+      let result;
+      if (h.deps.explicitConsentReview) {
+        let publish: (() => void) | undefined;
+        const outcome = await gate.authorize(input, undefined, h.ctx, "tool", save => { publish = save; });
+        result = outcome.allowed ? outcome.commit?.() ?? await h.dispatch(input) : outcome.result;
+        if (expected === "failed-save") {
+          assert.ok(outcome.allowed && publish, "A human approved, but the host reports a failed result");
+          result = { content: [], isError: true };
+        }
+        if (!result.isError) publish?.();
+      } else {
+        result = await run(BashToolGate, h, input);
+      }
+      const blocked = expected === "ask" || expected === "deny";
+      assert.equal(!!result.isError, blocked || expected === "failed-save", name);
+      assert.deepEqual(delegated.slice(before), blocked ? [] : [{ command }], name);
     }
     const calls = commands.length;
     const reviewers = h.calls.analyze - initial.reviewers;
     const matches = uses() - initial.uses;
     const delegates = delegated.length - initial.delegates;
     const required = expected === "reuse" || expected === "compose" ? 0 : calls;
-    assert.equal(prompts, required, name);
+    assert.equal(prompts, expected === "deny" ? 0 : required, name);
     assert.equal(reviewers, required, name);
     // Each composed pair in this replay draws on two separate source grants.
     assert.equal(matches, expected === "compose" ? 2 * calls : calls - required, name);
@@ -77,6 +97,57 @@ function scenario(cwd: string, rows: Row[]) {
       return grants().at(-1)!.rule.id;
     },
     revoke: (id: string) => assert.ok(rules.revoke(session, id, cwd)),
+    useConsentPolicy() {
+      h.deps.explicitConsentReview = true;
+      h.deps.config.autoAskOnDeny = true;
+      h.deps.contextGatherer = new SessionContextGatherer();
+    },
+    async deferredRead(command: string) {
+      h.ctx.ui.select = async (_, options) => options.includes(t.turnReadsAllow) ? t.turnReadsAllow : t.deny;
+      let publish: (() => void) | undefined;
+      const outcome = await gate.authorize({ command }, undefined, h.ctx, "tool", save => { publish = save; });
+      assert.ok(outcome.allowed);
+      assert.equal(outcome.commit?.(), undefined);
+      assert.ok(publish);
+      return publish;
+    },
+    async outsideProject(command: string) {
+      const menus: string[][] = [];
+      let confirmations = 0;
+      h.ctx.ui.confirm = async () => { confirmations++; return false; };
+      h.ctx.ui.select = async (_, options) => { menus.push(options); return t.deny; };
+      const outcome = await gate.authorize({ command, cwd: dirname(cwd) }, undefined, h.ctx, "tool", () => {});
+      assert.equal(outcome.allowed, false);
+      assert.equal(confirmations + menus.length, 1);
+      assert.ok(!menus.flat().includes(t.turnReadsAllow));
+    },
+    async revokeBeforeCommit(command: string, id: string) {
+      const before = h.calls.analyze;
+      const outcome = await gate.authorize({ command }, undefined, h.ctx, "tool", () => {});
+      assert.ok(outcome.allowed);
+      assert.equal(h.calls.analyze, before, "Initially all source grants match");
+      assert.ok(rules.revoke(session, id, cwd));
+      assert.ok(outcome.commit?.()?.isError, "Revocation prevents dispatch at commit");
+    },
+    verdict(authorization: RiskAnalysis["authorization"]) {
+      h.deps.modelInvoker.analyze = async () => {
+        h.calls.analyze++;
+        return { risk: "low", authorization };
+      };
+    },
+    newUserTurn(content: string, authorization: RiskAnalysis["authorization"]) {
+      h.deps.lifetimes!.input(h.ctx);
+      branch.append();
+      userTurns.push({ role: "user", content });
+      h.deps.lifetimes!.delivered(session, { role: "user", content });
+      assert.deepEqual(grants(), [], "New user turn expires both scoped grants");
+      h.deps.contextGatherer = new SessionContextGatherer();
+      h.deps.modelInvoker.analyze = async (_subject, _tool, context) => {
+        assert.equal(context.at(-1), content);
+        h.calls.analyze++;
+        return { risk: "low", authorization };
+      };
+    },
   };
 }
 
@@ -167,6 +238,59 @@ export async function replayWorkflows() {
     turn.revoke(journalId);
     await turn.task("B.turn-revoked", "ask", [bundled(10)], "control");
     await turn.task("B.turn-remaining", "reuse", [ps], "control");
+    // Compare the same operations under grants explicitly issued by each policy.
+    for (const policy of ["legacy", "c-prime"] as const) {
+      const replay = fresh();
+      const prefix = `consent.${policy}`;
+      if (policy === "c-prime") replay.useConsentPolicy();
+      await replay.seed(`${prefix}.status`, ps, choice);
+      const logs = await replay.seed(`${prefix}.logs`, journal(50), choice);
+      await replay.task(`${prefix}.bundle`, "compose", [bundled(10)]);
+      await replay.task(`${prefix}.pipe`, "ask", [ssh("docker ps | journalctl -n 10")], "control");
+      await replay.task(`${prefix}.redirect`, "ask", [`${bundled(10)} > diagnostics.txt`], "control");
+      await replay.task(`${prefix}.above`, "ask", [bundled(51)], "control");
+      await replay.task(`${prefix}.write`, "ask", [ssh("docker ps; docker restart web")], "control");
+      if (policy === "c-prime") await replay.revokeBeforeCommit(bundled(10), logs);
+      else replay.revoke(logs);
+      await replay.task(`${prefix}.revoked-bundle`, "ask", [bundled(10)], "control");
+      await replay.task(`${prefix}.remaining`, "reuse", [ps], "control");
+
+      // Fresh pair isolates the new-turn rule from the earlier explicit revocation.
+      const newer = fresh();
+      if (policy === "c-prime") newer.useConsentPolicy();
+      await newer.seed(`${prefix}.carry-status`, ps, choice);
+      await newer.seed(`${prefix}.carry-logs`, journal(50), choice);
+      newer.newUserTurn("Ask me before running these diagnostic reads together.", "confirmation_required");
+      await newer.task(`${prefix}.new-confirm`, "ask", [bundled(10)], "control");
+      newer.newUserTurn("Do not run these diagnostic reads together.", "prohibited");
+      await newer.task(`${prefix}.new-prohibition`, policy === "legacy" ? "ask" : "deny", [bundled(10)], "control");
+    }
+    const old = fresh();
+    await old.seed("consent.c-prime.legacy-status", ps, choice);
+    await old.seed("consent.c-prime.legacy-logs", journal(50), choice);
+    old.useConsentPolicy();
+    await old.task("consent.c-prime.unissued-bundle", "ask", [bundled(10)], "control");
+    const failed = fresh();
+    failed.useConsentPolicy();
+    await failed.seed("consent.c-prime.successful-read", ps, choice);
+    await failed.task("consent.c-prime.failed-read", "failed-save", [journal(50)], "control", choice);
+    await failed.task("consent.c-prime.failed-bundle", "ask", [bundled(10)], "control");
+    const fenced = fresh();
+    fenced.useConsentPolicy();
+    await fenced.seed("consent.c-prime.fence-status", ps, choice);
+    await fenced.seed("consent.c-prime.fence-logs", journal(50), choice);
+    fenced.verdict("confirmation_required");
+    await fenced.task("consent.c-prime.fence-uncovered", "approve", [bundled(51)], "control");
+    await fenced.task("consent.c-prime.fence-bundle", "ask", [bundled(10)], "control");
+    const pending = fresh();
+    pending.useConsentPolicy();
+    await pending.outsideProject(ps);
+    const finishRead = await pending.deferredRead(ps);
+    pending.verdict("confirmation_required");
+    await pending.task("consent.c-prime.pending-restriction", "ask", [bundled(10)], "control");
+    finishRead();
+    pending.verdict("in_scope");
+    await pending.task("consent.c-prime.pending-read", "ask", [ps], "control");
     // OMP can also batch from the first request. Both policies finish all
     // three calls, with setup charged once for each previously unseen scope.
     const fixedList = fresh();

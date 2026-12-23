@@ -3,13 +3,97 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { AllowList } from "./approval/allowlist";
 import smartApprove from "./index";
 import { detectLang, getI18n } from "./i18n";
 import type { ExtensionCtx } from "./types";
 import {
   isTestCallEvent, isBlocked, makeContext, makeHost, builtin, withTemporaryHome,
-  runPiToolCallHandlers, type TestHandler,
+  runPiToolCallHandlers, testBranch, type TestHandler,
 } from "./testing/host";
+
+test("experimentalBashConsent opts direct OMP Bash into C′ without changing Eval or the default", async () => {
+  for (const experimentalBashConsent of [undefined, false, true]) {
+    await withTemporaryHome(async (home) => {
+      const profile = path.join(home, ".omp", "agent");
+      fs.writeFileSync(path.join(profile, "smart-approve.json"), JSON.stringify({
+        experimentalBashConsent, mode: "auto", reviewAll: true, model: "fixture/reviewer",
+      }));
+      const cwd = fs.realpathSync(home);
+      const bash = { command: "git status" };
+      const grants = new AllowList(path.join(profile, "smart-approve-allow.json"));
+      assert.ok(grants.rememberPermanent("bash", [bash.command], cwd));
+      const host = makeHost([builtin("bash", {}), builtin("eval", {})]);
+      smartApprove(host.api);
+      const ctx = makeContext(host.notices, true, "explicit-entry", cwd);
+      const branch = testBranch();
+      branch.append();
+      ctx.sessionManager = { ...ctx.sessionManager, ...branch, getBranch: () => [
+        { role: "user", content: "Ask before running Git status; evaluating the arithmetic is fine." },
+      ] };
+      let approvals = 0;
+      ctx.ui.approve = async (prompt) => {
+        approvals++;
+        assert.equal(prompt.session, undefined);
+        return "once";
+      };
+      const observed: { tool: string; choices: string[] }[] = [];
+      const model = { provider: "fixture", id: "reviewer", api: "openai-completions", kind: "chat" } as Model<Api>;
+      ctx.modelRegistry = {
+        find: () => model,
+        complete: async (_model, transcript) => {
+          const [questions, state] = transcript.messages[0].content.split("\n").slice(0, 2).map(line => JSON.parse(line));
+          const choices = Object.keys(questions.authorization.criteria);
+          observed.push({ tool: state.tool, choices });
+          return { role: "assistant", provider: model.provider, model: model.id, stopReason: "stop", content: [
+            { type: "text", text: JSON.stringify({
+              risk: "low", authorization: choices.includes("confirmation_required") ? "confirmation_required" : "in_scope",
+            }) },
+          ] };
+        },
+      };
+      await host.initialize(ctx);
+      const bashResult = await host.nativeBash.execute("bash", bash, undefined, undefined, ctx);
+      assert.equal(bashResult.content[0].text, "native result");
+      assert.equal(approvals, experimentalBashConsent ? 1 : 0);
+      assert.ok(grants.isAllowed("bash", bash.command, cwd));
+      const evalResult = await host.nativeEval.execute("eval", { language: "js", code: "1 + 1" }, undefined, undefined, ctx);
+      assert.equal(evalResult.content[0].text, "native result");
+      const legacy = ["in_scope", "out_of_scope", "unclear"];
+      assert.deepEqual(observed, [
+        ...(experimentalBashConsent ? [{ tool: "bash", choices: [...legacy, "confirmation_required", "prohibited"] }] : []),
+        { tool: "eval", choices: legacy },
+      ]);
+      await host.commands.get("smart-approve")!.handler("status", ctx);
+      assert.match(host.notices.at(-1) ?? "", experimentalBashConsent
+        ? /experimentalBashConsent: on \(direct Bash calls that reach approval only\)/
+        : /experimentalBashConsent: off/);
+    });
+  }
+});
+
+test("an unsupported host reports the Bash consent trial as inactive", async () => {
+  await withTemporaryHome(async (home) => {
+    const profile = path.join(home, ".omp", "agent");
+    fs.writeFileSync(path.join(profile, "smart-approve.json"), '{"experimentalBashConsent":true}');
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = profile;
+    try {
+      const host = makeHost([builtin("bash", {})]);
+      delete host.api.zod;
+      smartApprove(host.api);
+      const ctx = makeContext(host.notices, true);
+      await host.initialize(ctx);
+      assert.ok(host.notices.includes(getI18n(detectLang()).experimentalBashConsentUnavailable));
+      await host.commands.get("smart-approve")!.handler("status", ctx);
+      assert.match(host.notices.at(-1) ?? "", /experimentalBashConsent: unsupported \(requires OMP\)/);
+    } finally {
+      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previous;
+    }
+  });
+});
 
 test("OMP keeps native Bash and Eval, checks visible input and tracks services", async () => {
   await withTemporaryHome(async (home) => {

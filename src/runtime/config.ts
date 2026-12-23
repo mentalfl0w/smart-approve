@@ -25,6 +25,8 @@ export interface SmartApproveConfig {
   mode: ApprovalMode;
   /** Force every covered call with a subject through review even when static analysis flags nothing. */
   reviewAll: boolean;
+  /** Opt-in C′ consent review for direct OMP Bash calls that reach approval. */
+  experimentalBashConsent?: boolean;
   /** Require explicit approval in the current turn for recognized log reads. */
   requireTurnApprovalForLogs?: boolean;
   taskScopedApprovals?: boolean;
@@ -70,6 +72,7 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   enabled: true,
   mode: "interactive",
   reviewAll: false,
+  experimentalBashConsent: false,
   requireTurnApprovalForLogs: false,
   taskScopedApprovals: false,
   autoBlockRisk: "high",
@@ -103,7 +106,7 @@ export function validSelector(value: string): boolean {
 /** Report field names only. Unknown fields belong to the user and survive saves. */
 function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartApproveConfig {
   const config = { ...DEFAULT_CONFIG, coverage: { ...DEFAULT_CONFIG.coverage } };
-  for (const key of ["enabled", "reviewAll", "taskScopedApprovals", "requireTurnApprovalForLogs", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
+  for (const key of ["enabled", "reviewAll", "experimentalBashConsent", "taskScopedApprovals", "requireTurnApprovalForLogs", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
     if (!(key in raw)) continue;
     if (typeof raw[key] === "boolean") config[key] = raw[key];
     else issues.push(key);
