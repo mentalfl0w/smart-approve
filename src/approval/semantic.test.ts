@@ -293,13 +293,14 @@ test("many large notes cannot evict a local grant or leak into reviewer evidence
   await withTemporaryHome(async home => {
     const h = await setup(home);
     h.ctx.ui.select = async (_, labels) => labels.includes(t.editSimilar) ? t.editSimilar : t.moreChoices;
-    h.ctx.ui.editor = async () => "private " + '"'.repeat(280);
+    const privateNoteMarker = "workflow-note-must-not-reach-reviewer-v1";
+    h.ctx.ui.editor = async () => privateNoteMarker + '"'.repeat(260);
     for (let i = 0; i < 40; i++) await h.run(original.replace("nginx", "web" + i));
     h.ctx.ui.select = async () => t.deny;
     for (let i = 0; i < 40; i++) assert.ok(!(await h.run(similar.replace("nginx", "web" + i))).isError);
     assert.equal(h.prompts.length, 40);
     assert.equal((await h.run(original)).isError, true);
-    assert.ok(h.prompts.every(p => !p.includes("private ")));
+    assert.ok(h.prompts.every(p => !p.includes(privateNoteMarker)));
   });
 });
 
