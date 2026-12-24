@@ -21,7 +21,7 @@ const chain = { risk: "low", authorization: "in_scope", combinedEffectsCovered: 
 
 async function setup(home: string, mode = "interactive") {
   const dir = path.join(home, ".omp/agent");
-  fs.writeFileSync(path.join(dir, "smart-approve.json"), JSON.stringify({ mode, autoAskOnDeny: true }));
+  fs.writeFileSync(path.join(dir, "smart-approve.json"), JSON.stringify({ mode, autoAskOnDeny: true, consentReview: false }));
   const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
   smartApprove(host.api);
   const ctx = makeContext(host.notices, true, "first", home);

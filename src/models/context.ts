@@ -72,6 +72,11 @@ export class SessionContextGatherer {
           truncated = true;
           break;
         }
+        const content = m.content;
+        if (typeof content !== "string" && (!Array.isArray(content) ||
+            content.some(block => !block || typeof block !== "object" || block.type !== "text" || typeof block.text !== "string"))) {
+          truncated = true;
+        }
         const full = stripAnsi(extractMessageText(m) ?? "").trim();
         if (!full) continue;
         const text = userExcerpt(full, remaining);

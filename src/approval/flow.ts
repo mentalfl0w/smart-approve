@@ -192,19 +192,27 @@ export class ApprovalFlow {
     // A direct SDK enqueue may precede message_start and skip input entirely.
     let initiallyQueued: boolean | undefined;
     try { initiallyQueued = ctx.hasPendingMessages?.(); } catch { return this.aborted(); }
-    const trial = this.deps.explicitConsentReview === true;
-    if (trial && !sessionId) return this.aborted();
+    const consent = this.deps.explicitConsentReview === true;
+    // Structured task-log continuation is already a separate, explicit grant.
+    // It is not general decision memory and never takes the automatic model path.
+    const taskLog = consent && request.reviewLogs === true &&
+      (request.semantic?.turnReads?.taskRead === true || request.childMatch === true);
+    const trial = consent && !taskLog;
     const historyChanged = watchReviewHistory(ctx, trial);
+    const canVerifyConsent = !trial || !!sessionId && initiallyQueued === false && !historyChanged();
+    // On older hosts, keep restrictive verdicts and one-shot manual approval,
+    // but do not infer permission to auto-dispatch or reuse a grant.
+    const branchChanged = canVerifyConsent ? historyChanged : watchReviewHistory(ctx);
     const stale = () => {
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId || request.taskChanged?.()) return true;
-      if (historyChanged()) {
+      if (branchChanged()) {
         turns?.invalidateTurn(sessionId);
         return true;
       }
       try {
-        if (trial
-          ? initiallyQueued === false && ctx.hasPendingMessages?.() === false
-          : initiallyQueued !== false || ctx.hasPendingMessages?.() === false) return false;
+        const queued = ctx.hasPendingMessages?.();
+        if (!trial ? initiallyQueued !== false || queued === false
+          : initiallyQueued !== true && (canVerifyConsent ? queued === false : queued !== true)) return false;
       } catch { /* lost queue visibility */ }
       turns?.invalidateTurn(sessionId);
       return true;
@@ -218,7 +226,7 @@ export class ApprovalFlow {
     const remember = !trial && config.rememberDecisions && request.grants.length > 0;
     const selector = config.model;
     const root = request.semantic ? projectRoot(ctx) : undefined;
-    const turnRead = trial && turnSignal && request.turnRead && request.afterSuccess && initialMode === "interactive" &&
+    const turnRead = trial && canVerifyConsent && turnSignal && request.turnRead && request.afterSuccess && initialMode === "interactive" &&
       ctx.hasUI && ctx.ui.select && config.rememberDecisions && !request.manualReview && !request.reviewLogs
       ? { life: turnSignal, key: JSON.stringify([ctx.cwd, request.cwd, request.displaySubject]), check: request.turnRead } : undefined;
     const turnGrants = () => turnRead && this.turnGrants.get(turnRead.life);
@@ -226,7 +234,7 @@ export class ApprovalFlow {
     const rules = this.deps.rules;
     const group = request.semantic?.turnReads;
     const directory = trial && group && root ? relative(root, request.cwd) : undefined;
-    const workflow = trial && turnSignal && rules && root && sessionId && request.afterSuccess &&
+    const workflow = trial && canVerifyConsent && turnSignal && rules && root && sessionId && request.afterSuccess &&
       directory !== undefined && directory !== ".." && !directory.startsWith(`..${sep}`) && !isAbsolute(directory) &&
       initialMode === "interactive" && !request.manualReview && !request.reviewLogs &&
       group?.reads?.length && !group.taskRead && !group.rawCount && !group.filteredOutputs && request.semantic
@@ -291,7 +299,8 @@ export class ApprovalFlow {
         if (selector !== config.model || root !== projectRoot(ctx)) return this.aborted();
         if (rangeReady && !turns?.workflowReady(ctx)) return this.aborted();
         const rules = this.deps.rules;
-        semantic = rules.review(sessionId, request.cwd, request.semantic, selector, root, initialMode === "auto" || !!request.reviewLogs);
+        semantic = rules.review(sessionId, request.cwd, request.semantic, selector, root, initialMode === "auto" || !!request.reviewLogs,
+          undefined, taskLog);
         const { match, readMatches = [] } = semantic;
         if (match || readMatches.length) {
           return { allowed: true, source: "allowlist", commit: () => {
@@ -353,7 +362,7 @@ export class ApprovalFlow {
       }
       const needsConfirmation = authorization === "confirmation_required";
       const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, request.lowImpact === true);
-      const lacksContext = coverage?.complete === false && automatic?.verdict === "allow";
+      const lacksContext = trial && (!canVerifyConsent || !coverage?.complete) && automatic?.verdict === "allow";
       const decision = lacksContext ? null : automatic;
       basis = needsConfirmation ? t.review.confirmationRequired : lacksContext ? t.review.contextRequired
         : analysis ? policyExplanation(analysis, decision, t) : enabled ? failure || t.review.invalid : t.decisionSourceAnalysisDisabled;
@@ -590,7 +599,8 @@ export class ApprovalFlow {
         logger.log(`${request.toolName}: unable to display approval notification`);
       }
     };
-    const remember = !this.deps.explicitConsentReview && request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
+    const taskLog = request.reviewLogs === true && semantic?.turnReads?.taskRead === true;
+    const remember = (!this.deps.explicitConsentReview || taskLog) && request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
       !(config.mode === "auto" && requiresRiskReview(analysis));
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
