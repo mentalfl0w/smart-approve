@@ -296,8 +296,9 @@ test("losing the queue signal retires a turn grant even when task mode is off", 
   assert.ok((await send(logs(10))).isError);
 }));
 
-test("explicit continuation preserves only the live container and current ceiling", () => withTemporaryHome(async home => {
+test("explicit continuation also works with consent review and preserves only the live container and ceiling", () => withTemporaryHome(async home => {
   const { h, t, grant, life, append, send, calls } = setup(home);
+  h.deps.explicitConsentReview = true;
   h.deps.config.taskScopedApprovals = true;
   await grant(t.taskReadAllow);
   const follow = (text: string) => {

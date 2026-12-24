@@ -14,7 +14,6 @@ export type ProcInputCoverage = "false" | "shell-only" | "tracked";
 /** Protection surfaces currently enabled for this host. */
 export interface CoverageSummary {
   bash: boolean;
-  bashConsentTrial?: boolean;
   eval: boolean;
   procInput: ProcInputCoverage;
   protectedPaths: boolean;
@@ -72,10 +71,8 @@ export class ModeManager {
       `enabled at startup: ${c.enabled}`,
       `mode: ${c.mode}`,
       `reviewAll: ${c.reviewAll} (review every covered call even when static analysis flags nothing)`,
-      `experimentalBashConsent: ${!c.experimentalBashConsent ? "off"
-        : !this.coverage.bashConsentTrial ? "unsupported (requires OMP)"
-        : !this.coverage.bash || !this.enabled(sessionId) ? "inactive"
-        : "on (direct Bash calls that reach approval only)"}`,
+      `consentReview: ${!c.consentReview ? "off (legacy)"
+        : !this.enabled(sessionId) ? "inactive" : "on (reviewed direct Bash and Eval)"}`,
       `autoBlockRisk: ${c.autoBlockRisk}`,
       `autoAskOnDeny: ${c.autoAskOnDeny} (ask when auto mode would block and a UI is available)`,
       ...(this.configStore.wasConfigured("autoFallback") ? [`autoFallback: ${c.autoFallback} (legacy key, ignored)`] : []),

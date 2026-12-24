@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.0
+
+- Enable explicit confirmation and prohibition by default for reviewed direct Bash and Eval calls. Static routing and mandatory checks are unchanged.
+- Preserve same-turn consent for eligible Bash reads without reusing approvals for Eval cells under the new policy. Set `consentReview: false` to restore the legacy policy.
+
 ## 4.2.0
 
 - Add the opt-in `experimentalBashConsent` setting for direct OMP Bash calls that reach review. It distinguishes one-time confirmation from prohibition. The default approval policy does not change.

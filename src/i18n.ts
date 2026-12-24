@@ -144,7 +144,6 @@ export interface I18nLang {
   reviewSaveFailed: string;
   invalidConfig: (fields: string, file: string) => string;
   unsupportedRole: (role: string) => string;
-  experimentalBashConsentUnavailable: string;
   autoFallbackDeprecated: string;
   promptRule: string;
   promptOutput: string;
@@ -286,7 +285,6 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] 无法写入 smart-approve.json，审查设置未更改。",
     unsupportedRole: role => `[smart-approve] 当前宿主无法解析 ${role}。输入 /smart-approve model @current 使用当前模型，或用 /smart-approve model provider/model-id 指定模型。`,
     invalidConfig: (fields, file) => `[smart-approve] 配置有误（${fields}），已停用模型审查和授权记忆。请修正 ${file} 后重新加载插件。`,
-    experimentalBashConsentUnavailable: "[smart-approve] experimentalBashConsent 仅支持 OMP；当前宿主沿用原审批策略。",
     cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
     rulesEmpty: "[smart-approve] 当前会话、当前项目和全局均无已确认的规则。",
     ruleClose: "关闭",
@@ -485,7 +483,6 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] Could not save smart-approve.json. Review settings are unchanged.",
     unsupportedRole: role => `[smart-approve] This host cannot resolve ${role}. Use /smart-approve model @current or /smart-approve model provider/model-id to select a reviewer.`,
     invalidConfig: (fields, file) => `[smart-approve] Invalid configuration (${fields}). Model review and decision memory are disabled. Fix ${file} and reload the extension.`,
-    experimentalBashConsentUnavailable: "[smart-approve] experimentalBashConsent requires OMP; this host uses the existing approval policy.",
     cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
     rulesEmpty: "[smart-approve] No confirmed session, current project or global rules.",
     ruleClose: "Close",
