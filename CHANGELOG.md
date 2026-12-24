@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.2.0
+
+- Add the opt-in `experimentalBashConsent` setting for direct OMP Bash calls that reach review. It distinguishes one-time confirmation from prohibition. The default approval policy does not change.
+- Require a structured reply on the official Codex Chat route in the trial. A malformed reply cannot authorize execution.
+- Reuse eligible local reads and bounded SSH read grants only after explicit same-turn approval and a successful result. New input and revoked grants prevent reuse. Static pass-through and host rewrites after `tool_call` are outside this trial.
+
 ## 4.1.0
 
 - Use `/smart-approve history` to see the last 20 reviews in the current session. Notifications and history distinguish model explanations from local policy decisions. Chat reviewers now receive a request for reasons even when they approve. Choice-only reviewers need no changes.

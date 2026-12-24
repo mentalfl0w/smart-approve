@@ -1,6 +1,8 @@
 name: Package smoke test
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
@@ -24,5 +26,10 @@ jobs:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
       - run: bun install --ignore-scripts
-      - run: bun test src/approval/workflow-pair.test.ts src/approval/log-restrictions.test.ts
+      - if: runner.os == 'macOS'
+        run: bun run typecheck
+      - if: runner.os == 'macOS'
+        run: bun test src
+      - if: runner.os != 'macOS'
+        run: bun test src/approval/workflow-pair.test.ts src/approval/log-restrictions.test.ts
       - run: npm run check:package
