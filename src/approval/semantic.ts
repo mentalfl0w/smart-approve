@@ -71,7 +71,7 @@ export class SemanticRules {
   review(
     sessionId: string, cwd: string,
     evidence: CommandEvidence,
-    model: string, root?: string, turnOnly = false,
+    model: string, root?: string, turnOnly = false, sourceIds?: ReadonlySet<string>,
   ): RuleReview {
     // Never copy an earlier decision or its matched grants into a fresh review.
     const { scope, form, operations, workflowRange, turnReads } = evidence;
@@ -93,7 +93,8 @@ export class SemanticRules {
       }
     }
     for (const entry of this.sessions.get(sessionId) ?? []) {
-      if (entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
+      if ((!sourceIds || sourceIds.has(entry.rule.id)) &&
+          entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
     }
     // Session scopes for new workflows always bind a known project and directory.
     if (!review.project) {

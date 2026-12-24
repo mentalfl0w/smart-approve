@@ -83,6 +83,7 @@ export async function waitForDialog<T>(
 
 type Answer =
   | { ok: boolean; remember: RememberChoice }
+  | { ok: true; remember: "turn" }
   | { ok: true; remember: "workflow"; rule: string; words?: never }
   | { ok: true; remember: "extend" | "similar"; rule: string; words?: string[] };
 const denied: Answer = { ok: false, remember: "none" };
@@ -100,6 +101,7 @@ export async function confirmWithRemember(
   proposal?: {
     scope?: string;
     turnOnly?: boolean;
+    turnConsent?: boolean;
     text?: string;
     word?: string;
     suggestions?: readonly string[];
@@ -113,6 +115,22 @@ export async function confirmWithRemember(
   title = displayField(title);
   body = displayPrompt(body);
   const full = title + "\n\n" + body;
+  const select = async (prompt: string, labels: string[]) => {
+    const selected = await waitForDialog(signal, () => ui.select!(displayPrompt(prompt), labels, {
+      signal, approval: true, blockedKind: "permission",
+    }));
+    const label = typeof selected === "number" ? labels[selected] : selected;
+    return ctx.hasUI && label && labels.includes(label) ? label : undefined;
+  };
+  if (proposal?.turnConsent) {
+    if (ctx.hasUI && ui.select) {
+      const choice = await select(full, [t.onceAllow, t.turnConsentAllow, t.deny]);
+      if (choice === t.onceAllow) return { ok: true, remember: "none" };
+      if (choice === t.turnConsentAllow) return { ok: true, remember: "turn" };
+      return denied;
+    }
+    rememberDecisions = false;
+  }
   if (ui.approve && (!rememberDecisions || scope === "session" || !ui.select)) {
     const prompt = {
       full, compact: full,
@@ -172,13 +190,6 @@ export async function confirmWithRemember(
   if (scope === "both" && !proposal?.turnOnly) (semantic ? more : choices).push(permanent);
   if (more.length) choices.push(t.moreChoices);
   choices.push(t.deny);
-  const select = async (prompt: string, labels: string[]) => {
-    const selected = await waitForDialog(signal, () => ui.select!(displayPrompt(prompt), labels, {
-      signal, approval: true, blockedKind: "permission",
-    }));
-    const label = typeof selected === "number" ? labels[selected] : selected;
-    return ctx.hasUI && label && labels.includes(label) ? label : undefined;
-  };
   let choice = await select(menu, choices);
   if (workflow && choice === workflow.label) {
     return { ok: true, remember: "workflow", rule: t.ruleDefault };

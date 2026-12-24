@@ -511,6 +511,22 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
 
 With `reviewAll: true`, even unflagged Bash commands, Eval cells and tracked `proc://` input enter review. Existing grants and confirmed scopes can still skip review. Set `rememberDecisions: false` to disable that reuse. Direct file tools keep their own [protected-path rules](#4-protected-paths-and-eval-file-writes).
 
+### Experimental Bash consent on OMP
+
+To enable the local trial, set `"experimentalBashConsent": true` in `smart-approve.json` and reload the extension. Check `/smart-approve status` to see whether the trial is active. To leave the trial, remove the setting or set it to `false`, then reload.
+
+The trial changes only direct Bash calls that reach review. Set `reviewAll: true` if you want unflagged calls to reach that review too. `reviewAll` also changes routing for other covered tools. The trial does not change the approval rules for Eval, tracked process input, or direct file tools.
+
+When the reviewer finds a request for prior confirmation, Smart Approve asks for one-time approval. If there is no UI, it blocks the call. An explicit prohibition still blocks when `autoAskOnDeny` is `true`. The trial neither uses nor modifies stored approvals for these Bash calls. Some calls that used to skip review now make a reviewer request. Incomplete user context cannot support an automatic approval.
+
+In interactive mode, an eligible `cat` of one unchanged, unprotected local file can offer **Allow this exact operation for this user turn**. The option requires a low-risk, in-scope verdict and your approval. Reuse starts only after the first read succeeds. New input or file changes invalidate it. The trial never saves this permission to disk.
+
+The trial can also reuse its existing scoped SSH read grants in interactive mode. Select **Allow these reads separately or together until your next input** after a low-risk, in-scope review. Reuse starts after a successful result. Every read in the call needs a live grant from this user turn. A revoked grant stops authorizing its read without revoking other grants. New input or an explicit restrictive verdict ends this SSH reuse. Pipelines, redirects, writes, and reads beyond the approved bounds do not match these grants.
+
+The trial needs OMP session history and input queue information. It does not run when Smart Approve is off. It cannot check an input rewrite after `tool_call`.
+
+The trial requests a strict JSON Schema from the official Codex Chat endpoint. A malformed reply cannot authorize a call. If this request fails, Smart Approve uses the existing missing-verdict policy. It does not send a second unstructured review request. Other Chat APIs and native decision backends keep their existing output formats.
+
 **Privacy and cost.** When model analysis runs, the configured reviewer may receive routine commands, code, tracked process input and conversation excerpts. Even a simple command can contain a secret. `shareProtectedContent: false` does not redact these inputs. More requests can increase token usage, cost and latency. Use `/smart-approve analysis off` to keep manual review without sending requests to the reviewer.
 
 Omit `protectedPaths` to keep the [built-in protections](#4-protected-paths-and-eval-file-writes). A valid array replaces the entire list. An empty list turns off configurable matches, while system-sensitive writes still require confirmation.
@@ -526,6 +542,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `taskScopedApprovals` | `false` | [Task-scoped approvals](#task-scoped-approvals) for bounded reads and fresh decisions for reviewed scripts, recording starts and restarts. |
 | `requireTurnApprovalForLogs` | `false` | Require a human decision in the current turn for [recognized log reads](#session-log-limits). Applies in both modes. |
 | `reviewAll` | `false` | Force every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing. Static behaviors remain evidence; critical operations still require human confirmation; grants and confirmed scopes still apply. Combine with `mode`, `llmAnalysis`, and `autoInHeadless`; set `rememberDecisions` to `false` if remembered approvals should not skip the model |
+| `experimentalBashConsent` | `false` | OMP only. Use the experimental consent reviewer for direct Bash calls that reach review. Reload after a change. |
 | `autoBlockRisk` | `"high"` | Auto mode: risk at or above this level cannot auto-approve (`"high"` or `"medium"`). High risk with a complete, non-vetoed verdict goes to a person when a UI is available. |
 | `autoAskOnDeny` | `false` | Auto mode: ask the operator when a valid model verdict would block and a UI is available. Model allows and headless decisions are unchanged |
 | `autoInHeadless` | `false` | Auto mode in headless/subagent sessions: a valid model verdict may decide ordinary operations. With no valid verdict, or for a critical operation, the operation is blocked |

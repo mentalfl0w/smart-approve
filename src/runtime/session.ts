@@ -57,12 +57,16 @@ function appendedUser(
 
 // Each in-flight decision has its own cursor, even when no input hook ran.
 // Hosts without branch access still have cancellation and queue checks.
-export function watchReviewHistory(ctx: ExtensionCtx): () => boolean {
-  let previous = leafOf(ctx);
+export function watchReviewHistory(ctx: ExtensionCtx, requireBranch = false, anchor?: string): () => boolean {
+  let previous = anchor ?? leafOf(ctx);
   return () => {
-    if (previous === undefined) return false;
+    if (previous === undefined) return requireBranch;
     const leaf = leafOf(ctx);
-    if (leaf === previous) return false;
+    if (leaf === previous) {
+      if (!requireBranch) return false;
+      try { return !leaf || ctx.sessionManager?.getEntry?.(leaf)?.id !== leaf; }
+      catch { return true; }
+    }
     try {
       if (leaf === undefined || appendedUser(ctx, previous, leaf)) return true;
       previous = leaf;

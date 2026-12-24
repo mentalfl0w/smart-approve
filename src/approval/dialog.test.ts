@@ -113,6 +113,42 @@ test("permanent approvals keep the selector with OMP and Pi permission hints", a
 
 const proposal = { scope: "bash: git log in /work/project", text: "Read Git history" };
 
+test("turn consent offers only one-shot, exact-turn, and deny choices", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    for (const answer of ["once", "turn", "deny", "invalid", "cancel"] as const) {
+      const h = makeHarness();
+      const t = getI18n(lang);
+      h.ctx.ui.approve = async () => assert.fail("unexpected native approval");
+      h.ctx.ui.select = async (_, choices) => {
+        assert.deepEqual(choices, [t.onceAllow, t.turnConsentAllow, t.deny]);
+        return answer === "once" ? 0 : answer === "turn" ? t.turnConsentAllow
+          : answer === "deny" ? t.deny : answer === "invalid" ? t.sessionAllow : undefined;
+      };
+      const result = await confirmWithRemember(h.ctx, "bash", "git log", t, true, "both", undefined,
+        { ...proposal, turnConsent: true });
+      assert.deepEqual(result, answer === "once" ? { ok: true, remember: "none" }
+        : answer === "turn" ? { ok: true, remember: "turn" } : { ok: false, remember: "none" });
+    }
+  }
+});
+
+test("turn consent falls back to one-shot approval when selection is unavailable", async () => {
+  for (const hasUI of [true, false]) {
+    for (const answer of ["once", "session"] as const) {
+      const h = makeHarness({}, { hasUI });
+      if (hasUI) h.ctx.ui.select = undefined;
+      else h.ctx.ui.select = async () => assert.fail("unexpected selector");
+      h.ctx.ui.approve = async prompt => {
+        assert.equal("session" in prompt, false);
+        return answer;
+      };
+      const result = await confirmWithRemember(h.ctx, "bash", "git log", h.deps.t, true, "both", undefined,
+        { ...proposal, turnConsent: true });
+      assert.deepEqual(result, { ok: answer === "once", remember: "none" });
+    }
+  }
+});
+
 test("one selection accepts a visible session rule, without editing or confirming twice", async () => {
   for (const lang of ["en", "zh"] as const) {
     const h = makeHarness();

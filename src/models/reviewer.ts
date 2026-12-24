@@ -31,7 +31,6 @@ export function unsupportedRole(ctx: ExtensionCtx, selector: string): boolean {
 
 /** A single budget covers authentication, provider setup, inference and validation. */
 export class ModelInvoker {
-  private readonly protocol = new NativeDecisionProtocol();
   private readonly pi: PiClassifierDecisionAdapter;
   private readonly omp: OmpNativeJudgeDecisionAdapter;
 
@@ -40,8 +39,8 @@ export class ModelInvoker {
     private readonly timeoutMs: number,
     judgeLoader?: OmpNativeJudgmentSupportLoader,
     private readonly chatLoader?: OmpChatLoader,
+    private readonly protocol = new NativeDecisionProtocol(),
   ) {
-    const protocol = this.protocol;
     this.pi = new PiClassifierDecisionAdapter(protocol, logger);
     this.omp = new OmpNativeJudgeDecisionAdapter(protocol, logger, judgeLoader);
   }
@@ -86,7 +85,7 @@ export class ModelInvoker {
         if (requestSignal.aborted) return null;
         const prompt = chatPrompt(this.protocol, input, t, review);
         const chatFailure: { reason: "unavailable" | "invalid" } = { reason: "unavailable" };
-        const analysis = await completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, review, chatFailure);
+        const analysis = await completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, review, chatFailure, this.protocol);
         failure = chatFailure.reason;
         return analysis;
       }, () => { expired = true; });
@@ -110,7 +109,7 @@ export function chatPrompt(protocol: NativeDecisionProtocol, input: NativeDecisi
   const questions = protocol.questions(t);
   const lines = [JSON.stringify(questions)];
   if (semantic) lines[0] += " " + t.promptSemantic;
-  lines.push(JSON.stringify(semantic ? { ...state, scope: semantic.scope, operations: semantic.operations } : state), t.promptOutput,
+  lines.push(JSON.stringify(semantic ? { ...state, scope: semantic.scope, operations: semantic.operations } : state), protocol.outputInstruction(t),
     ...Object.entries(questions).map(([key,q]) => key + " = " + Object.keys(q.criteria).map(k => JSON.stringify(k)).join(" | ")));
   lines.push(`- summary: ${t.promptSummaryDesc}`, `- detail: ${t.promptDetailDesc}`);
   if (semantic) {
