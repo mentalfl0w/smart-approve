@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ExtensionCtx } from "../types";
 import { makeHarness } from "../tools/gate-harness";
-import { completeChat, type OmpChatLoader } from "./chat";
+import { chatFitsFullContext, completeChat, type OmpChatLoader } from "./chat";
 import { NativeDecisionProtocol } from "./native-decision-protocol";
 
 type FixtureModel = { provider: string; id: string; api: string; baseUrl: string };
@@ -37,6 +37,32 @@ function fixture(model = codex, fields: unknown = valid) {
     "fixture prompt", new AbortController().signal, loader, undefined, undefined, protocol);
   return { calls, registry, run, load, get options() { return options; }, get transcript() { return transcript; } };
 }
+
+test("full history requires a known sufficient chat window including output and UTF-8 bytes", async () => {
+  let calls = 0;
+  const prompt = "你".repeat(1000);
+  const run = (contextWindow: number | undefined, full = true) => {
+    const model = { ...codex, contextWindow, maxTokens: 512 };
+    if (full && !chatFitsFullContext(model as Parameters<typeof chatFitsFullContext>[0], prompt)) return Promise.resolve(null);
+    const ctx = { modelRegistry: {
+      find: () => model,
+      complete: async () => {
+        calls++;
+        return { role: "assistant", provider: model.provider, model: model.id, stopReason: "stop",
+          content: [{ type: "text", text: JSON.stringify(valid) }] };
+      },
+    } } as unknown as ExtensionCtx;
+    return completeChat(ctx, `${model.provider}/${model.id}`, undefined, prompt,
+      new AbortController().signal, undefined, undefined, undefined, new NativeDecisionProtocol());
+  };
+  assert.equal(await run(undefined), null);
+  assert.equal(await run(4535), null);
+  assert.equal(calls, 0);
+  assert.deepEqual(await run(4536), valid);
+  assert.equal(calls, 1);
+  assert.deepEqual(await run(undefined, false), valid);
+  assert.equal(calls, 2);
+});
 
 test("experimental official Codex chat sends the strict consent schema through the authenticated SDK", async () => {
   const f = fixture();

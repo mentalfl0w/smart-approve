@@ -42,6 +42,47 @@ function currentChatModel() {
   };
 }
 
+test("model-capacity history never sends a budget-truncated gather result", async () => {
+  let calls = 0;
+  let reason = "";
+  const registry: HostModelRegistry = { getModelOfType: () => { calls++; return {}; } };
+  const context = ["partial"] as typeof contextSection & { gaps?: readonly "budget"[] };
+  Object.defineProperty(context, "gaps", { value: ["budget"] });
+  const invoker = new ModelInvoker({ log() {} }, 1000);
+  const result = await invoker.analyze("subject", "bash", context, translations, "test/model", undefined,
+    contextWithRegistry(registry), undefined, {
+      cwd: "/", behaviors: [], targets: [], contextStatus: "truncated", modelCapacityContext: true,
+      onFailure: value => { reason = value; },
+    });
+  assert.equal(result, null);
+  assert.equal(calls, 0);
+  assert.equal(reason, "unavailable");
+});
+
+test("full-history chat capacity gates dispatch and preserves all eligible text", async () => {
+  const base = { ...currentChatModel(), provider: "example", id: "chat", api: "openai-completions" as const, kind: "chat" as const, maxTokens: 512 };
+  let model = { ...base, contextWindow: 1000 };
+  let sent = "";
+  const registry: HostModelRegistry = {
+    find: () => model,
+    complete: async (_model, transcript) => {
+      sent = transcript.messages[0].content;
+      return { role: "assistant", provider: model.provider, model: model.id, stopReason: "stop",
+        content: [{ type: "text", text: JSON.stringify({ risk: "low", authorization: "in_scope" }) }] };
+    },
+  };
+  const evidence = { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true };
+  const invoker = new ModelInvoker({ log() {} }, 1000);
+  const history = ["x".repeat(4000)];
+  assert.equal(await invoker.analyze("subject", "bash", history, translations, "example/chat", undefined,
+    contextWithRegistry(registry), undefined, evidence), null);
+  assert.equal(sent, "");
+  model = { ...base, contextWindow: 100_000 };
+  assert.deepEqual(await invoker.analyze("subject", "bash", history, translations, "example/chat", undefined,
+    contextWithRegistry(registry), undefined, evidence), { risk: "low", authorization: "in_scope" });
+  assert.ok(sent.includes(history[0]));
+});
+
 test("CURRENT_MODEL_SELECTOR pins the plugin-local @current literal", () => {
   assert.equal(CURRENT_MODEL_SELECTOR, "@current");
 });

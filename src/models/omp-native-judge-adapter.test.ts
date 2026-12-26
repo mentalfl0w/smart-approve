@@ -58,6 +58,41 @@ test("OMP native judge reuses registry credentials and preserves high risk", asy
   });
 });
 
+test("OMP native judge does not send model-capacity history without a verifiable capacity", async () => {
+  const model = { ...getBundledModel("openrouter", "~typesafe/jev-latest"), contextWindow: 1024 };
+  let sent = false;
+  const registry: HostModelRegistry = {
+    find: () => model,
+    resolver: () => "token",
+    resolveModelHeaders: async () => undefined,
+  };
+  const adapter = new OmpNativeJudgeDecisionAdapter(new NativeDecisionProtocol(), silentLogger,
+    async () => ({ isJudgmentApi: () => true, createNativeJudge: () => ({
+      judge: async () => { sent = true; return { answers: {} }; },
+    }) }));
+  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true } };
+  assert.deepEqual(await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, full, translations),
+    { matched: true, analysis: null, failure: "unavailable" });
+  assert.equal(sent, false);
+});
+
+test("a bundled typed judge can review full history even when maxTokens equals the context window", async () => {
+  const model = getBundledModel("cloudflare-workers-ai", "@cf/cloudflare/clef-flash");
+  let received: unknown;
+  const registry: HostModelRegistry = { find: () => model, resolver: () => "token", resolveModelHeaders: async () => undefined };
+  const adapter = new OmpNativeJudgeDecisionAdapter(new NativeDecisionProtocol(), silentLogger,
+    async () => ({ isJudgmentApi: () => true, createNativeJudge: () => ({
+      judge: async request => {
+        received = request;
+        return { answers: { risk: { type: "choice", choice: "low" }, authorization: { type: "choice", choice: "in_scope" } } };
+      },
+    }) }));
+  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true } };
+  assert.deepEqual(await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, full, translations),
+    { matched: true, analysis: { risk: "low", authorization: "in_scope" } });
+  assert.match(JSON.stringify(received), /userRequests/);
+});
+
 test("OMP versions without createNativeJudge keep judgment models unavailable instead of sending them to chat", async () => {
   const model = getBundledModel("openrouter", "~typesafe/jev-latest");
   const registry: HostModelRegistry = {

@@ -4,7 +4,7 @@ import type { I18n } from "../i18n";
 import type { LoggerLike } from "../runtime/logger";
 import { currentModel } from "./current-model";
 import { withDeadline } from "./deadline";
-import { completeChat, type OmpChatLoader } from "./chat";
+import { chatFitsFullContext, completeChat, resolveChat, type OmpChatLoader } from "./chat";
 import { NativeDecisionProtocol, type NativeDecisionInput } from "./native-decision-protocol";
 import { OmpNativeJudgeDecisionAdapter, type OmpNativeJudgmentSupportLoader } from "./omp-native-judge-adapter";
 import { PiClassifierDecisionAdapter } from "./pi-classifier-adapter";
@@ -18,6 +18,7 @@ export interface ReviewEvidence {
   targets: string[];
   contentTruncated?: boolean;
   contextStatus: string;
+  modelCapacityContext?: boolean;
   onFailure?: (reason: "timeout" | "unavailable" | "invalid" | "error") => void;
 }
 
@@ -67,6 +68,10 @@ export class ModelInvoker {
       return null;
     }
     const input = { subject, tool, contextSection, evidence };
+    if (evidence?.modelCapacityContext && contextSection.gaps?.includes("budget")) {
+      evidence.onFailure?.("unavailable");
+      return null;
+    }
     try {
       let expired = false;
       let failure: "unavailable" | "invalid" | "error" = "unavailable";
@@ -84,8 +89,13 @@ export class ModelInvoker {
         if (omp.matched) { failure = omp.failure ?? "unavailable"; return omp.analysis; }
         if (requestSignal.aborted) return null;
         const prompt = chatPrompt(this.protocol, input, t, review);
+        const chatModel = live ?? (evidence?.modelCapacityContext ? resolveChat(ctx, spec) : undefined);
+        if (evidence?.modelCapacityContext && !chatFitsFullContext(chatModel, prompt)) {
+          this.logger.log("Chat model capacity is unknown or insufficient for full history");
+          return null;
+        }
         const chatFailure: { reason: "unavailable" | "invalid" } = { reason: "unavailable" };
-        const analysis = await completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, review, chatFailure, this.protocol);
+        const analysis = await completeChat(ctx, spec, chatModel, prompt, requestSignal, this.chatLoader, review, chatFailure, this.protocol);
         failure = chatFailure.reason;
         return analysis;
       }, () => { expired = true; });

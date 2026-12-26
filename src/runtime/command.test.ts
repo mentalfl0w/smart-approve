@@ -9,6 +9,150 @@ import {
   isBlocked, makeContext, makeHost, builtin, withTemporaryHome,
 } from "../testing/host";
 
+test("status offers an unselected budget once chosen, cancellation changes nothing, and context allows switching", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([builtin("bash", { native: "bash" })]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, true);
+    const t = getI18n(detectLang());
+    let selected = t.contextBudgetCancel;
+    let prompts = 0;
+    ctx.ui.select = async (title, choices) => {
+      prompts++;
+      assert.equal(title, t.contextBudgetTitle);
+      assert.deepEqual(choices, [t.contextBudgetModel, t.contextBudgetLimited, t.contextBudgetCancel]);
+      return selected;
+    };
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
+    await command.handler("auto", ctx);
+    assert.equal(prompts, 0);
+    await command.handler("status", ctx);
+    assert.equal(prompts, 1);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, undefined);
+    selected = t.contextBudgetLimited;
+    await command.handler("status", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, 3000);
+    await command.handler("status", ctx);
+    assert.equal(prompts, 2);
+    selected = t.contextBudgetModel;
+    await command.handler("context", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, "model");
+  });
+});
+
+test("a stale interactive budget choice warns instead of overwriting a newer limit", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([builtin("bash", { native: "bash" })]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, true);
+    const t = getI18n(detectLang());
+    const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
+    ctx.ui.select = async () => {
+      fs.writeFileSync(configPath, JSON.stringify({ contextMaxChars: 0 }));
+      return t.contextBudgetModel;
+    };
+    await host.initialize(ctx);
+    assert.ok(host.notices.includes(t.contextCapacityNotice));
+    await host.commands.get("smart-approve")!.handler("status", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, 0);
+    assert.equal(host.notices.at(-1), t.contextBudgetSaveFailed);
+  });
+});
+
+test("direct model-capacity command explains the increase and respects cancellation", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([builtin("bash", { native: "bash" })]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, true);
+    const t = getI18n(detectLang());
+    let allow = false;
+    ctx.ui.confirm = async (title, body) => {
+      assert.equal(title, t.contextBudgetModel);
+      assert.equal(body, t.contextBudgetTitle);
+      return allow;
+    };
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
+    await command.handler("context model", ctx);
+    assert.equal(fs.existsSync(configPath), false);
+    allow = true;
+    await command.handler("context model", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, "model");
+    await command.handler("context 3000", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, 3000);
+  });
+});
+
+test("a newer budget invalidates open and queued context selectors and confirmations", async () => {
+  for (const action of ["context", "context model"]) {
+    for (const queued of [false, true]) {
+      await withTemporaryHome(async (home) => {
+        const host = makeHost([builtin("bash", { native: "bash" })]);
+        smartApprove(host.api);
+        const ctx = makeContext(host.notices, true);
+        const t = getI18n(detectLang());
+        const entered = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<string | boolean>();
+        let shown = 0;
+        ctx.ui.select = async () => {
+          shown++;
+          entered.resolve();
+          return await answer.promise as string;
+        };
+        ctx.ui.confirm = async () => {
+          shown++;
+          entered.resolve();
+          return await answer.promise as boolean;
+        };
+        await host.initialize(ctx);
+        const command = host.commands.get("smart-approve")!;
+        const blocker = queued ? command.handler("context", ctx) : undefined;
+        const stale = queued ? undefined : command.handler(action, ctx);
+        await entered.promise;
+        const pending = queued ? command.handler(action, ctx) : stale!;
+        await command.handler("context 3000", ctx);
+        answer.resolve(action === "context" ? t.contextBudgetModel : true);
+        await Promise.all([pending, blocker]);
+        assert.equal(shown, 1, `${action} ${queued ? "queued" : "open"}`);
+        const config = JSON.parse(fs.readFileSync(path.join(home, ".omp", "agent", "smart-approve.json"), "utf8"));
+        assert.equal(config.contextMaxChars, 3000, `${action} ${queued ? "queued" : "open"}`);
+      });
+    }
+  }
+});
+
+test("headless status never prompts or expands an unselected history budget", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([builtin("bash", { native: "bash" })]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, false);
+    ctx.ui.select = async () => { throw new Error("headless prompt"); };
+    await host.initialize(ctx);
+    await host.commands.get("smart-approve")!.handler("status", ctx);
+    assert.equal(fs.existsSync(path.join(home, ".omp", "agent", "smart-approve.json")), false);
+  });
+});
+
+test("model-capacity history requires an explicit command and survives restart", async () => {
+  await withTemporaryHome(async (home) => {
+    const host = makeHost([builtin("bash", { native: "bash" })]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.notices, false);
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const configPath = path.join(home, ".omp", "agent", "smart-approve.json");
+    await command.handler("auto", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, undefined);
+    await command.handler("context model", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, "model");
+    await command.handler("interactive", ctx);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, "utf8")).contextMaxChars, "model");
+  });
+});
+
 test("/smart-approve off bypasses every gate; on restores them", async () => {
   await withTemporaryHome(async (home) => {
     const host = makeHost([
@@ -233,7 +377,7 @@ test("an unsupported role explains how to configure review without switching mod
     ctx.modelRegistry = { complete: async () => { calls++; } };
     await host.initialize(ctx);
     const hint = getI18n(detectLang()).unsupportedRole("@tiny");
-    assert.deepEqual(host.notices, [`${hint}\n${file}`]);
+    assert.deepEqual(host.notices, [getI18n(detectLang()).contextCapacityNotice, `${hint}\n${file}`]);
     await host.commands.get("smart-approve")!.handler("status", ctx);
     const status = host.notices.at(-1)!;
     assert.ok(status.includes(hint));
@@ -259,7 +403,7 @@ test("startup hints respect the selected model, available host capabilities and 
       ctx.modelRegistry = {};
       if (resolver) ctx.models = { resolve: () => assert.fail("status resolved a model") };
       await host.initialize(ctx);
-      assert.equal(host.notices.length, 0);
+      assert.deepEqual(host.notices, headless ? [] : [getI18n(detectLang()).contextCapacityNotice]);
       await host.commands.get("smart-approve")!.handler("status", ctx);
       const status = host.notices.at(-1)!;
       assert.equal(status.includes("provider/model-id"), !!headless || "enabled" in config);

@@ -1,4 +1,5 @@
 import { consentAuthorizations, isChoice, isRecord, NativeDecisionProtocol, reviewRisks } from "./native-decision-protocol";
+import { fitsModelContext } from "./capacity";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
 import { cleanRule } from "../approval/rule-types";
@@ -49,12 +50,17 @@ function hasConsentShape(value: Record<string, unknown>): boolean {
 }
 
 /** Only explicit OMP role names opt into host role resolution. Never fuzzy-match an ID. */
-function resolveChat(ctx: ExtensionCtx, spec: string): ChatModel | undefined {
+export function resolveChat(ctx: ExtensionCtx, spec: string): ChatModel | undefined {
   if (spec.startsWith("@")) return ctx.models?.resolve?.(spec);
   const slash = spec.indexOf("/");
   if (slash <= 0 || slash === spec.length - 1) return;
   const model = ctx.modelRegistry?.find?.(spec.slice(0, slash), spec.slice(slash + 1));
   if (model && `${model.provider}/${model.id}` === spec) return model;
+}
+
+/** Conservative allowance; provider framing and tokenization are not exposed by the host. */
+export function chatFitsFullContext(model: ChatModel | undefined, prompt: string): boolean {
+  return fitsModelContext(model, prompt, 512);
 }
 
 /** Require a complete, attributable assistant turn and a single JSON object. */

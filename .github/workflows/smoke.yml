@@ -34,4 +34,6 @@ jobs:
         run: >-
           bun test src/approval/workflow-pair.test.ts src/approval/log-restrictions.test.ts
           src/models/context.test.ts src/models/evidence.test.ts src/approval/diagnostic-limits.test.ts
+          src/runtime/config.test.ts src/models/chat-consent.test.ts
+          src/models/pi-classifier-adapter.test.ts src/models/omp-native-judge-adapter.test.ts
       - run: npm run check:package

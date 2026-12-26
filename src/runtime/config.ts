@@ -57,6 +57,8 @@ export interface SmartApproveConfig {
   rememberDecisions: boolean;
   /** Max characters of session context to feed the LLM. */
   contextMaxChars: number;
+  /** Internal marker: model-capacity history was explicitly selected. */
+  contextUsesModelCapacity?: boolean;
   /** Total model review deadline in milliseconds. Zero disables the deadline. */
   analysisTimeoutMs: number;
   /** Chat role alias/provider/id, or an exact provider/model-id registered as
@@ -85,6 +87,7 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   shareProtectedContent: false,
   rememberDecisions: true,
   contextMaxChars: 3000,
+  contextUsesModelCapacity: false,
   analysisTimeoutMs: 30_000,
   model: "@tiny",
 };
@@ -114,8 +117,13 @@ function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartAppro
   for (const key of ["analysisTimeoutMs", "contextMaxChars"] as const) {
     const value = raw[key];
     if (value === undefined) continue;
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 &&
-        (key !== "analysisTimeoutMs" || value <= 2_147_483_647)) config[key] = value;
+    if (key === "contextMaxChars" && value === "model") {
+      config.contextMaxChars = Number.MAX_SAFE_INTEGER;
+      config.contextUsesModelCapacity = true;
+    } else if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647) {
+      config[key] = value;
+      if (key === "contextMaxChars") config.contextUsesModelCapacity = false;
+    }
     else issues.push(key);
   }
   if ("mode" in raw) {
@@ -177,6 +185,7 @@ export class ConfigStore {
   readonly config: SmartApproveConfig;
   readonly issues: string[] = [];
   private reviews = new AbortController();
+  private contextBudgetSnapshot: unknown;
 
   get reviewSignal(): AbortSignal {
     return this.reviews.signal;
@@ -213,6 +222,7 @@ export class ConfigStore {
       raw = {};
     }
     for (const key of Object.keys(raw)) this.configuredKeys.add(key);
+    this.contextBudgetSnapshot = raw.contextMaxChars;
     const config = mergeConfig(raw, this.issues);
     if (this.issues.length) this.logger?.log(`invalid configuration: ${this.issues.join(", ")}`);
     return config;
@@ -234,6 +244,27 @@ export class ConfigStore {
       Object.assign(this.config, change);
       this.invalidateReviews();
     }
+    return true;
+  }
+
+  /** Persist only an explicit budget choice, then invalidate in-flight reviews. */
+  setContextBudget(value: "model" | 3000): boolean {
+    if (this.issues.length) return false;
+    try {
+      updateJson(this.configPath, previous => {
+        const raw = configObject(previous);
+        if (!Object.is(raw.contextMaxChars, this.contextBudgetSnapshot)) throw new Error("History budget changed");
+        return { ...raw, contextMaxChars: value };
+      });
+    } catch {
+      this.logger?.log("context budget save failed or changed on disk");
+      return false;
+    }
+    this.contextBudgetSnapshot = value;
+    this.configuredKeys.add("contextMaxChars");
+    this.config.contextMaxChars = value === "model" ? Number.MAX_SAFE_INTEGER : value;
+    this.config.contextUsesModelCapacity = value === "model";
+    this.invalidateReviews();
     return true;
   }
 

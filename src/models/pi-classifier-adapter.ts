@@ -2,6 +2,7 @@ import type { HostModelRegistry } from "../types";
 import type { I18n } from "../i18n";
 import { NativeDecisionAdapter, type NativeDecisionAttempt } from "./native-decision-adapter";
 import type { NativeDecisionInput } from "./native-decision-protocol";
+import { fitsChoiceContext } from "./capacity";
 
 /** Uses Pi's authenticated classifier registry when the selector is a classifier model. */
 export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
@@ -39,10 +40,12 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
     try {
       const timeoutMs = deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
       if (signal?.aborted || (timeoutMs !== undefined && timeoutMs <= 0)) return { matched: true, analysis: null };
-      const result = await registry.classify(model, {
-        state: this.protocol.state(input),
-        questions: this.protocol.questions(t),
-      }, { signal, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      const request = { state: this.protocol.state(input), questions: this.protocol.questions(t) };
+      if (input.evidence?.modelCapacityContext && !fitsChoiceContext(model, request)) {
+        this.logger.log("Pi classifier capacity is unknown or insufficient for full history");
+        return { matched: true, analysis: null, failure: "unavailable" };
+      }
+      const result = await registry.classify(model, request, { signal, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
       const analysis = this.protocol.parse(result);
       if (!analysis) this.logger.log("Pi classifier returned an invalid answer");
       return analysis ? { matched: true, analysis } : { matched: true, analysis: null, failure: "invalid" };

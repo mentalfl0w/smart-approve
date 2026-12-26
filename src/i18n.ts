@@ -143,6 +143,14 @@ export interface I18nLang {
   ruleSaved: (id: string) => string;
   reviewSaved: (model: string, analysis: string) => string;
   reviewSaveFailed: string;
+  contextCapacityNotice: string;
+  contextCapacitySaved: string;
+  contextBudgetTitle: string;
+  contextBudgetModel: string;
+  contextBudgetLimited: string;
+  contextBudgetCancel: string;
+  contextBudgetSaved: string;
+  contextBudgetSaveFailed: string;
   invalidConfig: (fields: string, file: string) => string;
   unsupportedRole: (role: string) => string;
   autoFallbackDeprecated: string;
@@ -288,9 +296,17 @@ const I18N: Record<Lang, I18nLang> = {
     saveFailed: "[smart-approve] 无法保存 smart-approve.json。更改仅在当前会话生效，请检查配置后重试。",
     reviewSaved: (model, analysis) => `[smart-approve] 已保存审查设置。model=${model}, llmAnalysis=${analysis}`,
     reviewSaveFailed: "[smart-approve] 无法写入 smart-approve.json，审查设置未更改。",
+    contextCapacityNotice: "未选择的上下文预算限于 3000 字符；使用 /smart-approve context 选择或切换预算。模型容量可能向所选模型发送更多历史。预算不等于隐私或保护设置；分享限制仍然适用。",
+    contextCapacitySaved: "[smart-approve] 已保存模型容量预算；可能发送更多历史，隐私和保护设置不变。",
+    contextBudgetTitle: "选择历史预算：模型容量可能向所选模型发送更多历史；预算不改变隐私及保护设置。",
+    contextBudgetModel: "模型容量（推荐；可能发送更多历史）",
+    contextBudgetLimited: "保留 3000 字符",
+    contextBudgetCancel: "取消（保持当前设置）",
+    contextBudgetSaved: "[smart-approve] 已保存 3000 字符历史预算；隐私和保护设置不变。",
+    contextBudgetSaveFailed: "[smart-approve] 历史预算未保存：配置可能已更改或无法写入。请重新加载后再选择。",
     unsupportedRole: role => `[smart-approve] 当前宿主无法解析 ${role}。输入 /smart-approve model @current 使用当前模型，或用 /smart-approve model provider/model-id 指定模型。`,
     invalidConfig: (fields, file) => `[smart-approve] 配置有误（${fields}），已停用模型审查和授权记忆。请修正 ${file} 后重新加载插件。`,
-    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
+    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | context [model/3000] | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
     rulesEmpty: "[smart-approve] 当前会话、当前项目和全局均无已确认的规则。",
     ruleClose: "关闭",
     ruleSession: "本次会话",
@@ -490,9 +506,17 @@ const I18N: Record<Lang, I18nLang> = {
     saveFailed: "[smart-approve] Could not save smart-approve.json. The change applies only to this session. Check the file and try again.",
     reviewSaved: (model, analysis) => `[smart-approve] Saved review settings. model=${model}, llmAnalysis=${analysis}`,
     reviewSaveFailed: "[smart-approve] Could not save smart-approve.json. Review settings are unchanged.",
+    contextCapacityNotice: "The unselected history budget is limited to 3000 characters. Use /smart-approve context to choose or change it. Model capacity may send more history to the selected model. Budget is separate from privacy and protection settings; sharing restrictions still apply.",
+    contextCapacitySaved: "[smart-approve] Model-capacity budget saved; more history may be sent. Privacy and protection settings are unchanged.",
+    contextBudgetTitle: "Choose the history budget: model capacity may send more history to the selected model; privacy and protection settings remain unchanged.",
+    contextBudgetModel: "Model capacity (recommended; may send more history)",
+    contextBudgetLimited: "Keep 3000 characters",
+    contextBudgetCancel: "Cancel (keep current setting)",
+    contextBudgetSaved: "[smart-approve] Saved a 3000-character history budget; privacy and protection settings are unchanged.",
+    contextBudgetSaveFailed: "[smart-approve] History budget was not saved: the configuration may have changed or could not be written. Reload before choosing again.",
     unsupportedRole: role => `[smart-approve] This host cannot resolve ${role}. Use /smart-approve model @current or /smart-approve model provider/model-id to select a reviewer.`,
     invalidConfig: (fields, file) => `[smart-approve] Invalid configuration (${fields}). Model review and decision memory are disabled. Fix ${file} and reload the extension.`,
-    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
+    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | context [model/3000] | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
     rulesEmpty: "[smart-approve] No confirmed session, current project or global rules.",
     ruleClose: "Close",
     ruleSession: "Session",

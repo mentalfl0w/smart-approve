@@ -79,7 +79,7 @@ export class ModeManager {
       `autoInHeadless: ${c.autoInHeadless} (valid model verdicts only for ordinary operations; no verdict or a critical operation blocks without UI)`,
       `llmAnalysis: ${c.llmAnalysis}`,
       `model: ${c.model}`,
-      `contextMaxChars: ${c.contextMaxChars}`,
+      `contextMaxChars: ${c.contextUsesModelCapacity ? "full (model capacity permitting)" : c.contextMaxChars}`,
       `shareProtectedContent: ${c.shareProtectedContent}`,
       `config: ${this.configStore.configPath}`,
       `coverage: bash=${this.coverage.bash} eval=${this.coverage.eval} proc-input=${this.coverage.procInput} protected-paths=${this.coverage.protectedPaths ? "direct-tools" : "false"}`,

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { FileToolGate } from "./file-tool";
 import { makeHarness } from "./gate-harness";
+import { SessionContextGatherer } from "../models/context";
 
 test("direct protected writes omit change bodies and skip history by default", async () => {
   const h = makeHarness();
@@ -45,6 +46,26 @@ test("sharing a requested change respects the independent history budget", async
     await gate.authorize({ toolName: "write", input: { path: ".env", content: "example" } }, h.ctx);
     assert.match(evidence[0], /example/);
     assert.equal(evidence[1], budget ? "history" : "");
+  }
+});
+
+test("model-capacity history reaches permitted file review, but privacy still withholds it", async () => {
+  for (const sharing of [false, true]) {
+    const h = makeHarness({ shareProtectedContent: sharing, contextMaxChars: Number.MAX_SAFE_INTEGER, contextUsesModelCapacity: true });
+    const text = "history ".repeat(600);
+    h.ctx.sessionManager = { getBranch: () => [{ type: "message", message: { role: "user", content: text } }] } as typeof h.ctx.sessionManager;
+    h.deps.contextGatherer = new SessionContextGatherer();
+    let seen = "";
+    let implicit = false;
+    h.deps.modelInvoker.analyze = async (_subject, _tool, context, _t, _model, _signal, _ctx, _review, evidence) => {
+      seen = context.join("");
+      implicit = evidence?.modelCapacityContext === true;
+      return null;
+    };
+    const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());
+    await gate.authorize({ toolName: "write", input: { path: ".env", content: "private fixture" } }, h.ctx);
+    assert.equal(seen, sharing ? text.trim() : "");
+    assert.equal(implicit, sharing);
   }
 });
 

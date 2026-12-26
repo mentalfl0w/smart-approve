@@ -13,7 +13,7 @@ import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 
 const ACTIONS = [
   "status", "history", "interactive", "auto", "on", "off", "on --persist", "off --persist",
-  "analysis auto-only", "analysis on", "analysis off", "model @current",
+  "analysis auto-only", "analysis on", "analysis off", "model @current", "context", "context model", "context 3000",
   "rules", "suggestions", "promote", "edit", "revoke",
 ];
 
@@ -47,6 +47,9 @@ export class ApprovalCommand {
     if (warning) ctx.ui.notify?.(warning, "warning");
     if (this.configStore.wasConfigured("autoFallback")) {
       ctx.ui.notify?.(this.t.autoFallbackDeprecated, "warning");
+    }
+    if (ctx.hasUI && !warning && !this.configStore.wasConfigured("contextMaxChars")) {
+      ctx.ui.notify?.(this.t.contextCapacityNotice, "info");
     }
     if (ctx.hasUI && this.modeManager.enabled(sessionIdOf(ctx))) {
       const hint = this.modelHint(ctx);
@@ -86,6 +89,23 @@ export class ApprovalCommand {
     if (hint) ctx.ui.notify?.(hint, "warning");
   }
 
+  private async chooseContextBudget(ctx: ExtensionCtx, onlyUnselected = false): Promise<void> {
+    if (!ctx.hasUI || !ctx.ui.select || this.configWarning()) return;
+    const sessionId = sessionIdOf(ctx);
+    const lifetime = this.lifetimes.signal(sessionId);
+    const signal = reviewSignal(lifetime, ctx.signal, this.configStore.reviewSignal);
+    const selected = await inReviewTurn(lifetime, DIALOG, signal, async () => {
+      if (!ctx.hasUI || sessionIdOf(ctx) !== sessionId) return undefined;
+      return waitForDialog(signal, () => ctx.ui.select!(this.t.contextBudgetTitle,
+        [this.t.contextBudgetModel, this.t.contextBudgetLimited, this.t.contextBudgetCancel], { signal }));
+    });
+    if (signal?.aborted || sessionIdOf(ctx) !== sessionId || (onlyUnselected && this.configStore.wasConfigured("contextMaxChars"))) return;
+    const value = selected === this.t.contextBudgetModel ? "model" : selected === this.t.contextBudgetLimited ? 3000 : undefined;
+    if (value === undefined) return;
+    const saved = this.configStore.setContextBudget(value);
+    ctx.ui.notify?.(saved ? (value === "model" ? this.t.contextCapacitySaved : this.t.contextBudgetSaved) : this.t.contextBudgetSaveFailed, saved ? "info" : "warning");
+  }
+
   async handle(args: unknown, ctx: ExtensionCtx): Promise<void> {
     const input = String(args ?? "").trim().replace(/\s+/g, " ");
     const arg = input.toLowerCase();
@@ -95,6 +115,30 @@ export class ApprovalCommand {
       return this.configure(ctx, name, name === "model" ? option[2] : option[2].toLowerCase());
     }
     const sessionId = sessionIdOf(ctx);
+    if (arg === "context") {
+      if (!ctx.hasUI || !ctx.ui.select) ctx.ui.notify?.(this.t.contextCapacityNotice, "info");
+      else await this.chooseContextBudget(ctx);
+      return;
+    }
+    if (arg === "context model" || arg === "context 3000") {
+      const warning = this.configWarning();
+      if (warning) return ctx.ui.notify?.(warning, "warning");
+      const value = arg === "context model" ? "model" : 3000;
+      if (value === "model" && ctx.hasUI) {
+        const lifetime = this.lifetimes.signal(sessionId);
+        const signal = reviewSignal(lifetime, ctx.signal, this.configStore.reviewSignal);
+        const approved = await inReviewTurn(lifetime, DIALOG, signal, async () => {
+          if (!ctx.hasUI || sessionIdOf(ctx) !== sessionId) return false;
+          return waitForDialog(signal, () => ctx.ui.confirm(this.t.contextBudgetModel, this.t.contextBudgetTitle, { signal }));
+        });
+        if (approved !== true || signal?.aborted || sessionIdOf(ctx) !== sessionId) return;
+      } else if (value === "model") {
+        ctx.ui.notify?.(this.t.contextCapacityNotice, "warning");
+      }
+      const saved = this.configStore.setContextBudget(value);
+      ctx.ui.notify?.(saved ? (value === "model" ? this.t.contextCapacitySaved : this.t.contextBudgetSaved) : this.t.contextBudgetSaveFailed, saved ? "info" : "warning");
+      return;
+    }
     if (arg === "history") {
       ctx.ui.notify?.(sessionId ? reviewHistory(this.lifetimes.signal(sessionId), this.t) : this.t.review.empty, "info");
       return;
@@ -141,7 +185,8 @@ export class ApprovalCommand {
       const strict = this.configStore.config.requireTurnApprovalForLogs && this.t.logReview;
       const script = guard?.script && this.t.scriptStatus(guard.script);
       const trace = guard?.traceSeconds !== undefined && this.t.traceStatus(guard.traceSeconds);
-      ctx.ui.notify?.([status, limit, delegation, restart, script, trace, this.configStore.config.taskScopedApprovals && this.t.taskStatus, strict, hint].filter(Boolean).join("\n"), "info");
+      ctx.ui.notify?.([status, this.t.contextCapacityNotice, limit, delegation, restart, script, trace, this.configStore.config.taskScopedApprovals && this.t.taskStatus, strict, hint].filter(Boolean).join("\n"), "info");
+      if (!this.configStore.wasConfigured("contextMaxChars")) await this.chooseContextBudget(ctx, true);
     } else {
       ctx.ui.notify?.(this.t.cmdHelp, "info");
     }
