@@ -34,6 +34,39 @@ test("a missing ancestor or missing persisted message cannot be repaired by a la
   }
 });
 
+test("OMP tool start bookkeeping preserves references without exposing its payload", () => {
+  const marker = { type: "custom", customType: "tool_execution_start", data: {
+    toolCallId: "PRIVATE-ID", toolName: "bash", startedAt: "2026-01-01",
+    args: { command: "PRIVATE-COMMAND", path: "PRIVATE-PATH" }, intent: "PRIVATE-INTENT",
+  } };
+  const context = gather([plan, marker, { type: "model_usage", role: "tiny" }, user]);
+  assert.equal(context.truncated, undefined);
+  assert.deepEqual(context, [{ assistant: plan.content }, user.content]);
+  assert.doesNotMatch(JSON.stringify(context), /PRIVATE/);
+  assert.equal(gather([plan, marker, { role: "toolResult", content: "PRIVATE-RESULT" }, user]).truncated, undefined);
+  assert.deepEqual(gather([plan, marker, { role: "toolResult", content: "PRIVATE-RESULT" }, user]), ["yes"]);
+  assert.equal(gather([plan, user]).truncated, undefined); // No separate display receipt is required.
+});
+
+test("unrecognized or malformed custom markers remain boundaries", () => {
+  const data = { toolCallId: "id", toolName: "bash" };
+  for (const entry of [
+    { type: "custom", customType: "other", data },
+    { type: "custom", customType: "tool_execution_start", data: { ...data, extra: "unknown" } },
+    { type: "custom", customType: "tool_execution_start", data: { ...data, args: { command: 1 } } },
+    { type: "custom", customType: "tool_execution_start", data: { ...data, args: { extra: "x" } } },
+    { type: "custom", customType: "tool_execution_start", data: { ...data, intent: 1 } },
+    { type: "custom", customType: "tool_execution_start", data: { toolName: "bash" } },
+    { type: "custom", customType: "tool_execution_start", data, content: "unexpected" },
+    { type: "ttsr_injection" },
+    { role: "future-role", content: "unknown" },
+  ]) {
+    const context = gather([plan, entry, user]);
+    assert.ok(context.gaps?.includes("reference"));
+    assert.deepEqual(context, ["yes"]);
+  }
+});
+
 test("activation is harmless at startup, not a bridge to a previous session", () => {
   const activation = { type: "custom", customType: "session_activation" };
   assert.equal(gather([{ type: "model_change", role: "default" }, activation, user]).truncated, undefined);

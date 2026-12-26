@@ -53,10 +53,27 @@ function messageAt(entry: unknown): Message | undefined {
 // OMP session entries, not custom extension state or model-visible custom messages.
 const bookkeeping = { model_usage: true, model_change: true, thinking_level_change: true, title_change: true, credential_pin: true };
 function metadata(entry: unknown): boolean {
-  return !!entry && typeof entry === "object" && "type" in entry && typeof entry.type === "string" &&
-    Object.hasOwn(bookkeeping, entry.type) && !("message" in entry) && !("content" in entry) &&
+  if (!entry || typeof entry !== "object" || !("type" in entry) || "message" in entry || "content" in entry) return false;
+  if (typeof entry.type === "string" && Object.hasOwn(bookkeeping, entry.type)) {
     // Both selection and usage records can carry a model role such as "tiny".
-    (entry.type === "model_change" || entry.type === "model_usage" || !("role" in entry));
+    return entry.type === "model_change" || entry.type === "model_usage" || !("role" in entry);
+  }
+  // OMP persists this marker before a tool result. Custom entries are extensible,
+  // so recognize only the observed schema and never expose its payload.
+  if (entry.type !== "custom" || !("customType" in entry) || entry.customType !== "tool_execution_start" ||
+      !("data" in entry) || !entry.data || typeof entry.data !== "object" || Array.isArray(entry.data) ||
+      "role" in entry) return false;
+  const data = entry.data as Record<string, unknown>;
+  if (typeof data.toolCallId !== "string" || typeof data.toolName !== "string" ||
+      Object.keys(data).some(key => !["toolCallId", "toolName", "startedAt", "args", "intent"].includes(key)) ||
+      (data.startedAt !== undefined && typeof data.startedAt !== "string") ||
+      (data.intent !== undefined && typeof data.intent !== "string")) return false;
+  if (data.args !== undefined) {
+    if (!data.args || typeof data.args !== "object" || Array.isArray(data.args)) return false;
+    const args = data.args as Record<string, unknown>;
+    if (Object.keys(args).some(key => !["command", "path"].includes(key) || typeof args[key] !== "string")) return false;
+  }
+  return true;
 }
 
 function startupRecord(entry: unknown): boolean {
@@ -128,7 +145,10 @@ export class SessionContextGatherer {
           gaps.add("reference");
           continue;
         }
-        if (previous.role !== "assistant") continue;
+        if (previous.role !== "assistant") {
+          if (previous.role !== "user" && previous.role !== "toolResult") gaps.add("reference");
+          continue;
+        }
         if (previous.stopReason !== "stop" || previous.source !== undefined ||
             (Array.isArray(previous.content) && previous.content.some(block => block?.type === "toolCall"))) {
           gaps.add("reference");
