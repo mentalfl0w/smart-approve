@@ -61,6 +61,8 @@ Direct writes to built-in sensitive paths require a fresh confirmation. For addi
 
 Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. Old grants cannot skip this check. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
 
+Context collection skips known OMP bookkeeping, including recognized tool-start records, without sending their IDs, arguments or other payloads to the reviewer. Unknown custom entries and semantic boundaries are not bridged. A missing separate display receipt alone is not treated as missing context; the host does not prove that a person read a message. Incomplete user messages, failed assistant messages and truncated evidence remain conservative. User text and assistant references share the same `contextMaxChars` budget.
+
 Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
 Use the host's command menu for argument completion. Mode, model and analysis changes persist in the active profile. Changing the mode, reviewer or analysis policy cancels pending reviews. Saving a model selector does not contact the provider or verify its availability. A failed save leaves the previous reviewer and analysis setting active.
@@ -548,8 +550,6 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
 | `contextMaxChars` | `3000` | Total history budget. User text takes priority over assistant references. Zero skips history. Missing text, non-text evidence or an unresolved reference can prevent automatic consent on later reviews of the same branch. Clearing the view or compacting history does not establish permission. |
-
-Context collection skips known OMP bookkeeping, including recognized tool-start records, without sending their IDs, arguments or other payloads to the reviewer. Unknown custom entries and semantic boundaries are not bridged. A missing separate display receipt alone is not treated as missing context; the host does not prove that a person read a message. Incomplete user messages, failed assistant messages and truncated evidence remain conservative. User text and assistant references share the same `contextMaxChars` budget.
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 
