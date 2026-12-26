@@ -44,6 +44,49 @@ test("Pi classifier adapter maps registered classifier answers", async () => {
   );
 });
 
+test("Pi classifier does not send implicit full history without a verifiable capacity", async () => {
+  let sent = false;
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
+  const registry = {
+    getModelOfType: () => ({ id: "jev-latest" }),
+    classify: async () => { sent = true; return {}; },
+  };
+  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true } };
+  assert.deepEqual(await adapter.tryAnalyze(registry, "typesafe/jev-latest", full, translations),
+    { matched: true, analysis: null, failure: "unavailable" });
+  assert.equal(sent, false);
+});
+
+test("Pi classifier accepts full state with a declared window and no generative output limit", async () => {
+  const protocol = new NativeDecisionProtocol(true);
+  const adapter = new PiClassifierDecisionAdapter(protocol, silentLogger);
+  const full = { ...input, contextSection: ["资料".repeat(2000) + "必须先问我"], evidence: {
+    cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true,
+  } };
+  const expected = { state: protocol.state(full), questions: protocol.questions(translations) };
+  const need = Buffer.byteLength(JSON.stringify(expected), "utf8") + 1024 + 512;
+  let calls = 0;
+  for (const contextWindow of [0, NaN, Infinity, need - 1, need, 64000]) {
+    const registry = {
+      getModelOfType: () => ({ type: "classifier", provider: "typesafe", id: "jev-latest", contextWindow }),
+      classify: async (_model: unknown, request: unknown) => {
+        calls++;
+        assert.deepEqual(request, expected);
+        return { stopReason: "stop", answers: {
+          risk: { type: "choice", choice: "low" },
+          authorization: { type: "choice", choice: "confirmation_required" },
+        } };
+      },
+    };
+    const result = await adapter.tryAnalyze(registry, "typesafe/jev-latest", full, translations);
+    assert.equal(result.matched, true);
+    if (Number.isSafeInteger(contextWindow) && contextWindow >= need)
+      assert.deepEqual(result.analysis, { risk: "low", authorization: "confirmation_required" });
+    else assert.equal(result.analysis, null);
+  }
+  assert.equal(calls, 2);
+});
+
 test("Pi classifier errors do not produce an approval result", async () => {
   const registry = {
     getModelOfType: () => ({ id: "jev-latest", provider: "typesafe", type: "classifier" }),

@@ -547,9 +547,13 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total history budget. User text takes priority over assistant references. Zero skips history. Missing text, non-text evidence or an unresolved reference can prevent automatic consent on later reviews of the same branch. Clearing the view or compacting history does not establish permission. |
+| `contextMaxChars` | omitted: full eligible history | Total history budget. An explicit nonnegative integer remains a hard character limit, including existing `3000` settings; `0` skips history. Remove the key to opt into full history. User text takes priority over assistant references. Sharing restrictions still apply. Missing text, non-text evidence or an unresolved reference can prevent automatic consent. Clearing the view or compacting history does not establish permission. |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
+
+With the default full-history setting, chat review checks the model's input and output limits. OMP native judges and Pi classifiers return two typed choices, so they need a declared `contextWindow` but no chat `maxTokens`. The estimate uses the UTF-8 bytes of the prompt or structured review request plus 1,024 tokens for framing and 512 for the reply. Unknown or insufficient capacity produces no model verdict: interactive review asks a person and headless review blocks. An explicit `contextMaxChars`, including a retained `3000`, preserves the previous bounded-history behavior. These estimates do not override privacy settings or guarantee a provider's undocumented tokenization, framing or truncation behavior.
+
+A previous configuration that explicitly contains `"contextMaxChars": 3000` continues to use that limit, including after settings are saved. To use full eligible history, remove the key from the active configuration file. Full history can send more conversation text to the selected model; review `shareProtectedContent` and your provider's data handling before opting in.
 
 ## Allow-list (decision memory)
 

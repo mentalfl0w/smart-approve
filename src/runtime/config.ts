@@ -57,6 +57,8 @@ export interface SmartApproveConfig {
   rememberDecisions: boolean;
   /** Max characters of session context to feed the LLM. */
   contextMaxChars: number;
+  /** Internal marker: the history limit was omitted rather than explicitly configured. */
+  contextMaxCharsImplicit?: boolean;
   /** Total model review deadline in milliseconds. Zero disables the deadline. */
   analysisTimeoutMs: number;
   /** Chat role alias/provider/id, or an exact provider/model-id registered as
@@ -84,7 +86,8 @@ const DEFAULT_CONFIG: SmartApproveConfig = {
   llmAnalysis: true,
   shareProtectedContent: false,
   rememberDecisions: true,
-  contextMaxChars: 3000,
+  contextMaxChars: Number.MAX_SAFE_INTEGER,
+  contextMaxCharsImplicit: true,
   analysisTimeoutMs: 30_000,
   model: "@tiny",
 };
@@ -114,8 +117,10 @@ function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartAppro
   for (const key of ["analysisTimeoutMs", "contextMaxChars"] as const) {
     const value = raw[key];
     if (value === undefined) continue;
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 &&
-        (key !== "analysisTimeoutMs" || value <= 2_147_483_647)) config[key] = value;
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647) {
+      config[key] = value;
+      if (key === "contextMaxChars") config.contextMaxCharsImplicit = false;
+    }
     else issues.push(key);
   }
   if ("mode" in raw) {

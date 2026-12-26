@@ -40,7 +40,8 @@ test("direct Bash and Eval use five-state consent by default, with an explicit l
         return "once";
       };
       const observed: { tool: string; choices: string[] }[] = [];
-      const model = { provider: "fixture", id: "reviewer", api: "openai-completions", kind: "chat" } as Model<Api>;
+      const model = { provider: "fixture", id: "reviewer", api: "openai-completions", kind: "chat",
+        contextWindow: 32768, maxTokens: 4096 } as Model<Api>;
       ctx.modelRegistry = {
         find: () => model,
         complete: async (_model, transcript) => {
@@ -108,7 +109,8 @@ test("a host without branch and queue APIs cannot auto-approve, but can ask once
       smartApprove(host.api);
       const ctx = makeContext(host.notices, true, null);
       delete ctx.hasPendingMessages;
-      const model = { provider: "fixture", id: "reviewer", api: "openai-completions", kind: "chat" } as Model<Api>;
+      const model = { provider: "fixture", id: "reviewer", api: "openai-completions", kind: "chat",
+        contextWindow: 32768, maxTokens: 4096 } as Model<Api>;
       let authorization = "in_scope";
       ctx.modelRegistry = {
         find: () => model,

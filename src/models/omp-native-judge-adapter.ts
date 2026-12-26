@@ -11,6 +11,7 @@ import type { I18n } from "../i18n";
 import type { LoggerLike } from "../runtime/logger";
 import { NativeDecisionAdapter, type NativeDecisionAttempt } from "./native-decision-adapter";
 import { NativeDecisionProtocol, type NativeDecisionInput } from "./native-decision-protocol";
+import { fitsChoiceContext } from "./capacity";
 
 /** Judgment APIs supported by OMP's NativeJudge when the host lacks its predicate export. */
 const KNOWN_JUDGMENT_APIS: Readonly<Record<string, true>> = Object.freeze({
@@ -103,6 +104,12 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
       // Use the live model's routing once the registry confirms its native API.
       model = live;
     }
+    const request = { state: this.protocol.state(input), questions: this.protocol.questions(t) };
+    // Native judges answer two typed choices, not a free-form completion.
+    if (input.evidence?.implicitFullContext && !fitsChoiceContext(model, { model: model.id, ...request })) {
+      this.logger.log("OMP native judge capacity is unknown or insufficient for full history");
+      return { matched: true, analysis: null, failure: "unavailable" };
+    }
     if (!support?.createNativeJudge) {
       this.logger.log(`OMP judgment model ${selected.provider}/${selected.modelId} has no native factory`);
       return { matched: true, analysis: null, failure: "unavailable" };
@@ -114,10 +121,7 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
       const headers = await registry.resolveModelHeaders(model, signal);
       if (signal?.aborted) return { matched: true, analysis: null };
       const judge = support.createNativeJudge(model, { apiKey, headers });
-      const result = await judge.judge({
-        state: this.protocol.state(input),
-        questions: this.protocol.questions(t),
-      }, { signal });
+      const result = await judge.judge(request, { signal });
       const analysis = this.protocol.parse(result);
       if (!analysis) this.logger.log("OMP native judge returned no valid analysis");
       return analysis ? { matched: true, analysis } : { matched: true, analysis: null, failure: "invalid" };
