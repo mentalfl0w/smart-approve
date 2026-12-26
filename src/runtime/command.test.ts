@@ -86,6 +86,44 @@ test("direct model-capacity command explains the increase and respects cancellat
   });
 });
 
+test("a newer budget invalidates open and queued context selectors and confirmations", async () => {
+  for (const action of ["context", "context model"]) {
+    for (const queued of [false, true]) {
+      await withTemporaryHome(async (home) => {
+        const host = makeHost([builtin("bash", { native: "bash" })]);
+        smartApprove(host.api);
+        const ctx = makeContext(host.notices, true);
+        const t = getI18n(detectLang());
+        const entered = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<string | boolean>();
+        let shown = 0;
+        ctx.ui.select = async () => {
+          shown++;
+          entered.resolve();
+          return await answer.promise as string;
+        };
+        ctx.ui.confirm = async () => {
+          shown++;
+          entered.resolve();
+          return await answer.promise as boolean;
+        };
+        await host.initialize(ctx);
+        const command = host.commands.get("smart-approve")!;
+        const blocker = queued ? command.handler("context", ctx) : undefined;
+        const stale = queued ? undefined : command.handler(action, ctx);
+        await entered.promise;
+        const pending = queued ? command.handler(action, ctx) : stale!;
+        await command.handler("context 3000", ctx);
+        answer.resolve(action === "context" ? t.contextBudgetModel : true);
+        await Promise.all([pending, blocker]);
+        assert.equal(shown, 1, `${action} ${queued ? "queued" : "open"}`);
+        const config = JSON.parse(fs.readFileSync(path.join(home, ".omp", "agent", "smart-approve.json"), "utf8"));
+        assert.equal(config.contextMaxChars, 3000, `${action} ${queued ? "queued" : "open"}`);
+      });
+    }
+  }
+});
+
 test("headless status never prompts or expands an unselected history budget", async () => {
   await withTemporaryHome(async (home) => {
     const host = makeHost([builtin("bash", { native: "bash" })]);

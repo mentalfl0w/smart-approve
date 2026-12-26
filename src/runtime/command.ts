@@ -93,7 +93,7 @@ export class ApprovalCommand {
     if (!ctx.hasUI || !ctx.ui.select || this.configWarning()) return;
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.lifetimes.signal(sessionId);
-    const signal = reviewSignal(lifetime, ctx.signal);
+    const signal = reviewSignal(lifetime, ctx.signal, this.configStore.reviewSignal);
     const selected = await inReviewTurn(lifetime, DIALOG, signal, async () => {
       if (!ctx.hasUI || sessionIdOf(ctx) !== sessionId) return undefined;
       return waitForDialog(signal, () => ctx.ui.select!(this.t.contextBudgetTitle,
@@ -126,7 +126,7 @@ export class ApprovalCommand {
       const value = arg === "context model" ? "model" : 3000;
       if (value === "model" && ctx.hasUI) {
         const lifetime = this.lifetimes.signal(sessionId);
-        const signal = reviewSignal(lifetime, ctx.signal);
+        const signal = reviewSignal(lifetime, ctx.signal, this.configStore.reviewSignal);
         const approved = await inReviewTurn(lifetime, DIALOG, signal, async () => {
           if (!ctx.hasUI || sessionIdOf(ctx) !== sessionId) return false;
           return waitForDialog(signal, () => ctx.ui.confirm(this.t.contextBudgetModel, this.t.contextBudgetTitle, { signal }));
