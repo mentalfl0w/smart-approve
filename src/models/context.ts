@@ -59,6 +59,13 @@ function metadata(entry: unknown): boolean {
     (entry.type === "model_change" || entry.type === "model_usage" || !("role" in entry));
 }
 
+function startupRecord(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object" || !("type" in entry) || entry.type !== "custom" ||
+      !("customType" in entry) || "message" in entry || "content" in entry) return false;
+  return entry.customType === "date-cwd-reminder" || entry.customType === "committed-head" ||
+    (entry.customType === "session_activation" && (!("data" in entry) || entry.data === undefined));
+}
+
 export class SessionContextGatherer {
   constructor(private readonly logger?: LoggerLike) {}
 
@@ -102,7 +109,7 @@ export class SessionContextGatherer {
         if (message?.role !== "user") continue;
         const origin = userOrigin(message);
         if (origin === "excluded") continue;
-        if (origin === "unknown" || ctx.agent?.kind === "sub") {
+        if (origin === "unknown" || (ctx.agent?.kind === "sub" && origin === "history" && message.attribution !== "user")) {
           gaps.add("origin");
           continue;
         }
@@ -110,15 +117,12 @@ export class SessionContextGatherer {
         let p = i - 1;
         while (p >= 0 && metadata(branch[p])) p--;
         if (p < 0) continue;
-        // OMP records process activation even in a fresh draft. Never bridge a resume.
-        const boundary = branch[p];
-        if (boundary && typeof boundary === "object" && "type" in boundary && boundary.type === "custom" &&
-            "customType" in boundary && boundary.customType === "session_activation" &&
-            !("message" in boundary) && (!("data" in boundary) || boundary.data === undefined)) {
-          let start = p - 1;
-          while (start >= 0 && metadata(branch[start])) start--;
-          if (start < 0) continue;
-        }
+        // A fresh OMP draft may contain startup records before its first user.
+        // They cannot hide a prior assistant turn at the root. Never bridge them
+        // to a previous conversation or include their private payloads.
+        let start = p;
+        while (start >= 0 && (metadata(branch[start]) || startupRecord(branch[start]))) start--;
+        if (start < 0) continue;
         const previous = messageAt(branch[p]);
         if (!previous || previous.synthetic || previous.source === "extension" || previous.parentIrc) {
           gaps.add("reference");

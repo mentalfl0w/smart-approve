@@ -41,6 +41,32 @@ test("activation is harmless at startup, not a bridge to a previous session", ()
   assert.deepEqual(gather([{ ...activation, data: "ignored?" }, user]).gaps, ["reference"]);
 });
 
+test("OMP TUI and print startup state neither hides a proposal nor becomes reviewer text", () => {
+  const startup = [
+    { type: "model_change", role: "default" }, { type: "thinking_level_change" },
+    { type: "custom", customType: "session_activation" },
+    { type: "custom", customType: "date-cwd-reminder", data: { cwd: "PRIVATE" } },
+    { type: "custom", customType: "committed-head", data: { systemPrompt: ["PRIVATE"] } },
+  ];
+  const prompt = { role: "user", content: "x".repeat(1200) };
+  const context = gather([...startup, prompt, plan, { type: "model_usage", role: "tiny" }, user]);
+  assert.equal(context.truncated, undefined);
+  assert.deepEqual(context, [prompt.content, { assistant: plan.content }, user.content]);
+  assert.deepEqual(gather([plan, ...startup, user]).gaps, ["reference"]);
+});
+
+test("subagent reviews retain identified human input, not forwarded or unmarked task text", () => {
+  for (const fields of [{ attribution: "user" }, { source: "interactive" }, { source: "rpc" }]) {
+    const ctx = { agent: { kind: "sub" }, sessionManager: { getBranch: () => [
+      { ...user, parentIrc: true }, { ...user, attribution: "agent" }, { ...user, ...fields, content: "stop" },
+    ] } } as ExtensionCtx;
+    const context = new SessionContextGatherer().gather(ctx, 3000);
+    assert.deepEqual(context, ["stop"]);
+  }
+  const ctx = { agent: { kind: "sub" }, sessionManager: { getBranch: () => [user] } } as ExtensionCtx;
+  assert.deepEqual(new SessionContextGatherer().gather(ctx, 3000).gaps, ["origin"]);
+});
+
 test("#30: never jump over semantic, unknown, synthetic or failed entries", () => {
   for (const entry of [{ type: "custom" }, { type: "custom_message" }, { type: "unknown" }, { type: "constructor" },
     { type: "model_usage", message: plan }, { role: "toolResult" }, { ...user, synthetic: true },
