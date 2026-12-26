@@ -58,6 +58,8 @@ export interface ModelInvokerLike {
 export interface ApprovalDeps {
   /** C′ consent review: ignore durable grants; only fresh turn-local consent can be reused. */
   explicitConsentReview?: boolean;
+  /** The same single reviewer, with explicit constraints for stale legacy matches. */
+  constraintReviewer?: ModelInvokerLike;
   rules?: SemanticRules;
   lifetimes?: SessionLifetimes;
   reviewSettingsSignal?: () => AbortSignal;
@@ -170,6 +172,46 @@ export class ApprovalFlow {
 
   constructor(private readonly deps: ApprovalDeps) {}
 
+  // Scope is still checked by AllowList/SemanticRules. This index only records
+  // which scopes the operator actually saved under the current user input.
+  private static readonly confirmed = new WeakMap<AbortSignal, Map<string, string>>();
+
+  private exactKey(tool: string, cwd: string, subject: GrantSubject): string {
+    return JSON.stringify([tool, cwd, typeof subject === "string" ? subject : subject.paths]);
+  }
+
+  private scopeKey(cwd: string, model: string, scope: string, forms: ManagedRule["forms"]): string {
+    return JSON.stringify(["scope", cwd, model, scope, forms]);
+  }
+
+  private confirmScope(ctx: ExtensionCtx, key: string): void {
+    const turn = this.deps.lifetimes?.pending(sessionIdOf(ctx));
+    if (!turn || turn.aborted) return;
+    try {
+      const leaf = ctx.sessionManager?.getLeafId?.();
+      if (!leaf || ctx.sessionManager?.getEntry?.(leaf)?.id !== leaf || ctx.hasPendingMessages?.() !== false) return;
+      let grants = ApprovalFlow.confirmed.get(turn);
+      if (!grants) ApprovalFlow.confirmed.set(turn, grants = new Map());
+      grants.set(key, leaf);
+    } catch { /* Saving the scope does not establish input continuity. */ }
+  }
+
+  private current(ctx: ExtensionCtx, key: string): boolean {
+    const life = this.deps.lifetimes;
+    if (!life) return true;
+    const id = sessionIdOf(ctx);
+    const grants = id && ApprovalFlow.confirmed.get(life.pending(id));
+    const anchor = grants && grants.get(key);
+    if (!anchor) return false;
+    try {
+      return ctx.hasPendingMessages?.() === false && !watchReviewHistory(ctx, true, anchor)();
+    } catch { return false; }
+  }
+
+  currentExact(ctx: ExtensionCtx, tool: string, cwd: string, subject: GrantSubject): boolean {
+    return this.current(ctx, this.exactKey(tool, cwd, subject));
+  }
+
   private writeTurnGrant(turn: AbortSignal, key: string, receipt: TurnReceipt | null): void {
     if (turn.aborted) return;
     let grants = this.turnGrants.get(turn);
@@ -247,6 +289,8 @@ export class ApprovalFlow {
 
     // Recheck after waiting. Only an explicit grant covering every target
     // can spare the next caller its own review.
+    let recheck: ApprovalOutcome | undefined;
+    let staleSubset = false;
     const preflight = (fresh = false, allowTurnReuse = false): ApprovalOutcome | undefined => {
       if (stale()) return this.aborted();
       // Once a veto or high-risk assessment has escalated, a grant saved
@@ -285,10 +329,21 @@ export class ApprovalFlow {
       if (invalid) return invalid;
       const pending = request.reviewLogs && !request.childMatch ? request.grants : this.pendingGrants(request, sessionId);
       if (pending === undefined) return this.revokedGrant();
+      if (remember && pending.length > 0 && pending.length < request.grants.length) {
+        // A partial grant cannot stand in for the batch. Review every displayed
+        // target once without renewing the stale subset through the dialog.
+        staleSubset = request.grants.some(g => !pending.includes(g) &&
+          !this.currentExact(ctx, request.toolName, request.cwd, g));
+      }
       if (remember && pending.length === 0) {
-        logger.log(`${request.toolName}: remembered decision allows review`);
-        return { allowed: true, source: "allowlist", commit: () =>
+        const exact: ApprovalOutcome = { allowed: true, source: "allowlist", commit: () =>
           this.pendingGrants(request, sessionId)?.length === 0 ? undefined : this.revokedGrant().result };
+        // The tool gate supplies restart grants only with a live, explicitly
+        // targeted one-use instruction. It consumes that ceiling at dispatch.
+        if (request.childMatch || request.manualReview === "restart" ||
+            request.grants.every(g => this.currentExact(ctx, request.toolName, request.cwd, g))) return exact;
+        recheck = exact;
+        return;
       }
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
@@ -303,7 +358,7 @@ export class ApprovalFlow {
           undefined, taskLog);
         const { match, readMatches = [] } = semantic;
         if (match || readMatches.length) {
-          return { allowed: true, source: "allowlist", commit: () => {
+          const scoped: ApprovalOutcome = { allowed: true, source: "allowlist", commit: () => {
             if (config.mode !== initialMode || !config.rememberDecisions || !ctx.hasUI ||
                 config.model !== selector || projectRoot(ctx) !== root) return cancelledResult();
             if ((readMatches.length || match?.forms?.[0]?.workflow) && !turns?.workflowReady(ctx)) return cancelledResult();
@@ -315,6 +370,9 @@ export class ApprovalFlow {
             }
             logger.log(`${request.toolName}: confirmed scope ${match?.rule.id ?? readMatches.map(r => r.rule.id).join(",")}`);
           } };
+          if (taskLog || (match ? [match] : readMatches).every(entry =>
+            this.current(ctx, this.scopeKey(request.cwd, selector, entry.rule.scope, entry.forms)))) return scoped;
+          recheck = scoped;
         }
       }
     };
@@ -336,10 +394,12 @@ export class ApprovalFlow {
       const advice = semantic && initialMode === "interactive" ? {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
       } : undefined;
-      const coverage = trial ? { complete: false, detail: "" } : undefined;
+      const revalidating = !!recheck || staleSubset;
+      const constrained = trial || revalidating;
+      const coverage = constrained ? { complete: false, detail: "" } : undefined;
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice, reason => {
         failure = t.review[reason];
-      }, coverage) : null;
+      }, coverage, revalidating ? this.deps.constraintReviewer : undefined) : null;
       assessment = analysis;
       if (stale()) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
@@ -348,7 +408,7 @@ export class ApprovalFlow {
 
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
-      const authorization = trial ? analysis?.authorization : undefined;
+      const authorization = constrained ? analysis?.authorization : undefined;
       if (turnRead && (authorization === "confirmation_required" || authorization === "prohibited" || analysis?.legacyVeto)) {
         this.writeTurnGrant(turnRead.life, turnRead.key, null);
       }
@@ -356,14 +416,18 @@ export class ApprovalFlow {
         // Do not infer which component a constraint applies to. Retire the whole turn's SSH reuse.
         this.turnReadSources.set(turnSignal, null);
       }
-      if (authorization === "prohibited" || (trial && analysis?.legacyVeto)) {
+      if (authorization === "prohibited" || (constrained && analysis?.legacyVeto)) {
         basis = analysis?.legacyVeto ? t.review.veto : t.review.prohibited;
         return this.applyAutoDecision(request, { verdict: "block", reason: "ai-recommend" }, analysis, ctx, basis);
       }
       const needsConfirmation = authorization === "confirmation_required";
-      const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, request.lowImpact === true);
-      const lacksContext = trial && (!canVerifyConsent || !coverage?.complete) && automatic?.verdict === "allow";
+      const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, !revalidating && request.lowImpact === true);
+      const verifiable = revalidating ? !!sessionId && initiallyQueued === false && !watchReviewHistory(ctx, true)() : canVerifyConsent;
+      const lacksContext = constrained && (!verifiable || !coverage?.complete) && automatic?.verdict === "allow";
       const decision = lacksContext ? null : automatic;
+      // This verdict is operation-specific. Never refresh a whole rule, even on
+      // a positive answer, and still consume the original live grant at commit.
+      if (recheck && decision?.verdict === "allow" && authorization === "in_scope" && !request.manualReview) return recheck;
       basis = needsConfirmation ? t.review.confirmationRequired : lacksContext ? t.review.contextRequired + (coverage?.detail ?? "")
         : analysis ? policyExplanation(analysis, decision, t) : enabled ? failure || t.review.invalid : t.decisionSourceAnalysisDisabled;
       const saveTurn = turnRead && coverage?.complete && current.kind === "human" && decision?.verdict === "allow" &&
@@ -393,7 +457,7 @@ export class ApprovalFlow {
           return true;
         } : undefined;
       const prompt = (note?: string) => inReviewTurn(dialog?.owner ?? owner, DIALOG, signal, async () => {
-        const stopped = preflight(needsConfirmation || current.kind === "auto" && decision?.verdict === "block");
+        const stopped = preflight(revalidating || needsConfirmation || current.kind === "auto" && decision?.verdict === "block");
         if (stopped) return stopped;
         if (!hasUI()) return this.noUI(request, "interactive");
         if (dialog) dialog.asked = true;
@@ -403,9 +467,9 @@ export class ApprovalFlow {
         const offerWorkflow = workflow && saveWorkflow && this.turnReadSources.get(workflow.turn) !== null && workflowLive();
         const answer = await this.askUser(request, analysis, decision, enabled, ctx, stale, signal,
           [hint, note].filter(Boolean).join("\n"),
-          offerWorkflow ? { ...workflow.evidence, project: workflow.root } : semantic?.storageError ? undefined : semantic,
+          offerWorkflow ? { ...workflow.evidence, project: workflow.root } : semantic?.storageError || revalidating ? undefined : semantic,
           turnRead && turnGrants()?.get(turnRead.key) !== null ? saveTurn : undefined,
-          offerWorkflow ? saveWorkflow : undefined);
+          offerWorkflow ? saveWorkflow : undefined, revalidating);
         if (answer.allowed && answer.commit && !signal?.aborted) {
           dispatch = Promise.withResolvers<void>();
           signal?.addEventListener("abort", release, { once: true });
@@ -511,8 +575,9 @@ export class ApprovalFlow {
     chatReview: ChatReview | undefined,
     onFailure: NonNullable<ReviewEvidence["onFailure"]>,
     coverage?: { complete: boolean; detail: string },
+    modelInvoker = this.deps.modelInvoker,
   ): Promise<RiskAnalysis | null> {
-    const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
+    const { config, contextGatherer, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) {
       onFailure("unavailable");
       return null;
@@ -595,6 +660,7 @@ export class ApprovalFlow {
     semantic?: RuleReview,
     saveTurn?: () => void,
     saveWorkflow?: (id?: string) => boolean,
+    oneShot = false,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t, rules } = this.deps;
     // A host notification failure must not change the result of a completed grant save.
@@ -606,7 +672,7 @@ export class ApprovalFlow {
       }
     };
     const taskLog = request.reviewLogs === true && semantic?.turnReads?.taskRead === true;
-    const remember = (!this.deps.explicitConsentReview || taskLog) && request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
+    const remember = !oneShot && (!this.deps.explicitConsentReview || taskLog) && request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
       !(config.mode === "auto" && requiresRiskReview(analysis));
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
@@ -712,16 +778,20 @@ export class ApprovalFlow {
           return this.revokedGrant(t.ruleStorageError).result;
         }
         if (saveWorkflow && typeof saved === "string") saveWorkflow(saved);
+        this.confirmScope(ctx, this.scopeKey(request.cwd, selector, semantic.scope, [form]));
         notify(t.ruleSaved(typeof saved === "string" ? saved : saved.rule.id), "info");
       } else if (remembered === "session") {
         for (const subject of request.grants) {
           allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
+          this.confirmScope(ctx, this.exactKey(request.toolName, request.cwd, subject));
         }
       } else if (remembered === "permanent" &&
           !allowList.rememberPermanent(request.toolName, request.grants, request.cwd)) {
         remembered = "none";
         logger.log(`${request.toolName}: permanent grant save failed`);
         notify(t.grantSaveFailed, "warning");
+      } else if (remembered === "permanent") {
+        for (const subject of request.grants) this.confirmScope(ctx, this.exactKey(request.toolName, request.cwd, subject));
       }
 
       if (activity && sessionId && ctx.hasUI && rules) {

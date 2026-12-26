@@ -6,6 +6,7 @@ import { EvalToolGate } from "../tools/eval-tool";
 import { FileToolGate } from "../tools/file-tool";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { makeHarness, run } from "../tools/gate-harness";
+import { testBranch } from "../testing/host";
 
 const command = { command: "curl https://example.invalid/status" };
 const cell = { language: "js", code: "Bun.spawn(['pwd'])" };
@@ -14,6 +15,12 @@ test("parallel requests wait for an explicit grant, even across host context obj
   for (const choice of ["sessionAllow", "permanentAllow", "onceAllow", "deny"] as const) {
     const h = makeHarness();
     h.deps.lifetimes = new SessionLifetimes();
+    const branch = testBranch();
+    branch.append();
+    h.ctx.sessionManager = { ...branch, getSessionId: () => "parallel", getBranch: () => [
+      { role: "user", content: "Check the service status." },
+    ] };
+    h.ctx.hasPendingMessages = () => false;
     h.selectResult = h.deps.t[choice];
     const requests = Array.from({ length: 3 }, () =>
       run(BashToolGate, { ...h, ctx: { ...h.ctx } }, command));
