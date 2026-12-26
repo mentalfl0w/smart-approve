@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { test } from "node:test";
 import { SessionLifetimes } from "../runtime/session";
+import { SessionContextGatherer } from "../models/context";
 import { testBranch, withTemporaryHome } from "../testing/host";
 import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, reasonOf, run } from "../tools/gate-harness";
 import type { RiskAnalysis } from "../types";
 import { SemanticRules } from "./semantic";
+import { inspectCommand } from "./semantic-scope";
 
 const ssh = (body: string) => `ssh ops@node-a.invalid '${body}'`;
 const ps = ssh("docker ps"), logs = ssh("journalctl -n 50");
@@ -19,10 +21,21 @@ function setup(home: string, mode: "auto" | "interactive" = "interactive", analy
   const rules = deps.rules = new SemanticRules(root);
   const life = deps.lifetimes = new SessionLifetimes(id => rules.expireWorkflows(id));
   const branch = testBranch();
-  ctx.sessionManager = { getSessionId: () => "s", ...branch };
+  deps.contextGatherer = new SessionContextGatherer();
+  ctx.sessionManager = { getSessionId: () => "s", ...branch, getBranch: () => {
+    const entries = [];
+    for (let id = branch.getLeafId(); id;) {
+      const entry = branch.getEntry(id);
+      if (!entry) break;
+      entries.unshift(entry);
+      id = entry.parentId;
+    }
+    return entries;
+  } };
   ctx.hasPendingMessages = () => false;
   life.input(ctx);
   branch.append();
+  Object.assign(branch.getEntry(branch.getLeafId()!)!.message, { content: "Inspect the service logs." });
   const delegated: unknown[] = [];
   const invoke = h.dispatch;
   h.dispatch = input => { delegated.push(input); return invoke(input); };
@@ -315,6 +328,41 @@ test("a legacy raw turn grant does not imply a remote count", () => withTemporar
     assert.ok((await send(ssh("docker logs " + flag + " web | wc -l"))).isError);
   }
   assert.equal(live()[0].uses, 1);
+}));
+
+test("a restored scope cannot override a prohibition or turn one confirmation into reusable consent", () => withTemporaryHome(async home => {
+  const { h, rules, send, t, live, calls } = setup(home);
+  const raw = ssh("docker logs --tail 50 web");
+  const { scope, turnReads } = inspectCommand(raw);
+  assert.ok(scope && turnReads && h.ctx.cwd);
+  rules.add("s", h.ctx.cwd, scope, h.deps.config.model, "Legacy", turnReads, h.ctx.cwd);
+
+  let authorization: RiskAnalysis["authorization"] = "prohibited";
+  h.deps.modelInvoker.analyze = async () => {
+    calls.analyze++;
+    return { risk: "low", authorization };
+  };
+  h.selectResult = t.onceAllow;
+  assert.ok((await send(raw)).isError);
+  assert.equal(calls.selectBodies.length, 0);
+  assert.equal(calls.delegate, 0);
+  assert.equal(live()[0].uses, 0);
+
+  authorization = "confirmation_required";
+  h.confirmResult = true;
+  assert.ok(!(await send(raw)).isError);
+  assert.equal(live()[0].uses, 0);
+  h.confirmResult = false;
+  h.selectResult = t.deny;
+  assert.ok((await send(raw)).isError);
+  assert.equal(calls.delegate, 1);
+
+  authorization = "in_scope";
+  assert.ok(!(await send(raw)).isError);
+  assert.equal(live()[0].uses, 1);
+  assert.equal(calls.analyze, 4);
+  assert.ok((await send(ssh("docker logs --tail 51 web"))).isError);
+  assert.equal(calls.delegate, 2);
 }));
 
 test("a disclosed turn grant covers bounded raw and count reads until revocation", () => withTemporaryHome(async home => {

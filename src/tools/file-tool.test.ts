@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProtectedPathMatcher } from "../analysis/paths";
+import { SessionLifetimes } from "../runtime/session";
+import { testBranch } from "../testing/host";
 import { FileToolGate } from "./file-tool";
 import { makeHarness } from "./gate-harness";
 
@@ -30,6 +32,33 @@ test("direct protected writes omit change bodies and skip history by default", a
   }
   assert.deepEqual(h.calls.session, []);
   assert.deepEqual(h.calls.permanent, []);
+});
+
+test("a mixed batch cannot hide or renew a stale path grant", async () => {
+  const h = makeHarness({ shareProtectedContent: true });
+  h.deps.lifetimes = new SessionLifetimes();
+  const branch = testBranch();
+  branch.append();
+  h.ctx.sessionManager = { ...branch, getSessionId: () => "batch" };
+  h.ctx.hasPendingMessages = () => false;
+  h.deps.allowList.unapproved = (_, subjects) => subjects.slice(1);
+  let reviews = 0;
+  h.deps.constraintReviewer = { analyze: async subject => {
+    reviews++;
+    assert.match(subject, /old\.txt/);
+    assert.match(subject, /new\.txt/);
+    return { risk: "low", authorization: reviews === 1 ? "prohibited" : "confirmation_required" };
+  } };
+  h.confirmResult = true;
+  const files = new FileToolGate(h.deps, new ProtectedPathMatcher(["old.txt", "new.txt"]));
+  const event = { toolName: "write", input: { paths: ["old.txt", "new.txt"], content: "changes" } };
+  assert.ok((await files.authorize(event, h.ctx))?.block);
+  assert.equal(h.calls.confirmBodies.length, 0);
+  assert.equal(await files.authorize(event, h.ctx), undefined);
+  assert.equal(reviews, 2);
+  assert.equal(h.calls.analyze, 0);
+  assert.equal(h.calls.confirmBodies.length, 1);
+  assert.deepEqual([h.calls.session, h.calls.permanent, h.calls.selectBodies], [[], [], []]);
 });
 
 test("sharing a requested change respects the independent history budget", async () => {

@@ -58,6 +58,8 @@ class SmartApprove {
     const lang = detectLang();
     const t = getI18n(lang);
     this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t, this.rules);
+    const constraintReviewer = new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs,
+      undefined, undefined, new NativeDecisionProtocol(true));
     const shared = {
       rules: this.rules,
       isEnabled: (ctx: ExtensionCtx) => this.modeManager.enabled(sessionIdOf(ctx)),
@@ -67,6 +69,7 @@ class SmartApprove {
       reviewSettingsSignal: () => this.configStore.reviewSignal,
       contextGatherer: new SessionContextGatherer(this.logger),
       modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
+      constraintReviewer,
       policy: new AutoDecisionPolicy(this.configStore.config),
       logger: this.logger,
       lang,
@@ -79,7 +82,7 @@ class SmartApprove {
       const consent = {
         ...shared,
         explicitConsentReview: true,
-        modelInvoker: new ModelInvoker(this.logger, shared.config.analysisTimeoutMs, undefined, undefined, new NativeDecisionProtocol(true)),
+        modelInvoker: constraintReviewer,
       };
       this.consentBashGate = new BashToolGate(consent);
       this.consentEvalGate = new EvalToolGate(consent);

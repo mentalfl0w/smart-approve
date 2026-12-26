@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { test } from "node:test";
 import { SessionLifetimes } from "../runtime/session";
+import { SessionContextGatherer } from "../models/context";
 import { testBranch, withTemporaryHome } from "../testing/host";
 import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, reasonOf, run } from "../tools/gate-harness";
@@ -20,12 +21,15 @@ function setup(home: string, headless = false, initial = "Investigate web.") {
   const rules = deps.rules = new SemanticRules(ctx.cwd);
   const life = deps.lifetimes = new SessionLifetimes((id, keep) => rules.expireWorkflows(id, keep));
   const branch = testBranch();
-  ctx.sessionManager = { getSessionId: () => "s", ...branch };
+  const history: { role: string; content: string }[] = [];
+  deps.contextGatherer = new SessionContextGatherer();
+  ctx.sessionManager = { getSessionId: () => "s", ...branch, getBranch: () => history };
   ctx.hasPendingMessages = () => false;
   function append(role: string, text: string) {
     branch.append(role);
     const content = [{ type: "text", text }];
     Object.assign(branch.getEntry(branch.getLeafId()!)!.message, { content, attribution: role });
+    history.push({ role, content: text });
   }
   function user(text: string) {
     life.input(ctx);
@@ -84,7 +88,7 @@ test("a cap narrows a scope without broadening exact grants", () => withTemporar
     const exact = key === "exactSession";
     assert.equal(!!(await send(logs(20))).isError, exact);
     assert.equal(calls.selectBodies.length - menus, exact ? 1 : 0);
-    assert.equal(calls.analyze, exact ? 2 : 1);
+    assert.equal(calls.analyze, 2);
     assert.equal(calls.delegate, exact ? 2 : 3);
   }
 }));
@@ -154,7 +158,7 @@ test("neutral instructions preserve the scope and a smaller cap can only tighten
   await blocked("docker logs web");
   await blocked("journalctl --lines=30");
   assert.ok(!(await send(logs(10))).isError);
-  assert.equal(calls.analyze, 1);
+  assert.equal(calls.analyze, 5);
 }));
 
 test("a queued correction freezes old permissions without creating a withdrawal counter", () => withTemporaryHome(async home => {

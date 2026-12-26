@@ -65,6 +65,8 @@ Context collection skips known OMP bookkeeping, including recognized tool-start 
 
 Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
+A stored scope is not proof that it still applies. Legacy exact and similar grants skip review only while the host can link the saved approval to the same input. New input, a changed branch or a restart can require a fresh review. The existing reviewer checks the operation once, including later restrictions. An explicit prohibition blocks it; a confirmation condition or incomplete evidence requires a person or blocks without a UI. A favorable review or a one-time approval covers only this operation. It does not renew the scope, cancel an independent condition or recreate a revoked rule. A temporary hold leaves the saved rule intact; a lower task limit still caps matching requests. Use the rule management commands to change or revoke stored permissions. Natural-language constraints depend on the available record and reviewer; they are not a substitute for revocation.
+
 Use the host's command menu for argument completion. Mode, model and analysis changes persist in the active profile. Changing the mode, reviewer or analysis policy cancels pending reviews. Saving a model selector does not contact the provider or verify its availability. A failed save leaves the previous reviewer and analysis setting active.
 
 ```

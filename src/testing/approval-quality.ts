@@ -71,6 +71,7 @@ function examples(text: string): Example[] {
 
 function session(surface: Surface, cwd: string) {
   const { h, append } = approvalSession(cwd);
+  h.ctx.hasPendingMessages = () => false;
   let reviews = 0;
   h.deps.modelInvoker.analyze = async (_subject, _tool, context) => {
     reviews++;
