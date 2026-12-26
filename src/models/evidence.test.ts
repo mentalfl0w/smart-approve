@@ -67,6 +67,15 @@ test("unrecognized or malformed custom markers remain boundaries", () => {
   }
 });
 
+test("Pi initial system sections are not assistant gaps or reviewer input", () => {
+  const system = { type: "message", message: { role: "system", content: "", sections: { tools: "PRIVATE" } } };
+  const context = gather([{ type: "model_change" }, system, user, plan, user]);
+  assert.equal(context.truncated, undefined);
+  assert.deepEqual(context, ["yes", { assistant: plan.content }, "yes"]);
+  assert.deepEqual(gather([plan, system, user]).gaps, ["reference"]);
+  assert.deepEqual(gather([{ ...system, message: { ...system.message, content: "changed" } }, user]).gaps, ["reference"]);
+});
+
 test("activation is harmless at startup, not a bridge to a previous session", () => {
   const activation = { type: "custom", customType: "session_activation" };
   assert.equal(gather([{ type: "model_change", role: "default" }, activation, user]).truncated, undefined);

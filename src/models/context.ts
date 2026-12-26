@@ -77,6 +77,11 @@ function metadata(entry: unknown): boolean {
 }
 
 function startupRecord(entry: unknown): boolean {
+  // Pi records the initial system prompt as a section diff. At the root
+  // there is no prior proposal to hide. Never bridge a mid-dialogue change.
+  const message = messageAt(entry);
+  if (message?.role === "system" && message.content === "" && "sections" in message &&
+      message.sections && typeof message.sections === "object" && !Array.isArray(message.sections)) return true;
   if (!entry || typeof entry !== "object" || !("type" in entry) || entry.type !== "custom" ||
       !("customType" in entry) || "message" in entry || "content" in entry) return false;
   return entry.customType === "date-cwd-reminder" || entry.customType === "committed-head" ||
