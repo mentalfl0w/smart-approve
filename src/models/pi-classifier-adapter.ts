@@ -41,7 +41,7 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
       const timeoutMs = deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
       if (signal?.aborted || (timeoutMs !== undefined && timeoutMs <= 0)) return { matched: true, analysis: null };
       const request = { state: this.protocol.state(input), questions: this.protocol.questions(t) };
-      if (input.evidence?.implicitFullContext && !fitsChoiceContext(model, request)) {
+      if (input.evidence?.modelCapacityContext && !fitsChoiceContext(model, request)) {
         this.logger.log("Pi classifier capacity is unknown or insufficient for full history");
         return { matched: true, analysis: null, failure: "unavailable" };
       }

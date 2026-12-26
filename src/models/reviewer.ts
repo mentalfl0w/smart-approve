@@ -18,7 +18,7 @@ export interface ReviewEvidence {
   targets: string[];
   contentTruncated?: boolean;
   contextStatus: string;
-  implicitFullContext?: boolean;
+  modelCapacityContext?: boolean;
   onFailure?: (reason: "timeout" | "unavailable" | "invalid" | "error") => void;
 }
 
@@ -68,7 +68,7 @@ export class ModelInvoker {
       return null;
     }
     const input = { subject, tool, contextSection, evidence };
-    if (evidence?.implicitFullContext && contextSection.gaps?.includes("budget")) {
+    if (evidence?.modelCapacityContext && contextSection.gaps?.includes("budget")) {
       evidence.onFailure?.("unavailable");
       return null;
     }
@@ -89,8 +89,8 @@ export class ModelInvoker {
         if (omp.matched) { failure = omp.failure ?? "unavailable"; return omp.analysis; }
         if (requestSignal.aborted) return null;
         const prompt = chatPrompt(this.protocol, input, t, review);
-        const chatModel = live ?? (evidence?.implicitFullContext ? resolveChat(ctx, spec) : undefined);
-        if (evidence?.implicitFullContext && !chatFitsFullContext(chatModel, prompt)) {
+        const chatModel = live ?? (evidence?.modelCapacityContext ? resolveChat(ctx, spec) : undefined);
+        if (evidence?.modelCapacityContext && !chatFitsFullContext(chatModel, prompt)) {
           this.logger.log("Chat model capacity is unknown or insufficient for full history");
           return null;
         }

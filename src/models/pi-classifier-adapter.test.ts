@@ -44,14 +44,14 @@ test("Pi classifier adapter maps registered classifier answers", async () => {
   );
 });
 
-test("Pi classifier does not send implicit full history without a verifiable capacity", async () => {
+test("Pi classifier does not send model-capacity history without a verifiable capacity", async () => {
   let sent = false;
   const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(), silentLogger);
   const registry = {
     getModelOfType: () => ({ id: "jev-latest" }),
     classify: async () => { sent = true; return {}; },
   };
-  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true } };
+  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true } };
   assert.deepEqual(await adapter.tryAnalyze(registry, "typesafe/jev-latest", full, translations),
     { matched: true, analysis: null, failure: "unavailable" });
   assert.equal(sent, false);
@@ -61,7 +61,7 @@ test("Pi classifier accepts full state with a declared window and no generative 
   const protocol = new NativeDecisionProtocol(true);
   const adapter = new PiClassifierDecisionAdapter(protocol, silentLogger);
   const full = { ...input, contextSection: ["资料".repeat(2000) + "必须先问我"], evidence: {
-    cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true,
+    cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true,
   } };
   const expected = { state: protocol.state(full), questions: protocol.questions(translations) };
   const need = Buffer.byteLength(JSON.stringify(expected), "utf8") + 1024 + 512;

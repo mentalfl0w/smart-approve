@@ -49,9 +49,9 @@ test("sharing a requested change respects the independent history budget", async
   }
 });
 
-test("implicit full history reaches permitted file review, but privacy still withholds it", async () => {
+test("model-capacity history reaches permitted file review, but privacy still withholds it", async () => {
   for (const sharing of [false, true]) {
-    const h = makeHarness({ shareProtectedContent: sharing, contextMaxChars: Number.MAX_SAFE_INTEGER, contextMaxCharsImplicit: true });
+    const h = makeHarness({ shareProtectedContent: sharing, contextMaxChars: Number.MAX_SAFE_INTEGER, contextUsesModelCapacity: true });
     const text = "history ".repeat(600);
     h.ctx.sessionManager = { getBranch: () => [{ type: "message", message: { role: "user", content: text } }] } as typeof h.ctx.sessionManager;
     h.deps.contextGatherer = new SessionContextGatherer();
@@ -59,7 +59,7 @@ test("implicit full history reaches permitted file review, but privacy still wit
     let implicit = false;
     h.deps.modelInvoker.analyze = async (_subject, _tool, context, _t, _model, _signal, _ctx, _review, evidence) => {
       seen = context.join("");
-      implicit = evidence?.implicitFullContext === true;
+      implicit = evidence?.modelCapacityContext === true;
       return null;
     };
     const gate = new FileToolGate(h.deps, new ProtectedPathMatcher());

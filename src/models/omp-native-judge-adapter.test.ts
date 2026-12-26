@@ -58,7 +58,7 @@ test("OMP native judge reuses registry credentials and preserves high risk", asy
   });
 });
 
-test("OMP native judge does not send implicit full history without a verifiable capacity", async () => {
+test("OMP native judge does not send model-capacity history without a verifiable capacity", async () => {
   const model = { ...getBundledModel("openrouter", "~typesafe/jev-latest"), contextWindow: 1024 };
   let sent = false;
   const registry: HostModelRegistry = {
@@ -70,7 +70,7 @@ test("OMP native judge does not send implicit full history without a verifiable 
     async () => ({ isJudgmentApi: () => true, createNativeJudge: () => ({
       judge: async () => { sent = true; return { answers: {} }; },
     }) }));
-  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true } };
+  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true } };
   assert.deepEqual(await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, full, translations),
     { matched: true, analysis: null, failure: "unavailable" });
   assert.equal(sent, false);
@@ -87,7 +87,7 @@ test("a bundled typed judge can review full history even when maxTokens equals t
         return { answers: { risk: { type: "choice", choice: "low" }, authorization: { type: "choice", choice: "in_scope" } } };
       },
     }) }));
-  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true } };
+  const full = { ...input, evidence: { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true } };
   assert.deepEqual(await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, full, translations),
     { matched: true, analysis: { risk: "low", authorization: "in_scope" } });
   assert.match(JSON.stringify(received), /userRequests/);

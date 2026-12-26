@@ -549,7 +549,7 @@ export class ApprovalFlow {
             .flatMap(write => write.paths) ?? [],
           contentTruncated: request.contentTruncated,
           contextStatus,
-          implicitFullContext: config.contextMaxCharsImplicit === true && request.includeContext !== false,
+          modelCapacityContext: config.contextUsesModelCapacity === true && request.includeContext !== false,
           onFailure,
         },
       );

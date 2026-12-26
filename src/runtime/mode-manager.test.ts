@@ -79,7 +79,7 @@ test("status reports enabled protection surfaces without legacy Hub coverage", (
   assert.match(status, /eval-scope: current cell only/);
   assert.doesNotMatch(status, /autoFallback/);
   assert.match(status, /model: @tiny/);
-  assert.match(status, /contextMaxChars: full \(model capacity permitting\)/);
+  assert.match(status, /contextMaxChars: 3000/);
   assert.match(status, /shareProtectedContent: false/);
   assert.ok(status.includes(path.join(dir, "smart-approve.json")));
   assert.match(status, /autoInHeadless: false \(valid model verdicts only/);

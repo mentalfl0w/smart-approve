@@ -42,7 +42,7 @@ function currentChatModel() {
   };
 }
 
-test("implicit full history never sends a budget-truncated gather result", async () => {
+test("model-capacity history never sends a budget-truncated gather result", async () => {
   let calls = 0;
   let reason = "";
   const registry: HostModelRegistry = { getModelOfType: () => { calls++; return {}; } };
@@ -51,7 +51,7 @@ test("implicit full history never sends a budget-truncated gather result", async
   const invoker = new ModelInvoker({ log() {} }, 1000);
   const result = await invoker.analyze("subject", "bash", context, translations, "test/model", undefined,
     contextWithRegistry(registry), undefined, {
-      cwd: "/", behaviors: [], targets: [], contextStatus: "truncated", implicitFullContext: true,
+      cwd: "/", behaviors: [], targets: [], contextStatus: "truncated", modelCapacityContext: true,
       onFailure: value => { reason = value; },
     });
   assert.equal(result, null);
@@ -71,7 +71,7 @@ test("full-history chat capacity gates dispatch and preserves all eligible text"
         content: [{ type: "text", text: JSON.stringify({ risk: "low", authorization: "in_scope" }) }] };
     },
   };
-  const evidence = { cwd: "/", behaviors: [], targets: [], contextStatus: "available", implicitFullContext: true };
+  const evidence = { cwd: "/", behaviors: [], targets: [], contextStatus: "available", modelCapacityContext: true };
   const invoker = new ModelInvoker({ log() {} }, 1000);
   const history = ["x".repeat(4000)];
   assert.equal(await invoker.analyze("subject", "bash", history, translations, "example/chat", undefined,

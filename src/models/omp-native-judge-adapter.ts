@@ -106,7 +106,7 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     }
     const request = { state: this.protocol.state(input), questions: this.protocol.questions(t) };
     // Native judges answer two typed choices, not a free-form completion.
-    if (input.evidence?.implicitFullContext && !fitsChoiceContext(model, { model: model.id, ...request })) {
+    if (input.evidence?.modelCapacityContext && !fitsChoiceContext(model, { model: model.id, ...request })) {
       this.logger.log("OMP native judge capacity is unknown or insufficient for full history");
       return { matched: true, analysis: null, failure: "unavailable" };
     }

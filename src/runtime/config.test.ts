@@ -33,22 +33,45 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
   }
 });
 
-test("omitted history budget is full, while explicit old limits survive settings round trips", t => {
+test("omitted history budget stays limited; explicit model capacity and numeric limits survive saves", t => {
   const load = profile(t);
+  const missing = load();
+  assert.equal(missing.config.contextMaxChars, 3000);
   const implicit = load("{}");
-  assert.equal(implicit.config.contextMaxChars, Number.MAX_SAFE_INTEGER);
-  assert.equal(implicit.config.contextMaxCharsImplicit, true);
+  assert.equal(implicit.config.contextMaxChars, 3000);
+  assert.equal(implicit.config.contextUsesModelCapacity, false);
   assert.ok(implicit.persist({ mode: "auto" }));
-  assert.equal(load().config.contextMaxCharsImplicit, true);
+  assert.equal(load().config.contextMaxChars, 3000);
+  assert.ok(implicit.setContextBudget("model"));
+  assert.equal(load().config.contextMaxChars, Number.MAX_SAFE_INTEGER);
+  assert.equal(load().config.contextUsesModelCapacity, true);
+  assert.ok(implicit.persist({ mode: "interactive" }));
+  assert.equal(load().config.contextUsesModelCapacity, true);
+  assert.ok(implicit.setContextBudget(3000));
+  assert.equal(load().config.contextMaxChars, 3000);
+  assert.equal(load().wasConfigured("contextMaxChars"), true);
   for (const limit of [0, 3000, 2_147_483_647]) {
     const store = load(JSON.stringify({ contextMaxChars: limit }));
     assert.equal(store.config.contextMaxChars, limit);
-    assert.equal(store.config.contextMaxCharsImplicit, false);
+    assert.equal(store.config.contextUsesModelCapacity, false);
     assert.ok(store.persist({ mode: "auto" }));
     const reloaded = load();
     assert.equal(reloaded.config.contextMaxChars, limit);
-    assert.equal(reloaded.config.contextMaxCharsImplicit, false);
+    assert.equal(reloaded.config.contextUsesModelCapacity, false);
   }
+});
+
+test("a stale budget choice cannot overwrite another process's newer choice", t => {
+  const load = profile(t);
+  const stale = load("{}");
+  const other = load();
+  assert.ok(other.setContextBudget(3000));
+  assert.equal(stale.setContextBudget("model"), false);
+  assert.equal(load().config.contextMaxChars, 3000);
+  assert.equal(stale.config.contextMaxChars, 3000);
+  const fresh = load();
+  assert.ok(fresh.setContextBudget("model"));
+  assert.equal(load().config.contextUsesModelCapacity, true);
 });
 
 test("invalid legacy history limits cannot silently enable external review on upgrade", t => {
