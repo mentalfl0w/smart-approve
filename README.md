@@ -547,7 +547,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total excerpt budget. Newest user requests first, up to 1,000 characters each. Up to two immediately preceding assistant proposals (400 characters each) travel with their replies before older requests. Zero skips history. |
+| `contextMaxChars` | `3000` | Total history budget. User text takes priority over assistant references. Zero skips history. Missing text, non-text evidence or an unresolved reference can prevent automatic consent on later reviews of the same branch. Clearing the view or compacting history does not establish permission. |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 

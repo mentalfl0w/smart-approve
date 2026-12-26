@@ -57,6 +57,7 @@ export interface I18nLang {
     unclear: string; incomplete: string; truncated: string; missingDetail: string;
     high: string; threshold: string; outside: string; veto: string; lowImpact: string; inScope: string;
     confirmationRequired: string; prohibited: string; contextRequired: string;
+    contextGaps: Record<"user" | "reference" | "nonText" | "origin" | "budget" | "withheld" | "disabled" | "unavailable", string>;
     policy: string; history: string; empty: string; allowed: string; blocked: string;
     grant: string; human: string; automatic: string; interactive: string;
   };
@@ -254,6 +255,10 @@ const I18N: Record<Lang, I18nLang> = {
       high: "风险高，需人工确认；无界面时阻止。", threshold: "风险达到自动阻止阈值。", outside: "操作超出用户授权范围。",
       confirmationRequired: "用户要求执行前确认。", prohibited: "用户明确禁止本次操作或其中一项实际影响。",
       contextRequired: "无法完整读取本次审核所需的用户上下文；不自动放行。",
+      contextGaps: {
+        user: "用户原文不完整", reference: "助手引用不完整", nonText: "含非文本内容", origin: "消息来源无法核实",
+        budget: "超过 contextMaxChars", withheld: "隐私设置隐藏了上下文", disabled: "已禁用上下文", unavailable: "没有可用的用户历史",
+      },
       veto: "模型明确否决。", lowImpact: "授权不明确，但静态检查确认影响有限，且模型判定为低风险。", inScope: "操作在授权范围内，风险低于阻止阈值。",
       policy: "策略依据", history: "本会话最近的审批（最新在前）", empty: "本会话暂无审批记录。",
       allowed: "允许", blocked: "阻止", grant: "复用已有授权", human: "人工决定", automatic: "自动裁决", interactive: "交互模式需人工确认。",
@@ -452,6 +457,10 @@ const I18N: Record<Lang, I18nLang> = {
       high: "High risk requires confirmation; block without a UI.", threshold: "Risk meets the configured block threshold.", outside: "Outside the user's authorization.",
       confirmationRequired: "The user requires confirmation before execution.", prohibited: "The user expressly forbids this operation or one of its actual effects.",
       contextRequired: "Complete user context for this review is unavailable; automatic approval is not allowed.",
+      contextGaps: {
+        user: "missing user text", reference: "incomplete assistant reference", nonText: "non-text content", origin: "unverified message origin",
+        budget: "contextMaxChars exceeded", withheld: "history withheld for privacy", disabled: "history disabled", unavailable: "no usable user history",
+      },
       veto: "Explicit model veto.", lowImpact: "Authorization unclear, but static checks limit the impact and the model rated risk low.", inScope: "In scope and below the risk threshold.",
       policy: "Policy", history: "Recent reviews in this session (newest first)", empty: "No reviews in this session.",
       allowed: "Allowed", blocked: "Blocked", grant: "Existing grant", human: "Operator decision", automatic: "Automatic decision", interactive: "Interactive mode requires confirmation.",
