@@ -32,7 +32,7 @@ test("a follow-up takes priority even when the original task fills the budget", 
   assert.deepEqual(gatherer.gather(ctx, 4), ["stop"]);
   assert.deepEqual(gatherer.gather(ctx, 7), ["xxx", "stop"]);
   const excerpts = gatherer.gather(ctx, 1007)!;
-  assert.equal(String(excerpts[0]).length, 1000);
+  assert.equal(String(excerpts[0]).length, 1003);
   assert.deepEqual(excerpts.slice(1), ["stop"]);
 });
 
@@ -60,8 +60,9 @@ test("ignore empty messages, reject unscoped history and retain a long correctio
   const active = { sessionManager: { getBranch: () => entries } } as ExtensionCtx;
   assert.deepEqual(gatherer.gather(active, 30), ["task", "task"]);
   entries.push({ role: "user", content: "context ".repeat(250) + "cancel" });
-  const latest = String(gatherer.gather(active, 30)[0]);
-  assert.equal(latest.length, 30);
+  const context = gatherer.gather(active, 30);
+  const latest = String(context.at(-1));
+  assert.equal(context.join("").length, 30);
   assert.match(latest, /^context .*\n…\n.*cancel$/);
 });
 
@@ -92,7 +93,7 @@ test("pair at source and omit tool inputs, outputs and failed proposals", () => 
     [{ assistant: "plan" }, "yes", "stop"]);
 });
 
-test("only the last two completed proposals explain replies, never synthetic instructions", () => {
+test("all completed proposals within budget explain replies, never synthetic instructions", () => {
   const branch = [
     { role: "user", content: "work on a copy" },
     { role: "user", synthetic: true, content: "publish" },
@@ -109,22 +110,22 @@ test("only the last two completed proposals explain replies, never synthetic ins
   const ctx = { sessionManager: { getBranch: () => branch } } as unknown as ExtensionCtx;
   const g = new SessionContextGatherer();
   assert.deepEqual(g.gather(ctx, 3000), [
-    "work on a copy", "yes", { assistant: "delete original?" }, "no", "continue",
+    "work on a copy", { assistant: "read source?" }, "yes", { assistant: "delete original?" }, "no", "continue",
     { assistant: "test copy?" }, "go ahead",
   ]);
   assert.deepEqual(g.gather(ctx, 8), ["go ahead"]);
 });
 
-test("latest reply and proposal take precedence over older requests within the budget", () => {
+test("user restrictions take precedence over assistant references within the budget", () => {
   const ctx = { sessionManager: { getBranch: () => [
     { role: "user", content: "older request consumes the budget" },
     { role: "assistant", stopReason: "stop", content: "delete tests?" },
     { role: "user", content: "no" },
   ] } } as unknown as ExtensionCtx;
   const context = new SessionContextGatherer().gather(ctx, 15);
-  assert.deepEqual(context, [{ assistant: "delete tests?" }, "no",]);
   assert.equal(context.truncated, true);
-  assert.equal(JSON.stringify(context), '[{"assistant":"delete tests?"},"no"]');
+  assert.ok(context.gaps?.includes("reference"));
+  assert.deepEqual(context, ["older request", "no"]);
 });
 
 test("context marks actual excerpts, but not complete input, as truncated", () => {
