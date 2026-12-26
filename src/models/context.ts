@@ -38,13 +38,9 @@ function extractMessageText(msg: unknown): string | null {
 
 type Message = SessionMessage & { stopReason?: string; source?: unknown };
 type Gap = "user" | "reference" | "nonText" | "origin" | "budget";
-type Reference = { index: number; id?: string; origin: "history" | "interactive" | "rpc" | "assistant" };
-
-// The local index refers to the active branch snapshot, never to a future authorization.
 export type ReviewContext = (string | { assistant: string })[] & {
   readonly truncated?: boolean;
   readonly gaps?: readonly Gap[];
-  readonly references?: readonly Reference[];
 };
 
 function messageAt(entry: unknown): Message | undefined {
@@ -59,7 +55,8 @@ const bookkeeping = { model_usage: true, model_change: true, thinking_level_chan
 function metadata(entry: unknown): boolean {
   return !!entry && typeof entry === "object" && "type" in entry && typeof entry.type === "string" &&
     Object.hasOwn(bookkeeping, entry.type) && !("message" in entry) && !("content" in entry) &&
-    (entry.type === "model_change" || !("role" in entry));
+    // Both selection and usage records can carry a model role such as "tiny".
+    (entry.type === "model_change" || entry.type === "model_usage" || !("role" in entry));
 }
 
 export class SessionContextGatherer {
@@ -72,11 +69,10 @@ export class SessionContextGatherer {
       const branch = ctx.sessionManager?.getBranch?.();
       if (!Array.isArray(branch)) return [];
       const turns: ReviewContext = [];
-      const references: Reference[] = [];
       const gaps = new Set<Gap>();
-      const candidates: { text: string; ref: Reference; limit: number }[] = [];
-      function add(message: Message, index: number, origin: Reference["origin"]) {
-        const assistant = origin === "assistant";
+      const candidates: { text: string; assistant: boolean; limit: number }[] = [];
+      function add(message: Message) {
+        const assistant = message.role === "assistant";
         const missing = assistant ? "reference" : "user";
         const content = message.content;
         if (typeof content !== "string" && (!Array.isArray(content) || content.some(block =>
@@ -88,13 +84,21 @@ export class SessionContextGatherer {
         const full = stripAnsi(raw).trim();
         if (!full || full !== raw.trim()) gaps.add(missing);
         if (!full) return false;
-        const entry = branch![index];
-        const id = entry && typeof entry === "object" && "id" in entry && typeof entry.id === "string" ? entry.id : undefined;
-        candidates.push({ text: full, ref: { index, id, origin }, limit: 0 });
+        candidates.push({ text: full, assistant, limit: 0 });
         return true;
       }
       for (let i = branch.length - 1; i >= 0; i--) {
-        const message = messageAt(branch[i]);
+        // A surviving leaf does not prove that a pruned ancestor was harmless.
+        // Some hosts expose raw messages without links; check links when present.
+        const entry = branch[i];
+        if (entry && typeof entry === "object" && "parentId" in entry) {
+          const parent = branch[i - 1];
+          if (i === 0 ? entry.parentId !== null : !parent || typeof parent !== "object" ||
+              !("id" in parent) || typeof parent.id !== "string" || parent.id !== entry.parentId) gaps.add("user");
+        }
+        const message = messageAt(entry);
+        if (entry && typeof entry === "object" && "type" in entry && entry.type === "message" &&
+            (!("message" in entry) || !message?.role)) gaps.add("user");
         if (message?.role !== "user") continue;
         const origin = userOrigin(message);
         if (origin === "excluded") continue;
@@ -102,7 +106,7 @@ export class SessionContextGatherer {
           gaps.add("origin");
           continue;
         }
-        if (!add(message, i, origin)) continue;
+        if (!add(message)) continue;
         let p = i - 1;
         while (p >= 0 && metadata(branch[p])) p--;
         if (p < 0) continue;
@@ -126,13 +130,13 @@ export class SessionContextGatherer {
           gaps.add("reference");
           continue;
         }
-        add(previous, p, "assistant");
+        add(previous);
       }
       // Share the budget among users before spending any on assistant references.
       // Redistribute unused shares from short turns, so a single paste cannot evict
       // an earlier short prohibition. Preserve newest-first order for ties.
       for (const assistant of [false, true]) {
-        const group = candidates.filter(c => (c.ref.origin === "assistant") === assistant);
+        const group = candidates.filter(c => c.assistant === assistant);
         const total = group.reduce((sum, c) => sum + c.text.length, 0);
         if (total <= remaining) {
           for (const c of group) c.limit = c.text.length;
@@ -152,13 +156,11 @@ export class SessionContextGatherer {
           remaining -= c.limit;
         }
       }
-      for (const { text, ref, limit } of candidates) {
+      for (const { text, assistant, limit } of candidates) {
         if (!limit) continue;
         const value = excerpt(text, limit);
-        turns.push(ref.origin === "assistant" ? { assistant: value } : value);
-        references.push(ref);
+        turns.push(assistant ? { assistant: value } : value);
       }
-      Object.defineProperty(turns, "references", { value: references.reverse() });
       if (gaps.size) Object.defineProperties(turns, {
         truncated: { value: true }, gaps: { value: [...gaps] },
       });

@@ -31,5 +31,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: bun test src
       - if: runner.os != 'macOS'
-        run: bun test src/approval/workflow-pair.test.ts src/approval/log-restrictions.test.ts
+        run: >-
+          bun test src/approval/workflow-pair.test.ts src/approval/log-restrictions.test.ts
+          src/models/context.test.ts src/models/evidence.test.ts src/approval/diagnostic-limits.test.ts
       - run: npm run check:package
