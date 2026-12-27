@@ -40,6 +40,16 @@ test("inspection only stops the script before a remembered decision, model or me
   }
 });
 
+test("restored history with uncertain provenance still restricts remembered execution", async () => {
+  for (const source of [{ historyRewriteAt: 1 }, { source: "unknown" }, { source: "extension" }]) {
+    const s = setup();
+    s.branch.append("user");
+    Object.assign(s.branch.getEntry(s.branch.getLeafId()!)!.message, source, { content: verify });
+    assert.deepEqual((await s.run(helper)).details, { blocked: true, reason: "missing-fact", missing: "script" });
+    assert.equal(s.calls.delegate, 0);
+  }
+});
+
 test("a script condition needs execution evidence even after a claim or identical call", async () => {
   const s = setup();
   s.user("Investigate web.");

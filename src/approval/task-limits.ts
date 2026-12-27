@@ -1,4 +1,5 @@
 import type { SessionMessage } from "../types";
+import { userOrigin } from "../runtime/message-origin";
 import { logLimit } from "./log-limit";
 
 export type TaskDirective = {
@@ -10,8 +11,12 @@ export type TaskDirective = {
 };
 
 export function userText(message: SessionMessage): string | undefined {
-  if (message.role !== "user" || message.synthetic || message.parentIrc ||
-      (message.attribution !== undefined && message.attribution !== "user")) return;
+  const origin = userOrigin(message);
+  if (origin === "excluded" || origin === "unknown") return;
+  return directiveText(message);
+}
+
+function directiveText(message: SessionMessage): string | undefined {
   const body = message.content;
   const text = typeof body === "string" ? body :
     Array.isArray(body) && body.every(part => part?.type === "text" && typeof part.text === "string")
@@ -21,7 +26,11 @@ export function userText(message: SessionMessage): string | undefined {
 
 /** Text can narrow an existing permission. It never supplies one. */
 export function taskDirective(message: SessionMessage): TaskDirective | undefined {
-  const text = userText(message);
+  // A rewritten or unrecognized source can still impose a ceiling. Only userText
+  // may satisfy a live input match; history never creates a restart or read grant.
+  if (message.role !== "user" || message.synthetic || message.parentIrc ||
+      (message.attribution !== undefined && message.attribution !== "user")) return;
+  const text = directiveText(message);
   if (!text) return;
   // Preserve spelling and case of the account, host and container. Require a
   // complete sentence, including the target, for a one-use ceiling.

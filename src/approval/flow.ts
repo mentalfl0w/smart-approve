@@ -336,7 +336,7 @@ export class ApprovalFlow {
       const advice = semantic && initialMode === "interactive" ? {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
       } : undefined;
-      const coverage = trial ? { complete: false } : undefined;
+      const coverage = trial ? { complete: false, detail: "" } : undefined;
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice, reason => {
         failure = t.review[reason];
       }, coverage) : null;
@@ -364,7 +364,7 @@ export class ApprovalFlow {
       const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, request.lowImpact === true);
       const lacksContext = trial && (!canVerifyConsent || !coverage?.complete) && automatic?.verdict === "allow";
       const decision = lacksContext ? null : automatic;
-      basis = needsConfirmation ? t.review.confirmationRequired : lacksContext ? t.review.contextRequired
+      basis = needsConfirmation ? t.review.confirmationRequired : lacksContext ? t.review.contextRequired + (coverage?.detail ?? "")
         : analysis ? policyExplanation(analysis, decision, t) : enabled ? failure || t.review.invalid : t.decisionSourceAnalysisDisabled;
       const saveTurn = turnRead && coverage?.complete && current.kind === "human" && decision?.verdict === "allow" &&
         analysis?.authorization === "in_scope" && analysis.risk === "low" && turnGrants()?.get(turnRead.key) !== null
@@ -425,6 +425,7 @@ export class ApprovalFlow {
       const note = `${t.review.policy}: ${basis}`;
       if (!decision) {
         if (current.askOnMissing) return prompt(enabled ? note : undefined);
+        if (lacksContext || needsConfirmation) return this.block(request, "no-ui", t.blockedNoUI, note);
         return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, `${t.decisionSourceNoVerdictNoUI}\n${note}`);
       }
       if (decision.verdict === "block" && (current.askOnDeny || (hasUI() && requiresRiskReview(analysis)))) {
@@ -509,7 +510,7 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined,
     chatReview: ChatReview | undefined,
     onFailure: NonNullable<ReviewEvidence["onFailure"]>,
-    coverage?: { complete: boolean },
+    coverage?: { complete: boolean; detail: string },
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) {
@@ -524,7 +525,12 @@ export class ApprovalFlow {
         : [];
       const contextStatus = request.includeContext === false ? "withheld" : config.contextMaxChars <= 0 ? "disabled"
         : !contextSection.length ? "unavailable" : contextSection.truncated ? "truncated" : "available";
-      if (coverage) coverage.complete = contextStatus === "available";
+      if (coverage) {
+        coverage.complete = contextStatus === "available";
+        const labels = t.review.contextGaps;
+        const gaps = contextSection.gaps ?? (contextStatus === "available" || contextStatus === "truncated" ? [] : [contextStatus] as const);
+        if (gaps.length) coverage.detail = ` (${gaps.map(gap => labels[gap]).join(", ")})`;
+      }
       logger.log(
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
