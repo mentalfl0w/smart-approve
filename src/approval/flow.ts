@@ -1,4 +1,4 @@
-import type { ReviewContext } from "../models/context";
+import type { EvidenceRequest, ReviewContext } from "../models/context";
 import { isAbsolute, relative, sep } from "node:path";
 /**
  * Smart Approve — shared approval decision flow.
@@ -37,7 +37,13 @@ import { confirmWithRemember, formatReviewBody } from "./dialog";
 export type AllowListLike = Pick<AllowList, "unapproved" | "rememberSession" | "rememberPermanent">;
 
 export interface ContextGathererLike {
-  gather(ctx: ExtensionCtx, maxChars: number): ReviewContext;
+  gather(ctx: ExtensionCtx, maxChars: number, request?: EvidenceRequest): ReviewContext;
+}
+
+interface Coverage {
+  complete: boolean;
+  detail: string;
+  context?: ReviewContext;
 }
 
 export interface ModelInvokerLike {
@@ -245,9 +251,11 @@ export class ApprovalFlow {
     // On older hosts, keep restrictive verdicts and one-shot manual approval,
     // but do not infer permission to auto-dispatch or reuse a grant.
     const branchChanged = canVerifyConsent ? historyChanged : watchReviewHistory(ctx);
+    let reviewed: ReviewContext | undefined;
+    let publishLabels: (() => void) | undefined;
     const stale = () => {
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId || request.taskChanged?.()) return true;
-      if (branchChanged()) {
+      if (branchChanged() || reviewed?.current?.() === false) {
         turns?.invalidateTurn(sessionId);
         return true;
       }
@@ -396,12 +404,20 @@ export class ApprovalFlow {
       } : undefined;
       const revalidating = !!recheck || staleSubset;
       const constrained = trial || revalidating;
-      const coverage = constrained ? { complete: false, detail: "" } : undefined;
+      const coverage: Coverage | undefined = constrained ? { complete: false, detail: "" } : undefined;
+      const compact = trial && !revalidating && canVerifyConsent && lifetime && start.kind === "auto"
+        && !request.contentTruncated && !request.manualReview ? lifetime : undefined;
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice, reason => {
         failure = t.review[reason];
-      }, coverage, revalidating ? this.deps.constraintReviewer : undefined) : null;
+      }, coverage, revalidating ? this.deps.constraintReviewer : undefined, compact) : null;
       assessment = analysis;
+      reviewed = coverage?.context;
       if (stale()) return this.aborted();
+      const tags = analysis?.compactTags;
+      const rememberLabels = reviewed?.remember;
+      if (tags && rememberLabels && analysis?.risk && analysis.authorization && !analysis.legacyVeto) {
+        publishLabels = () => rememberLabels(tags);
+      }
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
       }
@@ -423,7 +439,8 @@ export class ApprovalFlow {
       const needsConfirmation = authorization === "confirmation_required";
       const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, !revalidating && request.lowImpact === true);
       const verifiable = revalidating ? !!sessionId && initiallyQueued === false && !watchReviewHistory(ctx, true)() : canVerifyConsent;
-      const lacksContext = constrained && (!verifiable || !coverage?.complete) && automatic?.verdict === "allow";
+      const enough = coverage?.complete || (compact && reviewed?.advisory && authorization === "in_scope");
+      const lacksContext = constrained && (!verifiable || !enough) && automatic?.verdict === "allow";
       const decision = lacksContext ? null : automatic;
       // This verdict is operation-specific. Never refresh a whole rule, even on
       // a positive answer, and still consume the original live grant at commit.
@@ -521,6 +538,7 @@ export class ApprovalFlow {
       rememberReview(lifetime, lines.join("\n"));
     };
     if (!outcome.allowed) {
+      if (publishLabels && outcome.source !== "aborted" && !stale()) publishLabels();
       record();
       return outcome;
     }
@@ -534,6 +552,7 @@ export class ApprovalFlow {
         if (stale()) return cancelledResult();
         const invalid = this.validateApproval(request, sessionId);
         if (invalid) return invalid.result;
+        publishLabels?.();
         // The host may still decline after tool_call. Release the review queue
         // now, but publish new permissions only on a matching successful result.
         if (outcome.source === "user" && outcome.commit && request.afterSuccess) {
@@ -574,8 +593,9 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined,
     chatReview: ChatReview | undefined,
     onFailure: NonNullable<ReviewEvidence["onFailure"]>,
-    coverage?: { complete: boolean; detail: string },
+    coverage?: Coverage,
     modelInvoker = this.deps.modelInvoker,
+    compact?: AbortSignal,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) {
@@ -585,13 +605,15 @@ export class ApprovalFlow {
 
     beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
+      const subject = typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject;
       const contextSection: ReviewContext = request.includeContext !== false && config.contextMaxChars > 0
-        ? contextGatherer.gather(ctx, config.contextMaxChars)
+        ? contextGatherer.gather(ctx, config.contextMaxChars, compact ? { subject, lifetime: compact } : undefined)
         : [];
       const contextStatus = request.includeContext === false ? "withheld" : config.contextMaxChars <= 0 ? "disabled"
         : !contextSection.length ? "unavailable" : contextSection.truncated ? "truncated" : "available";
       if (coverage) {
         coverage.complete = contextStatus === "available";
+        coverage.context = contextSection;
         const labels = t.review.contextGaps;
         const gaps = contextSection.gaps ?? (contextStatus === "available" || contextStatus === "truncated" ? [] : [contextStatus] as const);
         if (gaps.length) coverage.detail = ` (${gaps.map(gap => labels[gap]).join(", ")})`;
@@ -600,7 +622,7 @@ export class ApprovalFlow {
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
       return await modelInvoker.analyze(
-        typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject,
+        subject,
         request.toolName,
         contextSection,
         t,

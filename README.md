@@ -61,7 +61,7 @@ Direct writes to built-in sensitive paths require a fresh confirmation. For addi
 
 Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. Old grants cannot skip this check. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
 
-Context collection skips known OMP bookkeeping, including recognized tool-start records, without sending their IDs, arguments or other payloads to the reviewer. Unknown custom entries and semantic boundaries are not bridged. A missing separate display receipt alone is not treated as missing context; the host does not prove that a person read a message. Incomplete user messages, failed assistant messages and truncated evidence remain conservative. User text and assistant references share the same `contextMaxChars` budget.
+Context collection skips known OMP bookkeeping, including recognized tool-start records, without sending their IDs, arguments or other payloads to the reviewer. Unknown custom entries and semantic boundaries are not bridged. A missing separate display receipt alone is not treated as missing context; the host does not prove that a person read a message. User text and assistant references share the same `contextMaxChars` budget.
 
 Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
@@ -521,6 +521,10 @@ Direct Bash and Eval calls that reach review use the consent policy by default. 
 
 A request for prior confirmation needs one-time approval. Without a UI, the call stops. An explicit prohibition blocks even when `autoAskOnDeny` is `true`. Existing stored approvals do not skip consent review. Smart Approve does not change those records. The policy does not change static pass-through, tracked process input, direct file tools, or `coverage.eval`.
 
+In auto mode, an older image, lost reference, or other older omission does not by itself prevent approval of a clear later request. For direct Bash and Eval consent reviews, these omissions are advisory only if the reviewer affirmatively returns `in_scope`. An uncertain verdict cannot automatically allow a call when evidence is incomplete. A known retained limit that does not fit in the review context requires a person.
+
+Current unreadable input or broken ancestry, a missing input queue or session, withheld context, and an unavailable model cannot automatically allow a call. These rules do not change legacy scope validation or protected-content sharing.
+
 In interactive mode, a low-risk, in-scope Bash read can offer current-turn approval for an unchanged, unprotected local file or eligible bounded SSH reads. Reuse starts after a successful result. For SSH, each step needs a live grant from this user turn. New input, a restrictive decision, or revocation prevents affected reuse. Pipelines, redirects, writes, and out-of-bounds reads do not match scoped SSH grants. Eval does not reuse these Bash grants or remember new Eval approvals under this policy.
 
 Automatic approval requires complete user context, a verifiable session branch, and an empty input queue. On a host that cannot provide this information, Smart Approve still respects a prohibition and can ask for one-time approval. Explicit task-log continuation retains its separate bounds and revocation rules. Smart Approve cannot check rewrites after `tool_call` or inspect arbitrary state from earlier Eval cells.
@@ -528,6 +532,8 @@ Automatic approval requires complete user context, a verifiable session branch, 
 The official Codex Chat endpoint receives a strict JSON Schema. A malformed reply cannot authorize a call. If the request fails, the existing missing-verdict policy applies without a second unstructured request. Other Chat APIs and native decision backends retain their transport formats.
 
 **Privacy and cost.** When model analysis runs, the configured reviewer may receive routine commands, code, tracked process input and conversation excerpts. Even a simple command can contain a secret. `shareProtectedContent: false` does not redact these inputs. More requests can increase token usage, cost and latency. Use `/smart-approve analysis off` to keep manual review without sending requests to the reviewer.
+
+When history exceeds the budget, the existing review request can also categorize selected older excerpts. There is no background review or extra model request for this index. Smart Approve retains the host's original user wording, not a generated summary. The index stays in memory for the session and is not a complete record of consent.
 
 Omit `protectedPaths` to keep the [built-in protections](#4-protected-paths-and-eval-file-writes). A valid array replaces the entire list. An empty list turns off configurable matches, while system-sensitive writes still require confirmation.
 
@@ -551,7 +557,7 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total history budget. User text takes priority over assistant references. Zero skips history. Missing text, non-text evidence or an unresolved reference can prevent automatic consent on later reviews of the same branch. Clearing the view or compacting history does not establish permission. |
+| `contextMaxChars` | `3000` | Total history budget. User text takes priority over assistant references. Zero skips history. Older omissions can be advisory for direct auto-mode consent reviews, subject to the safeguards above. Clearing the view or compacting history does not establish permission. |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 

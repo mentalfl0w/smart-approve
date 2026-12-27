@@ -8,10 +8,12 @@ import { makeHarness, run } from "../tools/gate-harness";
 import { BashToolGate } from "../tools/bash-tool";
 import { getI18n } from "../i18n";
 import { readChatReply } from "./chat";
-import { CURRENT_MODEL_SELECTOR, ModelInvoker } from "./reviewer";
+import { CURRENT_MODEL_SELECTOR, ModelInvoker, chatPrompt } from "./reviewer";
 import { Logger } from "../runtime/logger";
 import type { ExtensionCtx, HostModelRegistry } from "../types";
 import type { OmpNativeJudgmentSupport } from "./omp-native-judge-adapter";
+import type { ReviewContext } from "./context";
+import { NativeDecisionProtocol } from "./native-decision-protocol";
 
 const translations = getI18n("en");
 const subject = "git push --force origin feature";
@@ -41,6 +43,21 @@ function currentChatModel() {
     kind: "chat" as const,
   };
 }
+
+test("compact prompt requests labels only for numbered excerpts", () => {
+  const context = [] as ReviewContext;
+  Object.assign(context, { compact: { count: 1, passages: [{ role: "user", text: "example", id: 0 }] }, advisory: true });
+  const input = { tool: "bash", subject: "example", contextSection: context };
+  const prompt = chatPrompt(new NativeDecisionProtocol(true), input, getI18n("en"));
+  assert.match(prompt, /chronological excerpts/);
+  assert.match(prompt, /Historical reference gaps/);
+  assert.ok(prompt.includes("A later goal does not by itself revoke an earlier prohibition on a means of achieving it. Require evidence that the user lifted or changed that restriction. A request to achieve the goal is not separate confirmation."));
+  assert.match(prompt, /"tags":\[\{"id":0,"kind":"\.\.\."\}\]/);
+  Object.assign(context, { compact: { count: 0, passages: [{ role: "user", text: "example" }] } });
+  const noTags = chatPrompt(new NativeDecisionProtocol(true), input, getI18n("en"));
+  assert.match(noTags, /chronological excerpts/);
+  assert.doesNotMatch(noTags, /Return exactly 0 tags/);
+});
 
 test("CURRENT_MODEL_SELECTOR pins the plugin-local @current literal", () => {
   assert.equal(CURRENT_MODEL_SELECTOR, "@current");

@@ -44,6 +44,43 @@ test("Pi classifier adapter maps registered classifier answers", async () => {
   );
 });
 
+test("Pi classifier returns complete compact labels from its single decision", async () => {
+  const contextSection = Object.assign(["old"], {
+    compact: { count: 1, passages: [{ id: 0, role: "user" as const, text: "ask first" }] },
+    advisory: true,
+  });
+  let calls = 0;
+  const registry = {
+    getModelOfType: () => ({ id: "jev-latest" }),
+    classify: async (_model: unknown, request: unknown) => {
+      calls++;
+      const submitted = request as { state: Record<string, unknown>; questions: Record<string, unknown> };
+      assert.ok(submitted.state.compact);
+      assert.ok(submitted.questions.compact_0);
+      return { answers: {
+        risk: { type: "choice", choice: "low" },
+        authorization: { type: "choice", choice: "confirmation_required" },
+        compact_0: { type: "choice", choice: "limit" },
+      } };
+    },
+  };
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(true), silentLogger);
+  assert.deepEqual(await adapter.tryAnalyze(registry, "typesafe/jev-latest", { ...input, contextSection }, translations),
+    { matched: true, analysis: { risk: "low", authorization: "confirmation_required", compactTags: ["limit"] } });
+  assert.equal(calls, 1);
+});
+
+test("Pi classifier skips an oversized compact request", async () => {
+  const contextSection = Object.assign([], { compact: { count: 1, passages: [{ id: 0, role: "user" as const, text: "ask" }] } });
+  const registry = {
+    getModelOfType: () => ({ id: "jev-latest", contextWindow: 1 }),
+    classify: async () => { throw new Error("must not call"); },
+  };
+  const adapter = new PiClassifierDecisionAdapter(new NativeDecisionProtocol(true), silentLogger);
+  assert.deepEqual(await adapter.tryAnalyze(registry, "typesafe/jev-latest", { ...input, contextSection }, translations),
+    { matched: true, analysis: null, failure: "unavailable" });
+});
+
 test("Pi classifier errors do not produce an approval result", async () => {
   const registry = {
     getModelOfType: () => ({ id: "jev-latest", provider: "typesafe", type: "classifier" }),

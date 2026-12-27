@@ -29,6 +29,7 @@ import type { ToolGate } from "./tools/gate";
 
 class SmartApprove {
   private readonly logger: Logger;
+  private readonly context: SessionContextGatherer;
   private readonly command: ApprovalCommand;
   private readonly configStore: ConfigStore;
   private readonly lifetimes = new SessionLifetimes((id, keep) => this.rules.expireWorkflows(id, keep));
@@ -49,6 +50,7 @@ class SmartApprove {
   constructor(private readonly pi: ExtensionAPI) {
     const dir = getConfigDir(pi);
     this.logger = new Logger(path.join(dir, "logs"));
+    this.context = new SessionContextGatherer(this.logger);
     this.configStore = new ConfigStore(this.logger, dir, pi);
     this.allowList = new AllowList(this.configStore.allowListPath);
     this.rules = new SemanticRules(dir);
@@ -67,7 +69,7 @@ class SmartApprove {
       allowList: this.allowList,
       lifetimes: this.lifetimes,
       reviewSettingsSignal: () => this.configStore.reviewSignal,
-      contextGatherer: new SessionContextGatherer(this.logger),
+      contextGatherer: this.context,
       modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
       constraintReviewer,
       policy: new AutoDecisionPolicy(this.configStore.config),
@@ -132,7 +134,13 @@ class SmartApprove {
 
   register(): void {
     this.pi.on("message_start", (event, ctx) => {
-      if (event.message?.role === "user") this.lifetimes.delivered(sessionIdOf(ctx), event.message);
+      if (event.message?.role !== "user") return;
+      const id = sessionIdOf(ctx);
+      this.lifetimes.delivered(id, event.message);
+      const config = this.configStore.config;
+      if (id && config.consentReview && config.mode === "auto" && config.llmAnalysis && this.modeManager.enabled(id)) {
+        this.context.delivered(event.message, this.lifetimes.signal(id), config.contextMaxChars);
+      }
     });
     this.pi.on("input", (event, ctx) => this.lifetimes.input(ctx, event));
     for (const event of ["session_tree", "session_compact"] as const) {

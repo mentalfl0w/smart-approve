@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ExtensionCtx } from "../types";
 import { makeHarness } from "../tools/gate-harness";
-import { completeChat, type OmpChatLoader } from "./chat";
+import { completeChat, readChatReply, type OmpChatLoader } from "./chat";
 import { NativeDecisionProtocol } from "./native-decision-protocol";
 
 type FixtureModel = { provider: string; id: string; api: string; baseUrl: string };
@@ -33,8 +33,8 @@ function fixture(model = codex, fields: unknown = valid) {
     };
   }) as unknown as OmpChatLoader;
   const ctx = { modelRegistry: registry } as unknown as ExtensionCtx;
-  const run = (protocol = strict, loader = load) => completeChat(ctx, `${model.provider}/${model.id}`, undefined,
-    "fixture prompt", new AbortController().signal, loader, undefined, undefined, protocol);
+  const run = (protocol = strict, loader = load, count = 0, capacityCheck = false) => completeChat(ctx, `${model.provider}/${model.id}`, undefined,
+    "fixture prompt", new AbortController().signal, loader, undefined, undefined, protocol, count, capacityCheck);
   return { calls, registry, run, load, get options() { return options; }, get transcript() { return transcript; } };
 }
 
@@ -130,6 +130,55 @@ test("release default and non-official Codex transports retain the registry comp
     assert.equal(f.calls.loader, 0);
     assert.equal(f.calls.sdk, 0);
   }
+});
+
+test("joint Codex request uses a strict nested schema and consumes valid tags in id order", async () => {
+  const f = fixture(codex, { review: valid, tags: [{ id: 1, kind: "request" }, { id: 0, kind: "limit" }] });
+  assert.deepEqual(await f.run(strict, f.load, 2, true), { ...valid, compactTags: ["limit", "request"] });
+  const payload = f.options!.onPayload!({}) as { text: { format: { schema: { required: string[]; properties: Record<string, unknown> } } } };
+  assert.deepEqual(payload.text.format.schema.required, ["review", "tags"]);
+  assert.deepEqual(Object.keys(payload.text.format.schema.properties), ["review", "tags"]);
+  assert.equal(f.calls.sdk, 1);
+});
+
+test("joint labels never grant permission and incomplete or malformed labels are ignored", async () => {
+  const badTags = [
+    [], [{ id: 0, kind: "limit" }], [{ id: 0, kind: "limit" }, { id: 0, kind: "request" }],
+    [{ id: 0, kind: "limit" }, { id: 2, kind: "request" }],
+    [{ id: 0, kind: "limit" }, { id: 1, kind: "unknown" }],
+    [{ id: 0, kind: "limit", topic: "leak" }, { id: 1, kind: "request" }],
+  ];
+  for (const tags of badTags) {
+    const f = fixture({ ...codex, provider: "other" }, { review: valid, tags });
+    assert.deepEqual(await f.run(strict, f.load, 2, true), valid);
+    assert.equal(f.calls.registry, 1);
+  }
+  const incomplete = fixture(codex, { review: { ...valid, summary: null }, tags: [{ id: 0, kind: "request" }] });
+  const verdict = await incomplete.run(strict, incomplete.load, 1, true);
+  assert.equal(verdict?.authorization, undefined);
+  assert.equal(verdict?.compactTags, undefined);
+});
+
+test("duplicate JSON keys and conflicting joint envelopes cannot grant permission", () => {
+  const model = codex as Parameters<typeof readChatReply>[1];
+  const parse = (text: string) => readChatReply({ role: "assistant", provider: codex.provider, model: codex.id,
+    stopReason: "stop", content: [{ type: "text", text }] }, model, undefined, strict, false, 1);
+  assert.equal(parse('{"review":{"risk":"low","authorization":"prohibited","authoriz\\u0061tion":"in_scope","summary":"s","detail":"d"},"tags":[]}')?.legacyVeto, true);
+  assert.equal(parse(JSON.stringify({ review: valid, risk: "low", authorization: "prohibited", tags: [] }))?.authorization, "prohibited");
+  assert.equal(parse(JSON.stringify({ review: valid, risk: "low", authorization: "in_scope", tags: [] })), null);
+  assert.equal(parse(JSON.stringify({ review: null, ...valid })), null);
+  const ask = { ...valid, authorization: "confirmation_required" };
+  for (const tags of ['"tags":[{"id":0,"kind":"context","kind":"discard"}]', '"tags":[],"tags":[{"id":0,"kind":"discard"}]']) {
+    const result = parse(`{"review":${JSON.stringify(ask)},${tags}}`);
+    assert.deepEqual(result, ask);
+  }
+});
+
+test("known oversized compact requests do not call a provider", async () => {
+  const f = fixture({ ...codex, contextWindow: 1024 } as FixtureModel);
+  assert.equal(await f.run(strict, f.load, 1, true), null);
+  assert.equal(f.calls.loader, 0);
+  assert.equal(f.calls.registry, 0);
 });
 
 test("non-experimental SDK fallback does not add a schema", async () => {

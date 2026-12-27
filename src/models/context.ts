@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
 import type { ExtensionCtx, SessionMessage } from "../types";
 import { userOrigin } from "../runtime/message-origin";
 import type { LoggerLike } from "../runtime/logger";
+import type { CompactInput, CompactKind } from "./compact-types";
+import { EvidenceIndex, type Turn } from "./compact";
 
 /** Strip ANSI escape codes and control characters from text. */
 function stripAnsi(input: string): string {
@@ -39,6 +42,11 @@ function extractMessageText(msg: unknown): string | null {
 type Message = SessionMessage & { stopReason?: string; source?: unknown };
 type Gap = "user" | "reference" | "nonText" | "origin" | "budget";
 export type ReviewContext = (string | { assistant: string })[] & {
+  readonly compact?: CompactInput;
+  readonly advisory?: boolean;
+  readonly current?: () => boolean;
+  readonly limitsChanged?: () => boolean;
+  readonly remember?: (tags: CompactKind[]) => void;
   readonly truncated?: boolean;
   readonly gaps?: readonly Gap[];
 };
@@ -88,10 +96,46 @@ function startupRecord(entry: unknown): boolean {
     (entry.customType === "session_activation" && (!("data" in entry) || entry.data === undefined));
 }
 
+// Leaf checks alone miss edits under an existing ID. Compare the reviewed
+// prefix, not tool outputs, model reasoning or subsequent non-user events.
+function fingerprint(branch: unknown[], length: number) {
+  const hash = createHash("sha256");
+  for (let i = 0; i < length; i++) {
+    const entry = branch[i];
+    const row = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
+    const m = messageAt(entry);
+    hash.update(JSON.stringify([row?.id, row?.parentId, row?.type, row?.customType, m?.role,
+      m?.role === "user" ? userOrigin(m) : undefined, m?.stopReason, m?.source, m?.synthetic, m?.parentIrc,
+      m?.role === "user" || m?.role === "assistant" ? (Array.isArray(m.content)
+        ? m.content.map(part => part?.type === "text" ? ["text", part.text] : [part?.type]) : m.content) : undefined]));
+  }
+  return hash.digest("hex");
+}
+
+export type EvidenceRequest = { subject: string; lifetime: AbortSignal };
+
 export class SessionContextGatherer {
+  private readonly indexes = new WeakMap<AbortSignal, EvidenceIndex>();
+
   constructor(private readonly logger?: LoggerLike) {}
 
-  gather(ctx: ExtensionCtx, maxChars: number): ReviewContext {
+  private index(lifetime: AbortSignal) {
+    let index = this.indexes.get(lifetime);
+    if (!index) {
+      index = new EvidenceIndex();
+      this.indexes.set(lifetime, index);
+    }
+    return index;
+  }
+
+  delivered(message: SessionMessage, lifetime: AbortSignal, budget: number) {
+    if (budget > 0 && !lifetime.aborted && userOrigin(message) !== "excluded") {
+      const text = stripAnsi(extractMessageText(message) ?? "").trim();
+      if (text) this.index(lifetime).prepare(text, budget);
+    }
+  }
+
+  gather(ctx: ExtensionCtx, maxChars: number, request?: EvidenceRequest): ReviewContext {
     let remaining = Math.floor(maxChars);
     if (!Number.isFinite(remaining) || remaining <= 0) return [];
     try {
@@ -99,21 +143,28 @@ export class SessionContextGatherer {
       if (!Array.isArray(branch)) return [];
       const turns: ReviewContext = [];
       const gaps = new Set<Gap>();
-      const candidates: { text: string; assistant: boolean; limit: number }[] = [];
-      function add(message: Message) {
+      const candidates: (Turn & { limit: number })[] = [];
+      let seenUser = false;
+      function add(message: Message, index: number, earlier = false) {
         const assistant = message.role === "assistant";
         const missing = assistant ? "reference" : "user";
         const content = message.content;
         if (typeof content !== "string" && (!Array.isArray(content) || content.some(block =>
           !(assistant && block?.type === "thinking") && (block?.type !== "text" || typeof block.text !== "string")))) {
           gaps.add("nonText");
-          gaps.add(missing);
+          const priorImage = request && earlier && !assistant && Array.isArray(content) &&
+            content.some(b => b?.type === "image") &&
+            content.every(b => b?.type === "image" || (b?.type === "text" && typeof b.text === "string"));
+          if (!priorImage) gaps.add(missing);
+          else if (!extractMessageText(message)?.trim()) return false;
         }
         const raw = extractMessageText(message) ?? "";
         const full = stripAnsi(raw).trim();
         if (!full || full !== raw.trim()) gaps.add(missing);
         if (!full) return false;
-        candidates.push({ text: full, assistant, limit: 0 });
+        const entry = branch![index];
+        const id = entry && typeof entry === "object" && "id" in entry && typeof entry.id === "string" ? entry.id : undefined;
+        candidates.push({ text: full, assistant, index, id, limit: 0 });
         return true;
       }
       for (let i = branch.length - 1; i >= 0; i--) {
@@ -135,7 +186,9 @@ export class SessionContextGatherer {
           gaps.add("origin");
           continue;
         }
-        if (!add(message)) continue;
+        const earlier = seenUser;
+        seenUser = true;
+        if (!add(message, i, earlier)) continue;
         let p = i - 1;
         while (p >= 0 && metadata(branch[p])) p--;
         if (p < 0) continue;
@@ -159,7 +212,30 @@ export class SessionContextGatherer {
           gaps.add("reference");
           continue;
         }
-        add(previous);
+        add(previous, i);
+      }
+      if (request && candidates.length && !gaps.has("user") && !gaps.has("origin") &&
+          remaining >= 32 && !request.lifetime.aborted) {
+        const overflow = candidates.reduce((sum, c) => sum + c.text.length, 0) > remaining;
+        if (overflow || gaps.size) {
+          const length = branch.length;
+          const original = fingerprint(branch, length);
+          const current = () => {
+            try {
+              const active = ctx.sessionManager?.getBranch?.();
+              return !request.lifetime.aborted && !view.limitsChanged?.() && Array.isArray(active) && active.length >= length &&
+                fingerprint(active, length) === original && !active.slice(length).some(row => messageAt(row)?.role === "user");
+            } catch { return false; }
+          };
+          const chronological = candidates.reverse();
+          const view: ReviewContext = overflow ? this.index(request.lifetime).project(chronological, request.subject, remaining)
+            : chronological.map(c => c.assistant ? { assistant: c.text } : c.text);
+          if (overflow) gaps.add("budget");
+          else Object.defineProperty(view, "advisory", { value: true });
+          return Object.defineProperties(view, {
+            truncated: { value: true }, gaps: { value: [...gaps] }, current: { value: current },
+          });
+        }
       }
       // Share the budget among users before spending any on assistant references.
       // Redistribute unused shares from short turns, so a single paste cannot evict
