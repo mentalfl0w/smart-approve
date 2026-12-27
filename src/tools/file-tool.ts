@@ -125,9 +125,12 @@ export class FileToolGate {
       (config.llmAnalysis === true || (config.llmAnalysis === "auto-only" && config.mode === "auto"));
     const change = share || mayShare ? readRequestedChange(event) : undefined;
     const truncated = change !== undefined && change.length > MAX_REVIEW_CHANGE_CHARS;
-    const needsReview = sensitive || truncated || !config.rememberDecisions
+    const pending = sensitive || truncated || !config.rememberDecisions
       ? protectedWrites
       : this.deps.allowList.unapproved(event.toolName, protectedWrites, cwd, id);
+    const needsReview = life && pending.length < protectedWrites.length && protectedWrites.some(write =>
+      !pending.includes(write) && !this.approvalFlow.currentExact(ctx, event.toolName, cwd, write))
+      ? protectedWrites : pending;
     if (needsReview.length === 0) return;
 
     const t = this.deps.t;

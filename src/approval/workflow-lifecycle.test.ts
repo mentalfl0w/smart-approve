@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { getI18n, type Lang } from "../i18n";
 import { SessionLifetimes } from "../runtime/session";
+import { SessionContextGatherer } from "../models/context";
 import { testBranch, withTemporaryHome } from "../testing/host";
 import { countLogs } from "../testing/workflow-replay";
 import { BashToolGate } from "../tools/bash-tool";
@@ -21,9 +22,20 @@ function setup(home: string, lang: Lang = "en") {
   const branch = testBranch();
   h.ctx.cwd = root;
   h.ctx.hasPendingMessages = () => false;
-  h.ctx.sessionManager = { getSessionId: () => "first", ...branch };
+  h.deps.contextGatherer = new SessionContextGatherer();
+  h.ctx.sessionManager = { getSessionId: () => "first", ...branch, getBranch: () => {
+    const entries = [];
+    for (let id = branch.getLeafId(); id;) {
+      const entry = branch.getEntry(id);
+      if (!entry) break;
+      entries.unshift(entry);
+      id = entry.parentId;
+    }
+    return entries;
+  } };
   lifetime.input(h.ctx);
   branch.append();
+  Object.assign(branch.getEntry(branch.getLeafId()!)!.message, { content: "Inspect the service logs." });
   const submit = (n: number, signal?: AbortSignal) => run(BashToolGate, h, { command: countLogs(n) }, signal);
   return { h, branch, lifetime, root, rules, submit, t: h.deps.t };
 }
@@ -428,7 +440,7 @@ test("only the current range survives, once cannot restore 50 and independent fi
     assert.ok((await submit(20)).isError);
     await submit(60);
     assert.equal(h.calls.delegate, 11);
-    assert.equal(h.calls.analyze, 6);
+    assert.equal(h.calls.analyze, 7);
   });
 });
 
@@ -647,6 +659,7 @@ test("history alone cancels in-flight exact and scope matches without revoking s
     const [grant] = rules.managed("first", root);
     const pending = await Promise.all([exact, scoped].map(input => gate.authorize(input, undefined, h.ctx)));
     branch.append();
+    Object.assign(branch.getEntry(branch.getLeafId()!)!.message, { content: "Continue inspecting the service." });
     branch.append("assistant");
     for (const decision of pending) {
       assert.ok(decision.allowed);
@@ -656,7 +669,7 @@ test("history alone cancels in-flight exact and scope matches without revoking s
     h.selectResult = t.deny;
     for (const input of [exact, scoped]) assert.ok(!(await run(BashToolGate, h, input)).isError);
     assert.equal(grant.uses, 1);
-    assert.equal(h.calls.analyze, 2);
+    assert.equal(h.calls.analyze, 4);
   });
 });
 

@@ -57,14 +57,17 @@ test("direct Bash and Eval use five-state consent by default, with an explicit l
       await host.initialize(ctx);
       const bashResult = await host.nativeBash.execute("bash", bash, undefined, undefined, ctx);
       assert.equal(bashResult.content[0].text, "native result");
-      assert.equal(approvals, consentReview === false ? 0 : 1);
+      assert.equal(approvals, 1);
       assert.ok(grants.isAllowed("bash", bash.command, cwd));
       const evalResult = await host.nativeEval.execute("eval", { language: "js", code: "1 + 1" }, undefined, undefined, ctx);
       assert.equal(evalResult.content[0].text, "native result");
       const legacy = ["in_scope", "out_of_scope", "unclear"];
       if (consentReview === false) {
-        assert.deepEqual(observed, [{ tool: "eval", choices: legacy }]);
-        assert.equal(approvals, 0);
+        assert.deepEqual(observed, [
+          { tool: "bash", choices: [...legacy, "confirmation_required", "prohibited"] },
+          { tool: "eval", choices: legacy },
+        ]);
+        assert.equal(approvals, 1);
       } else {
         const choices = [...legacy, "confirmation_required", "prohibited"];
         assert.deepEqual(observed, [{ tool: "bash", choices }, { tool: "eval", choices }]);
@@ -367,8 +370,14 @@ test("protected path reviews honor a remembered session choice", async () => {
     ]);
     smartApprove(host.api);
     const ctx = makeContext(host.notices, true);
+    const branch = testBranch();
+    branch.append();
+    const messages = [{ role: "user", content: "Write the protected review file." }];
+    ctx.sessionManager = { ...ctx.sessionManager, ...branch, getBranch: () => messages };
     await host.initialize(ctx);
     let selectCalls = 0;
+    let confirmCalls = 0;
+    ctx.ui.confirm = async () => { confirmCalls++; return false; };
     const select = ctx.ui.select!;
     ctx.ui.select = async (title: string, choices: string[]) => {
       selectCalls += 1;
@@ -390,6 +399,16 @@ test("protected path reviews honor a remembered session choice", async () => {
     );
     assert.equal(second, undefined);
     assert.equal(selectCalls, 1);
+
+    branch.append();
+    messages.push({ role: "user", content: "Ask before writing it again." });
+    const third = await callHandler(
+      { toolName: "write", input: { path: "review.txt", content: "new request" } },
+      ctx,
+    );
+    assert.equal(isBlocked(third), true);
+    assert.equal(selectCalls, 1);
+    assert.equal(confirmCalls, 1);
   });
 });
 

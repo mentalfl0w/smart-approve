@@ -25,6 +25,11 @@ async function setup(home: string, mode = "interactive") {
   const host = makeHost([builtin("bash", {}), builtin("eval", {}), builtin("write", {})]);
   smartApprove(host.api);
   const ctx = makeContext(host.notices, true, "first", home);
+  const branch = testBranch();
+  branch.append();
+  const user = { role: "user", content: "Inspect the service logs." };
+  Object.assign(branch.getEntry(branch.getLeafId()!)!.message, user);
+  Object.assign(ctx.sessionManager!, branch, { getBranch: () => [user] });
   const model = { ...getBundledModel("openrouter", "~typesafe/jev-latest"), id: "reviewer",
     provider: "openai-codex", api: "openai-codex-responses", kind: "chat" as const };
   const prompts: string[] = [];
@@ -59,6 +64,39 @@ async function setup(home: string, mode = "interactive") {
   ctx.ui.confirm = async (title, body) => title === t.extendRule || !body.includes(`${t.command}: `);
   return { host, ctx, prompts, choices, run, manage, setReview: (next: typeof review) => { review = next; } };
 }
+
+test("a later instruction rechecks a live scope without renewing or erasing it", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const branch = testBranch();
+    const history: { role: string; content: string }[] = [];
+    h.ctx.sessionManager = { ...branch, getSessionId: () => "first", getBranch: () => history };
+    const deliver = (content: string) => {
+      branch.append();
+      const message = { role: "user", content };
+      Object.assign(branch.getEntry(branch.getLeafId()!)!.message, message);
+      history.push(message);
+    };
+    deliver("Inspect nginx logs.");
+    await h.run(original);
+    await h.run(similar);
+    assert.equal(h.prompts.length, 1);
+    deliver("Ask before every read.");
+    h.setReview(async () => ({ risk: "low", authorization: "confirmation_required" }));
+    h.ctx.ui.confirm = async () => true;
+    assert.ok(!(await h.run(similar)).isError);
+    h.ctx.ui.confirm = async () => false;
+    assert.equal((await h.run(similar)).isError, true);
+    deliver("Do not inspect nginx logs.");
+    deliver("Continue investigating.");
+    h.setReview(async () => ({ risk: "low", authorization: "prohibited" }));
+    h.ctx.ui.confirm = async () => { throw new Error("a ban is not overridable"); };
+    assert.equal((await h.run(original)).isError, true);
+    assert.match(h.prompts.at(-1)!, /Do not inspect nginx logs/);
+    assert.match(await h.manage("rules"), /Only inspect nginx/);
+    assert.equal(h.host.delegated.length, 3);
+  });
+});
 
 test("a confirmed range reuses equivalent read flags without sending notes or asking the model again", async () => {
   await withTemporaryHome(async home => {
@@ -457,7 +495,7 @@ test("a leading conditional cd can reuse a promoted workflow only while the targ
     h.setReview(async () => result);
     await h.run(cmd);
     assert.deepEqual(h.host.delegated, [{ command: cmd }]);
-    assert.equal(h.prompts.length, 0);
+    assert.equal(h.prompts.length, 1);
     fs.unlinkSync(alias);
     fs.symlinkSync(path.join(root, "prod"), alias, "dir");
     assert.equal((await h.run(cmd)).isError, true);
@@ -486,8 +524,8 @@ test("durable reviews distinguish workspace-relative directories and never cover
     for (const cwd of ["test", "production"]) {
       const result = await h.host.nativeBash.execute("cwd", { cwd, command }, undefined, undefined, h.ctx);
       assert.equal(!!result.isError, cwd !== "test");
-      assert.equal(h.prompts.length, cwd === "test" ? 0 : 1);
-      for (const prompt of h.prompts) {
+      assert.equal(h.prompts.length, cwd === "test" ? 1 : 2);
+      for (const prompt of h.prompts.slice(-1)) {
         const state = JSON.parse(prompt.split("\n")[1]);
         assert.equal(state.projectRoot, project);
         assert.equal(state.cwd, path.join(project, cwd));
@@ -1258,7 +1296,8 @@ test("local rule summaries show recognized names without storing URLs, filter te
     h.setReview(async () => ({ ...match, matchedRuleId: "p1" }));
     await h.run(similar);
     assert.equal(h.host.delegated.length, 1);
-    assert.equal(h.prompts.length, 0);
+    assert.equal(h.prompts.length, 1);
+    assert.doesNotMatch(h.prompts[0], /RetryKeyword|private.example.invalid|private-file|secret-store/);
   });
 });
 
