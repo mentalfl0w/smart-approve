@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.4.0
+
+- Pair short replies with completed proposals across OMP prediction and title metadata. User messages and proposals now share the configured character budget without separate per-message or reply-count limits.
+- Recheck remembered scopes after new input or session restore. A fresh decision covers only the requested operation; it does not renew a broader rule.
+
+- Keep a session-only index of selected older excerpts when conversation history exceeds its budget. The existing review request categorizes them; there is no background review or extra model request. Original wording comes from the host, and the index is not a complete record of consent.
+- In auto mode, direct Bash and Eval consent reviews can approve a clear later request despite an older image or unresolved reference. Older omissions are advisory only when the reviewer gives an affirmative `in_scope` verdict. Known retained limits that do not fit require a person. Incomplete evidence cannot turn uncertainty into approval.
+- Current unreadable input or broken ancestry, a missing input queue or session, withheld context, and an unavailable model cannot automatically allow a call. Legacy scope validation and protected-content sharing remain unchanged.
+
 ## 4.3.0
 
 - Enable explicit confirmation and prohibition by default for reviewed direct Bash and Eval calls. Static routing and mandatory checks are unchanged.

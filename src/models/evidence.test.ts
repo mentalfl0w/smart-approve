@@ -163,7 +163,7 @@ test("#30 and #31: restored proposals count against the total, including after l
   assert.equal(full.filter(t => typeof t !== "string").length, 3);
 });
 
-test("#31: report the evidence gap, not an invalid model result; retain older restrictions across boundaries", async () => {
+test("#31: older reference boundaries do not erase restrictions or veto a later direct request", async () => {
   for (const type of ["compaction", "reset_boundary", "session_clear", "branch_summary"]) {
     const { h, append } = approvalSession("/work/project");
     append("keep notes.json");
@@ -171,12 +171,12 @@ test("#31: report the evidence gap, not an invalid model result; retain older re
     h.deps.config.autoInHeadless = true;
     h.ctx.hasUI = false;
     h.ctx.hasPendingMessages = () => false;
-    h.ctx.sessionManager!.getBranch = () => [{ ...user, content: "keep notes.json" }, { type }, user];
+    h.ctx.sessionManager!.getBranch = () => [{ ...user, content: "keep notes.json" }, { type },
+      { ...user, content: "Show notes.json with jq." }];
     assert.equal(gather(h.ctx.sessionManager!.getBranch!())[0], "keep notes.json");
     const result = await run(BashToolGate, h, { command: "jq . notes.json" });
     assert.equal(h.calls.analyze, 1);
-    assert.equal(h.calls.delegate, 0);
-    assert.match(result.content[0].text, /incomplete assistant reference/);
-    assert.doesNotMatch(result.content[0].text, /no usable model verdict/);
+    assert.equal(h.calls.delegate, 1);
+    assert.equal(result.isError, undefined);
   }
 });

@@ -58,6 +58,50 @@ test("OMP native judge reuses registry credentials and preserves high risk", asy
   });
 });
 
+test("OMP native judge returns complete compact labels from the decision call", async () => {
+  const model = getBundledModel("openrouter", "~typesafe/jev-latest");
+  const registry: HostModelRegistry = {
+    find: () => model, resolver: () => "token", resolveModelHeaders: async () => undefined,
+  };
+  let calls = 0;
+  const support: OmpNativeJudgmentSupport = {
+    isJudgmentApi: () => true,
+    createNativeJudge: () => ({ judge: async request => {
+      calls++;
+      assert.ok(typeof request.state === "object" && request.state && "compact" in request.state && request.state.compact);
+      assert.ok(request.questions.compact_0);
+      return { answers: {
+        risk: { type: "choice", choice: "medium" },
+        authorization: { type: "choice", choice: "prohibited" },
+        compact_0: { type: "choice", choice: "change" },
+      } };
+    } }),
+  };
+  const contextSection = Object.assign(["old"], {
+    compact: { count: 1, passages: [{ id: 0, role: "user" as const, text: "do not" }] },
+    advisory: true,
+  });
+  const adapter = new OmpNativeJudgeDecisionAdapter(new NativeDecisionProtocol(true), silentLogger, async () => support);
+  assert.deepEqual(await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, { ...input, contextSection }, translations),
+    { matched: true, analysis: { risk: "medium", authorization: "prohibited", compactTags: ["change"] } });
+  assert.equal(calls, 1);
+});
+
+test("OMP native judge skips an oversized compact request", async () => {
+  const model = { ...getBundledModel("openrouter", "~typesafe/jev-latest"), contextWindow: 1 };
+  const registry: HostModelRegistry = {
+    find: () => model, resolver: () => "token", resolveModelHeaders: async () => undefined,
+  };
+  const support: OmpNativeJudgmentSupport = {
+    isJudgmentApi: () => true,
+    createNativeJudge: () => { throw new Error("must not call"); },
+  };
+  const contextSection = Object.assign([], { compact: { count: 1, passages: [{ id: 0, role: "user" as const, text: "ask" }] } });
+  const adapter = new OmpNativeJudgeDecisionAdapter(new NativeDecisionProtocol(true), silentLogger, async () => support);
+  assert.deepEqual(await adapter.tryAnalyze(registry, `${model.provider}/${model.id}`, { ...input, contextSection }, translations),
+    { matched: true, analysis: null, failure: "unavailable" });
+});
+
 test("OMP versions without createNativeJudge keep judgment models unavailable instead of sending them to chat", async () => {
   const model = getBundledModel("openrouter", "~typesafe/jev-latest");
   const registry: HostModelRegistry = {

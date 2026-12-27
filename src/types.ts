@@ -7,6 +7,7 @@
  * side-effecting state.
  */
 import type { WriteTarget } from "./analysis/write-scope";
+import type { CompactKind } from "./models/compact-types";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 
 
@@ -195,6 +196,8 @@ export interface SemanticReview {
 
 /** Model analysis result from the configured reviewer. */
 export interface RiskAnalysis {
+  /** Ephemeral search labels only, never permissions or dialogue. */
+  compactTags?: CompactKind[];
   risk?: string;
   summary?: string;
   detail?: string;

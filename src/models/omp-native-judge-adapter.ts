@@ -11,6 +11,7 @@ import type { I18n } from "../i18n";
 import type { LoggerLike } from "../runtime/logger";
 import { NativeDecisionAdapter, type NativeDecisionAttempt } from "./native-decision-adapter";
 import { NativeDecisionProtocol, type NativeDecisionInput } from "./native-decision-protocol";
+import { fitsChoiceContext } from "./capacity";
 
 /** Judgment APIs supported by OMP's NativeJudge when the host lacks its predicate export. */
 const KNOWN_JUDGMENT_APIS: Readonly<Record<string, true>> = Object.freeze({
@@ -110,15 +111,19 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
 
     try {
       if (signal?.aborted) return { matched: true, analysis: null };
+      const request = {
+        state: this.protocol.state(input),
+        questions: this.protocol.questions(t, input),
+      };
+      if ((input.contextSection.compact || input.contextSection.advisory) && !fitsChoiceContext(model, request)) {
+        return { matched: true, analysis: null, failure: "unavailable" };
+      }
       const apiKey: ApiKey = registry.resolver(model);
       const headers = await registry.resolveModelHeaders(model, signal);
       if (signal?.aborted) return { matched: true, analysis: null };
       const judge = support.createNativeJudge(model, { apiKey, headers });
-      const result = await judge.judge({
-        state: this.protocol.state(input),
-        questions: this.protocol.questions(t),
-      }, { signal });
-      const analysis = this.protocol.parse(result);
+      const result = await judge.judge(request, { signal });
+      const analysis = this.protocol.parse(result, input);
       if (!analysis) this.logger.log("OMP native judge returned no valid analysis");
       return analysis ? { matched: true, analysis } : { matched: true, analysis: null, failure: "invalid" };
     } catch {
