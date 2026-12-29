@@ -48,6 +48,54 @@ test("OMP tool start bookkeeping preserves references without exposing its paylo
   assert.equal(gather([plan, user]).truncated, undefined); // No separate display receipt is required.
 });
 
+const request = { type: "custom", customType: "tool_approval_requested", data: {
+  toolCallId: "PRIVATE-ID", toolName: "bash", reason: "PRIVATE-REASON",
+  requestedAt: "2026-12-29T12:00:00.000Z", approvalMode: "write",
+} };
+const resolved = { type: "custom", customType: "tool_approval_resolved", data: {
+  toolCallId: "PRIVATE-ID", toolName: "bash", approved: true, by: "local",
+  reason: "PRIVATE-ANSWER", resolvedAt: "2026-12-29T12:00:03.000Z",
+} };
+
+test("OMP approval pairs preserve the proposal without contributing authority or prompt text", () => {
+  const second = { ...request, data: { ...request.data, toolCallId: "2", parentToolCallId: "PRIVATE-PARENT" } };
+  const answer = { ...resolved, data: { ...resolved.data, toolCallId: "2", by: "extension" } };
+  const records = [request, second, { type: "model_usage", role: "tiny" }, resolved, answer];
+  const context = gather([plan, ...records, user]);
+  assert.equal(context.truncated, undefined);
+  assert.deepEqual(context, [{ assistant: plan.content }, user.content]);
+  assert.deepEqual(gather([plan, ...records]), []);
+  assert.deepEqual(gather([plan, ...records, { role: "toolResult", content: "PRIVATE" }, user]), ["yes"]);
+});
+
+test("denied, incomplete, ambiguous and malformed approval records interrupt proposal pairing", () => {
+  for (const records of [
+    [request], [resolved], [resolved, request], [request, resolved, resolved],
+    [request, request, resolved, resolved], [request, { type: "custom" }, resolved],
+    [request, { ...resolved, data: { ...resolved.data, approved: false } }],
+    [request, { ...resolved, data: { ...resolved.data, toolName: "eval" } }],
+    [request, { ...resolved, data: { ...resolved.data, toolCallId: "other" } }],
+    [request, { ...resolved, data: { ...resolved.data, by: "unknown" } }],
+    [request, { ...resolved, data: { ...resolved.data, extra: "PRIVATE" } }],
+    [{ ...request, data: { ...request.data, approvalMode: "unknown" } }, resolved],
+    [{ ...request, content: "PRIVATE" }, resolved],
+  ]) {
+    const context = gather([plan, ...records, user]);
+    assert.deepEqual(context.gaps, ["reference"]);
+    assert.deepEqual(context, ["yes"]);
+  }
+});
+
+test("a changed approval invalidates the previously projected proposal", () => {
+  const answer = { ...resolved, data: { ...resolved.data } };
+  const branch = [{ ...user, content: "x".repeat(90) }, plan, request, answer, user];
+  const ctx = { sessionManager: { getBranch: () => branch } } as ExtensionCtx;
+  const view = new SessionContextGatherer().gather(ctx, 64, { subject: "read", lifetime: new AbortController().signal });
+  assert.equal(view.current?.(), true);
+  answer.data.approved = false;
+  assert.equal(view.current?.(), false);
+});
+
 test("unrecognized or malformed custom markers remain boundaries", () => {
   const data = { toolCallId: "id", toolName: "bash" };
   for (const entry of [

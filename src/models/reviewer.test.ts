@@ -44,6 +44,23 @@ function currentChatModel() {
   };
 }
 
+test("chat shares the evidence rules once and preserves both independent native questions", () => {
+  for (const lang of ["zh", "en"] as const) for (const consent of [true, false]) {
+    const t = getI18n(lang);
+    const protocol = new NativeDecisionProtocol(consent);
+    const input = { tool: "bash", subject: "example", contextSection: [] as ReviewContext,
+      evidence: { cwd: "/repo", behaviors: [], targets: [], contextStatus: "complete", preapproved: true } };
+    const prompt = chatPrompt(protocol, input, t);
+    assert.equal(prompt.split(t.nativeDecision.classifyOnly).length, 2);
+    const [questions, evidence] = prompt.split("\n");
+    const { instructions, ...fields } = JSON.parse(questions);
+    assert.equal(instructions, t.nativeDecision.classifyOnly);
+    for (const q of Object.values<{ instructions: string }>(fields)) q.instructions = instructions + " " + q.instructions;
+    assert.deepEqual(fields, protocol.questions(t, input));
+    assert.deepEqual(JSON.parse(evidence), protocol.state(input));
+  }
+});
+
 test("compact prompt requests labels only for numbered excerpts", () => {
   const context = [] as ReviewContext;
   Object.assign(context, { compact: { count: 1, passages: [{ role: "user", text: "example", id: 0 }] }, advisory: true });

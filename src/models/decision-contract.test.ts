@@ -29,7 +29,12 @@ async function exercise(backend: Backend, fields: Record<string, string>, lang: 
     async complete(_: unknown, transcript: { messages: { content: string }[] }) {
       calls++;
       const [q, evidence] = transcript.messages[0].content.split("\n");
-      payload = { state: JSON.parse(evidence), questions: JSON.parse(q) };
+      const { instructions, ...questions } = JSON.parse(q);
+      assert.equal(instructions, getI18n(lang).nativeDecision.classifyOnly);
+      for (const question of Object.values<{ instructions: string }>(questions)) {
+        question.instructions = instructions + " " + question.instructions;
+      }
+      payload = { state: JSON.parse(evidence), questions };
       return { role: "assistant", provider: model.provider, model: model.id, stopReason: "stop",
         content: [{ type: "text", text: JSON.stringify(fields) }] };
     },

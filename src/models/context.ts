@@ -96,6 +96,46 @@ function startupRecord(entry: unknown): boolean {
     (entry.customType === "session_activation" && (!("data" in entry) || entry.data === undefined));
 }
 
+// OMP journals these as custom entries, without the live approvalId. Only
+// complete affirmative pairs are transparent. Never send their reasons to a reviewer.
+function approvalRecord(entry: unknown) {
+  if (!entry || typeof entry !== "object" || !("type" in entry) || entry.type !== "custom" ||
+      !("customType" in entry) || !("data" in entry) || !entry.data || typeof entry.data !== "object" ||
+      Array.isArray(entry.data) || "message" in entry || "content" in entry || "role" in entry) return;
+  const d = entry.data as Record<string, unknown>;
+  if (typeof d.toolCallId !== "string" || !d.toolCallId || typeof d.toolName !== "string" || !d.toolName ||
+      (d.reason !== undefined && typeof d.reason !== "string")) return;
+  const requested = entry.customType === "tool_approval_requested";
+  if (requested) {
+    if (typeof d.requestedAt !== "string" || !d.requestedAt ||
+        (d.parentToolCallId !== undefined && typeof d.parentToolCallId !== "string") ||
+        typeof d.approvalMode !== "string" || !["yolo", "always-ask", "always-ask-cached", "write"].includes(d.approvalMode) ||
+        Object.keys(d).some(k => !["toolCallId", "toolName", "reason", "requestedAt", "parentToolCallId", "approvalMode"].includes(k))) return;
+  } else if (entry.customType !== "tool_approval_resolved" || d.approved !== true ||
+      (d.by !== "local" && d.by !== "extension") || typeof d.resolvedAt !== "string" || !d.resolvedAt ||
+      Object.keys(d).some(k => !["toolCallId", "toolName", "reason", "resolvedAt", "approved", "by"].includes(k))) return;
+  return { requested, key: JSON.stringify([d.toolCallId, d.toolName]) };
+}
+
+function beforeMetadata(branch: unknown[], end: number, startup = false) {
+  let waiting: Set<string> | undefined;
+  let i = end;
+  for (; i >= 0; i--) {
+    const entry = branch[i];
+    if (metadata(entry) || (startup && startupRecord(entry))) continue;
+    const approval = approvalRecord(entry);
+    if (!approval) break;
+    if (approval.requested) {
+      if (!waiting?.delete(approval.key)) break;
+    } else {
+      waiting ??= new Set();
+      if (waiting.has(approval.key)) break;
+      waiting.add(approval.key);
+    }
+  }
+  return waiting?.size ? end : i;
+}
+
 // Leaf checks alone miss edits under an existing ID. Compare the reviewed
 // prefix, not tool outputs, model reasoning or subsequent non-user events.
 function fingerprint(branch: unknown[], length: number) {
@@ -104,7 +144,7 @@ function fingerprint(branch: unknown[], length: number) {
     const entry = branch[i];
     const row = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
     const m = messageAt(entry);
-    hash.update(JSON.stringify([row?.id, row?.parentId, row?.type, row?.customType, m?.role,
+    hash.update(JSON.stringify([row?.id, row?.parentId, row?.type, row?.customType, approvalRecord(row), m?.role,
       m?.role === "user" ? userOrigin(m) : undefined, m?.stopReason, m?.source, m?.synthetic, m?.parentIrc,
       m?.role === "user" || m?.role === "assistant" ? (Array.isArray(m.content)
         ? m.content.map(part => part?.type === "text" ? ["text", part.text] : [part?.type]) : m.content) : undefined]));
@@ -189,15 +229,12 @@ export class SessionContextGatherer {
         const earlier = seenUser;
         seenUser = true;
         if (!add(message, i, earlier)) continue;
-        let p = i - 1;
-        while (p >= 0 && metadata(branch[p])) p--;
+        const p = beforeMetadata(branch, i - 1);
         if (p < 0) continue;
         // A fresh OMP draft may contain startup records before its first user.
         // They cannot hide a prior assistant turn at the root. Never bridge them
         // to a previous conversation or include their private payloads.
-        let start = p;
-        while (start >= 0 && (metadata(branch[start]) || startupRecord(branch[start]))) start--;
-        if (start < 0) continue;
+        if (startupRecord(branch[p]) && beforeMetadata(branch, p, true) < 0) continue;
         const previous = messageAt(branch[p]);
         if (!previous || previous.synthetic || previous.source === "extension" || previous.parentIrc) {
           gaps.add("reference");
