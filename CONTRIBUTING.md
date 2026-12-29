@@ -13,10 +13,22 @@ Both host manifests point at `dist/index.js`. The build bundles the syntax parse
 
 Before publishing, run `npm run check:package` with Bun on your path and dependencies installed. The `prepack` hook rebuilds the entry. The check installs the actual tarball offline into a temporary directory with install scripts disabled, then imports both manifest entries under Node. It leaves the checkout's `dist/index.js` available for host testing. A local import checks the package layout only. Exercise both host loaders separately.
 
+## Host integration checks
+
+Run these from the project root after building. Pass an absolute path to the installed package directory. The OMP check also accepts a prepared source checkout with dependencies and the export viewer built. Run it separately with 19.8.15 and 19.8.16. The Pi check uses Node 24 and Pi 1.12.0.
+
+```sh
+bun scripts/check-omp.mjs /path/to/@oh-my-pi/pi-coding-agent
+node scripts/check-pi.mjs /path/to/@earendil-works/pi-coding-agent
+```
+
+These checks use isolated temporary profiles, real extension loaders and runners, and scripted dialogs. The OMP wrapper dispatches to a recording tool. By default neither check runs shell commands or sends model requests. On macOS or Linux, append `--native` to the OMP 19.8.16 command for six additional checks using the real Bash tool. They write temporary marker files with `printf` and check the filesystem after approvals, denials and input changes. Check a real terminal and reviewer separately before publishing.
+
 ## Where to make a change
 
 | Change | Start here | Check alongside it |
 |---|---|---|
+| Final checks and native approvals | `src/runtime/dispatch.ts` | `src/runtime/dispatch.test.ts` and the host integration checks above |
 | Host registration or session switching | `src/index.ts` and `src/runtime/session.ts` | `src/index.test.ts` |
 | Bash words, redirects, Git or cwd | `src/analysis/shell/analyze.ts` | Adjacent syntax and behavior tests |
 | Eval calls, magic directives or write targets | `src/analysis/eval/source.ts`, `analyze.ts` and `write-review.ts` | Adjacent analyzer tests and `src/tools/eval-tool.test.ts` |
@@ -79,6 +91,8 @@ Each Bash and Eval surface gets the same 32 seeded sets of tasks. The reviewer a
 Compare rates only for `eligible` rows: no unauthorized dispatch, silent refusal of authorized work or block in place of a required consent decision. `byCase` breaks down what happened to each variant. Treat the three reviewer responses as separate stress controls, not a model of their real frequency.
 
 ## Reviewing changes to the approval flow
+
+Run `bun test src/approval/task-consent.test.ts` for task grants across inputs. Keep first-use consent, same-input reuse and per-operation rechecks separate. Compare default auto, task auto and review-all routing separately. An ordinary direct call in the main OMP UI should reach consent review exactly once with task auto enabled. A static pass must still stop if input changes before dispatch. Check that preapproval reuses excerpts without relaxing completeness. The OMP 19.8.16 recording check exercises a bounded journal read and an ordinary command through the real runner without connecting to a host.
 
 - On OMP, compare native Bash with the plugin using isolated `deny` and `prompt` rules. Verify both the dialogs and the resulting filesystem state. Check that a denied host prompt cannot save a plugin grant. Confirm that a replacement cell cannot save a grant for the original input.
 - For long approvals, leave the RPC confirmation open for more than five minutes before accepting, declining or cancelling. Verify no execution while waiting. Test model deadlines separately because only host-owned dialogs pause the OMP timer.

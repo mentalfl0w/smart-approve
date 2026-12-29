@@ -1,10 +1,11 @@
 {
   "name": "smart-approve",
   "description": "High-risk-only approval hook with LLM risk analysis, behavior detection, protected-path interception, and decision memory for oh-my-pi (OMP) and pi-agent.",
-  "version": "4.4.0",
+  "version": "5.0.0",
   "type": "module",
   "files": [
     "dist/index.js",
+    "CHANGELOG.md",
     "CONTRIBUTING.md",
     "THIRD_PARTY_NOTICES.md"
   ],
