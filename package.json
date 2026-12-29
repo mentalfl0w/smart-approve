@@ -5,8 +5,12 @@
   "type": "module",
   "files": [
     "dist/index.js",
+    "README.zh-CN.md",
     "CHANGELOG.md",
+    "CHANGELOG.zh-CN.md",
     "CONTRIBUTING.md",
+    "CONTRIBUTING.zh-CN.md",
+    "docs/*.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "keywords": [
