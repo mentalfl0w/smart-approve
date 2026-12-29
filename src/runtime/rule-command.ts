@@ -1,4 +1,5 @@
 import { confirmed, describeForms, type CommandForm } from "../approval/command-form";
+import { preapprovalEnabled } from "../approval/policy";
 import { inspectCommand } from "../approval/semantic-scope";
 import { relative } from "node:path";
 import { displayPrompt, waitForDialog } from "../approval/dialog";
@@ -124,7 +125,8 @@ export async function handleRuleCommand(
       return;
     }
     const lifetime = lifetimes.signal(sessionIdOf(ctx));
-    const signal = reviewSignal(lifetime, ctx.signal, config.reviewSignal);
+    const signal = reviewSignal(lifetime, ctx.signal, config.reviewSignal,
+      action === "preapprove" ? lifetimes.pending(sessionIdOf(ctx)) : undefined);
     const { sessionId, project, current, active, choose, confirm } = ruleDialogs(ctx, t, signal);
     await inReviewTurn(lifetime, DIALOG, signal, async () => {
       if (!current()) return;
@@ -143,6 +145,28 @@ export async function handleRuleCommand(
         return;
       }
       if (!ctx.hasUI || !sessionId) return ctx.ui.notify?.(t.ruleUIRequired, "warning");
+      if (action === "preapprove") {
+        const { cwd } = ctx;
+        const ready = () => active() && ctx.cwd === cwd && ctx.agent?.kind === "main" &&
+          preapprovalEnabled(config.config) && ctx.hasPendingMessages?.() === false;
+        if (!project || !cwd || !ctx.ui.editor || !ready()) return ctx.ui.notify?.(t.preapproveUnavailable, "warning");
+        const command = await waitForDialog(signal, () => ctx.ui.editor!(t.preapproveExample, "", { signal }));
+        if (!command || !ready()) return;
+        const read = inspectCommand(command, cwd, project);
+        const range = read.turnReads ?? read.workflowRange;
+        if (!range || !read.scope || !Number.isFinite(read.logLines) || read.oneShot || read.critical) {
+          return ctx.ui.notify?.(t.preapproveExample, "warning");
+        }
+        const form = { ...range, preapproved: true as const };
+        const details = [JSON.stringify(command), location(t, "session", project, cwd), t.ruleModel(config.config.model),
+          describeForms(t, [form]), t.preapproveFuture].join("\n");
+        const yes = await waitForDialog(signal, () => ctx.ui.confirm(t.preapproved, displayPrompt(details), { signal }));
+        if (yes && ready()) {
+          const saved = rules.add(sessionId, cwd, read.scope, config.config.model, t.ruleDefault, form, project);
+          ctx.ui.notify?.(t.ruleSaved(saved), "info");
+        }
+        return;
+      }
       if (action === "suggestions") {
         const items = project ? rules.suggestions(project, config.config.model) : [];
         if (!items.length) return ctx.ui.notify?.(t.suggestionsEmpty, "info");

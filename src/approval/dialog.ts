@@ -84,7 +84,7 @@ export async function waitForDialog<T>(
 type Answer =
   | { ok: boolean; remember: RememberChoice }
   | { ok: true; remember: "turn" }
-  | { ok: true; remember: "workflow"; rule: string; words?: never }
+  | { ok: true; remember: "workflow"; rule: string; words?: never; preapproved?: true }
   | { ok: true; remember: "extend" | "similar"; rule: string; words?: string[] };
 const denied: Answer = { ok: false, remember: "none" };
 
@@ -106,7 +106,7 @@ export async function confirmWithRemember(
     word?: string;
     suggestions?: readonly string[];
     fixed?: boolean;
-    workflow?: { label: string; body: string };
+    workflow?: { label: string; body: string; preapprove?: boolean };
     extension?: { details: string; text: string; revise: boolean };
   },
   suggestion?: { hint: string; review: () => Promise<void> },
@@ -173,6 +173,7 @@ export async function confirmWithRemember(
   let menu = full;
   if (workflow) {
     choices.push(workflow.label);
+    if (workflow.preapprove) choices.push(t.preapproveRead);
     menu = title + "\n" + workflow.body;
     if (extension) more.push(t.extendRule);
     if (suggestion) more.push(t.reviewSuggestion);
@@ -191,6 +192,9 @@ export async function confirmWithRemember(
   if (more.length) choices.push(t.moreChoices);
   choices.push(t.deny);
   let choice = await select(menu, choices);
+  if (workflow?.preapprove && choice === t.preapproveRead) {
+    return { ok: true, remember: "workflow", rule: t.ruleDefault, preapproved: true };
+  }
   if (workflow && choice === workflow.label) {
     return { ok: true, remember: "workflow", rule: t.ruleDefault };
   }

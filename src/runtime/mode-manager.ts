@@ -64,12 +64,13 @@ export class ModeManager {
   }
 
   /** Human-readable status block for `/smart-approve status`. */
-  status(sessionId?: string): string {
+  status(sessionId?: string, hostStatus?: string): string {
     const c = this.configStore.config;
     return [
       `enabled: ${this.enabled(sessionId)}`,
       `enabled at startup: ${c.enabled}`,
       `mode: ${c.mode}`,
+      ...(hostStatus ? [hostStatus] : []),
       `reviewAll: ${c.reviewAll} (review every covered call even when static analysis flags nothing)`,
       `consentReview: ${!c.consentReview ? "off (legacy)"
         : !this.enabled(sessionId) ? "inactive" : "on (reviewed direct Bash and Eval)"}`,

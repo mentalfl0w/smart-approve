@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { EvidenceRequest, ReviewContext } from "../models/context";
 import { isAbsolute, relative, sep } from "node:path";
 /**
@@ -27,7 +28,7 @@ import { projectRoot, type RuleReview, type SemanticRules } from "./semantic";
 import { reviewSuggestion } from "../runtime/rule-command";
 import { reviewSignal, sessionIdOf, watchReviewHistory, type RestartDialog, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
-import { logReview, requiresRiskReview, reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
+import { logReview, preapprovalEnabled, turnReadsEnabled, requiresRiskReview, reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
 import type { I18n, Lang } from "../i18n";
 import { confirmWithRemember, formatReviewBody } from "./dialog";
@@ -44,6 +45,8 @@ interface Coverage {
   complete: boolean;
   detail: string;
   context?: ReviewContext;
+  repeatedStop?: boolean;
+  rememberStop?: () => void;
 }
 
 export interface ModelInvokerLike {
@@ -82,6 +85,7 @@ export interface ApprovalDeps {
 /** One reviewable operation.  `displaySubject` is what the user may see;
  *  `promptSubject` is the exact evidence handed to the model. */
 export interface ApprovalRequest {
+  consent?: boolean;
   afterSuccess?: (save: () => void) => void;
   toolName: string;
   /** Localized primary label, used in titles and decision reasons. */
@@ -95,6 +99,8 @@ export interface ApprovalRequest {
   contentTruncated?: boolean;
   /** Positive static evidence, not the absence of a danger label. */
   lowImpact?: boolean;
+  /** Only an ordinary direct task call can match a previous prohibition. */
+  retryInput?: Record<string, unknown>;
   /** A stable, statically eligible exact local read for current-turn consent. */
   turnRead?: () => boolean;
   writes?: readonly WriteTarget[];
@@ -119,6 +125,8 @@ export interface ApprovalRequest {
   manualReview?: "critical" | "task" | "path-only" | "restart" | "truncated";
   /** Session and persistent grants cannot satisfy a turn-only log check. */
   reviewLogs?: boolean;
+  /** Explicit, bounded read choices. Ordinary session and exact grants stay excluded. */
+  taskRange?: boolean;
   childMatch?: boolean;
   discloseChild?: boolean;
   /** Explicit delegation can direct one confirmation to the root operator. */
@@ -141,9 +149,16 @@ export function cancelledResult(): AgentToolResult {
 
 type Denial = { allowed: false; source: ApprovalSource; result: AgentToolResult };
 
-export type ApprovalOutcome =
-  | { allowed: true; source: "allowlist" | "model" | "user"; commit?: () => AgentToolResult | undefined }
-  | Denial;
+export interface Approved {
+  allowed: true;
+  source: "allowlist" | "model" | "user";
+  /** Stop holding the UI queue when OMP will check the decision later. */
+  release?: () => void;
+  current?: () => boolean;
+  commit?: () => AgentToolResult | undefined;
+}
+
+export type ApprovalOutcome = Approved | Denial;
 
 /** Per-session in-flight analysis count so parallel calls do not clear each
  *  other's status indicator. */
@@ -172,9 +187,11 @@ function endAnalysisStatus(owner: object, ctx: ExtensionCtx): void {
 type TurnReceipt = { anchor: string; current: () => boolean };
 
 export class ApprovalFlow {
+  // At most one restriction per tool and input. No positive verdict or raw content survives.
+  private readonly stops = new WeakMap<AbortSignal, { key: string; settings: AbortSignal }>();
   private readonly turnGrants = new WeakMap<AbortSignal, Map<string, TurnReceipt | null>>();
   // The existing matcher only sees source IDs explicitly granted in this trial and turn.
-  private readonly turnReadSources = new WeakMap<AbortSignal, { settings?: AbortSignal; ids: Set<string> } | null>();
+  private readonly turnReadSources = new WeakMap<AbortSignal, { settings?: AbortSignal; actor?: ExtensionCtx["agent"]; ids: Set<string> } | null>();
 
   constructor(private readonly deps: ApprovalDeps) {}
 
@@ -218,6 +235,18 @@ export class ApprovalFlow {
     return this.current(ctx, this.exactKey(tool, cwd, subject));
   }
 
+  private indexTurnRead(turn: AbortSignal, settings: AbortSignal | undefined, actor: ExtensionCtx["agent"], id?: string): boolean {
+    let entry = this.turnReadSources.get(turn);
+    if (turn.aborted || settings?.aborted || entry === null) return false;
+    if (id === undefined) return true;
+    if (!entry || entry.settings !== settings || entry.actor?.kind !== actor?.kind || entry.actor?.id !== actor?.id) {
+      entry = { settings, actor: actor && { ...actor }, ids: new Set() };
+      this.turnReadSources.set(turn, entry);
+    }
+    entry.ids.add(id);
+    return true;
+  }
+
   private writeTurnGrant(turn: AbortSignal, key: string, receipt: TurnReceipt | null): void {
     if (turn.aborted) return;
     let grants = this.turnGrants.get(turn);
@@ -240,12 +269,12 @@ export class ApprovalFlow {
     // A direct SDK enqueue may precede message_start and skip input entirely.
     let initiallyQueued: boolean | undefined;
     try { initiallyQueued = ctx.hasPendingMessages?.(); } catch { return this.aborted(); }
-    const consent = this.deps.explicitConsentReview === true;
+    const consent = request.consent === true;
     // Structured task-log continuation is already a separate, explicit grant.
     // It is not general decision memory and never takes the automatic model path.
     const taskLog = consent && request.reviewLogs === true &&
       (request.semantic?.turnReads?.taskRead === true || request.childMatch === true);
-    const trial = consent && !taskLog;
+    const trial = consent && !taskLog && !request.taskRange;
     const historyChanged = watchReviewHistory(ctx, trial);
     const canVerifyConsent = !trial || !!sessionId && initiallyQueued === false && !historyChanged();
     // On older hosts, keep restrictive verdicts and one-shot manual approval,
@@ -272,7 +301,9 @@ export class ApprovalFlow {
     const initialMode = config.mode;
     const dialog = request.manualReview === "restart" && !ctx.hasUI ? request.restartDialog : undefined;
     const hasUI = () => dialog ? !dialog.asked && !dialog.owner.aborted : ctx.hasUI === true;
-    const plan = () => reviewPlan(config, hasUI(), request.manualReview !== undefined || !!request.reviewLogs, initialMode);
+    let verifyRange = false;
+    const plan = () => reviewPlan(config, hasUI(), request.manualReview !== undefined ||
+      (!!request.reviewLogs && !verifyRange), initialMode);
     const remember = !trial && config.rememberDecisions && request.grants.length > 0;
     const selector = config.model;
     const root = request.semantic ? projectRoot(ctx) : undefined;
@@ -283,21 +314,30 @@ export class ApprovalFlow {
     let semantic: RuleReview | undefined;
     const rules = this.deps.rules;
     const group = request.semantic?.turnReads;
+    const readSources = () => {
+      const entry = turnSignal && this.turnReadSources.get(turnSignal);
+      if (!entry || entry.settings !== settings || entry.actor?.kind !== ctx.agent?.kind ||
+          entry.actor?.id !== ctx.agent?.id) return;
+      return entry;
+    };
     const directory = trial && group && root ? relative(root, request.cwd) : undefined;
     const workflow = trial && canVerifyConsent && turnSignal && rules && root && sessionId && request.afterSuccess &&
       directory !== undefined && directory !== ".." && !directory.startsWith(`..${sep}`) && !isAbsolute(directory) &&
-      initialMode === "interactive" && !request.manualReview && !request.reviewLogs &&
+      (initialMode === "interactive" || turnReadsEnabled(config)) &&
+      !request.manualReview && !request.reviewLogs &&
       group?.reads?.length && !group.taskRead && !group.rawCount && !group.filteredOutputs && request.semantic
       ? { turn: turnSignal, rules, root, sessionId, evidence: {
         scope: request.semantic.scope, form: request.semantic.form, operations: request.semantic.operations, turnReads: group,
       } } : undefined;
     const workflowLive = () => !!workflow && ctx.hasUI && !!ctx.ui.select && config.rememberDecisions &&
       config.mode === initialMode && config.model === selector && !settings?.aborted &&
-      projectRoot(ctx) === workflow.root && turns?.workflowReady(ctx) === true;
+      projectRoot(ctx) === workflow.root && (initialMode === "interactive" ? turns?.workflowReady(ctx) === true :
+        turnReadsEnabled(config) &&
+        ctx.agent?.kind === "main" && turns?.canRecheck(ctx) === true && !turns.linked(ctx));
 
     // Recheck after waiting. Only an explicit grant covering every target
     // can spare the next caller its own review.
-    let recheck: ApprovalOutcome | undefined;
+    let recheck: Approved | undefined;
     let staleSubset = false;
     const preflight = (fresh = false, allowTurnReuse = false): ApprovalOutcome | undefined => {
       if (stale()) return this.aborted();
@@ -307,12 +347,12 @@ export class ApprovalFlow {
         const invalid = this.validateApproval(request, sessionId);
         if (invalid || !allowTurnReuse) return invalid;
         if (workflow && workflowLive()) {
-          const sources = this.turnReadSources.get(workflow.turn);
-          if (sources && sources.settings === settings) {
+          const sources = readSources();
+          if (sources) {
             const { readMatches } = workflow.rules.review(workflow.sessionId, request.cwd, workflow.evidence,
               selector, workflow.root, true, sources.ids);
             if (readMatches?.length) return { allowed: true, source: "allowlist", commit: () => {
-              if (!workflowLive() || this.turnReadSources.get(workflow.turn) !== sources) return cancelledResult();
+              if (!workflowLive() || readSources() !== sources) return cancelledResult();
               try { workflow.rules.useReads(readMatches, workflow.sessionId); }
               catch { return this.revokedGrant().result; }
             } };
@@ -356,19 +396,24 @@ export class ApprovalFlow {
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
       semantic = undefined;
-      if ((initialMode === "interactive" || request.semantic?.turnReads) &&
+      if ((initialMode === "interactive" || request.semantic?.turnReads || request.taskRange) &&
           config.mode === initialMode && remember && config.rememberDecisions &&
           root && sessionId && ctx.hasUI && ctx.ui.select && !request.manualReview && request.semantic && this.deps.rules) {
         if (selector !== config.model || root !== projectRoot(ctx)) return this.aborted();
         if (rangeReady && !turns?.workflowReady(ctx)) return this.aborted();
         const rules = this.deps.rules;
+        const indexed = request.taskRange && group ? readSources() : undefined;
         semantic = rules.review(sessionId, request.cwd, request.semantic, selector, root, initialMode === "auto" || !!request.reviewLogs,
-          undefined, taskLog);
+          undefined, { taskReadsOnly: taskLog, preapproved: !!request.taskRange, turnIds: indexed?.ids });
         const { match, readMatches = [] } = semantic;
         if (match || readMatches.length) {
-          const scoped: ApprovalOutcome = { allowed: true, source: "allowlist", commit: () => {
+          const sources = match ? [match] : readMatches;
+          const standing = sources.some(entry => entry.forms?.[0]?.preapproved);
+          const usesIndex = indexed && readMatches.some(source => indexed.ids.has(source.rule.id));
+          const scoped: Approved = { allowed: true, source: "allowlist", commit: () => {
             if (config.mode !== initialMode || !config.rememberDecisions || !ctx.hasUI ||
                 config.model !== selector || projectRoot(ctx) !== root) return cancelledResult();
+            if (usesIndex && (readSources() !== indexed || !turns?.canRecheck(ctx) || turns.linked(ctx))) return cancelledResult();
             if ((readMatches.length || match?.forms?.[0]?.workflow) && !turns?.workflowReady(ctx)) return cancelledResult();
             try {
               if (match) rules.use(match, sessionId);
@@ -378,25 +423,30 @@ export class ApprovalFlow {
             }
             logger.log(`${request.toolName}: confirmed scope ${match?.rule.id ?? readMatches.map(r => r.rule.id).join(",")}`);
           } };
-          if (taskLog || (match ? [match] : readMatches).every(entry =>
+          if ((!standing && taskLog) || sources.every(entry =>
             this.current(ctx, this.scopeKey(request.cwd, selector, entry.rule.scope, entry.forms)))) return scoped;
+          verifyRange = standing;
           recheck = scoped;
         }
       }
     };
 
-    // Queue followers recheck memory only after the caller accepts or cancels
-    // the dispatch. A prompt alone never publishes a grant.
+    // Release the dialog at handoff, even if OMP still has a prompt to show.
+    // Queued followers can reuse only grants already published by a successful result.
     let dispatch: ReturnType<typeof Promise.withResolvers<void>> | undefined;
     const untilDispatch = () => dispatch?.promise;
-    const release = () => dispatch?.resolve();
+    const release = () => {
+      signal?.removeEventListener("abort", release);
+      dispatch?.resolve();
+    };
     let assessment: RiskAnalysis | null = null;
     let basis = "";
     const review = async (): Promise<ApprovalOutcome> => {
       const early = preflight(false, true);
       if (early) return early;
       const start = plan();
-      const enabled = request.manualReview !== "restart" && request.manualReview !== "task" && !request.reviewLogs && usesModel(config.llmAnalysis, start);
+      const enabled = request.manualReview !== "restart" && request.manualReview !== "task" &&
+        (!request.reviewLogs || (verifyRange && preapprovalEnabled(config) && turns?.canRecheck(ctx) === true)) && usesModel(config.llmAnalysis, start);
       let failure = "";
       // Only scope and operation names enter the chat prompt. No stored permissions or IDs.
       const advice = semantic && initialMode === "interactive" ? {
@@ -405,11 +455,12 @@ export class ApprovalFlow {
       const revalidating = !!recheck || staleSubset;
       const constrained = trial || revalidating;
       const coverage: Coverage | undefined = constrained ? { complete: false, detail: "" } : undefined;
-      const compact = trial && !revalidating && canVerifyConsent && lifetime && start.kind === "auto"
-        && !request.contentTruncated && !request.manualReview ? lifetime : undefined;
+      // Reuse the evidence index for preapprovals, never the relaxed completeness rule.
+      const compact = (verifyRange || (trial && !revalidating && start.kind === "auto")) &&
+        canVerifyConsent && !request.contentTruncated && !request.manualReview ? lifetime : undefined;
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice, reason => {
         failure = t.review[reason];
-      }, coverage, revalidating ? this.deps.constraintReviewer : undefined, compact) : null;
+      }, coverage, revalidating || consent ? this.deps.constraintReviewer : undefined, compact, verifyRange) : null;
       assessment = analysis;
       reviewed = coverage?.context;
       if (stale()) return this.aborted();
@@ -433,18 +484,22 @@ export class ApprovalFlow {
         this.turnReadSources.set(turnSignal, null);
       }
       if (authorization === "prohibited" || (constrained && analysis?.legacyVeto)) {
-        basis = analysis?.legacyVeto ? t.review.veto : t.review.prohibited;
+        coverage?.rememberStop?.();
+        basis = coverage?.repeatedStop ? t.review.repeatedStop : analysis?.legacyVeto ? t.review.veto : t.review.prohibited;
         return this.applyAutoDecision(request, { verdict: "block", reason: "ai-recommend" }, analysis, ctx, basis);
       }
       const needsConfirmation = authorization === "confirmation_required";
       const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, !revalidating && request.lowImpact === true);
       const verifiable = revalidating ? !!sessionId && initiallyQueued === false && !watchReviewHistory(ctx, true)() : canVerifyConsent;
-      const enough = coverage?.complete || (compact && reviewed?.advisory && authorization === "in_scope");
+      const enough = coverage?.complete || (!revalidating && compact && reviewed?.advisory && authorization === "in_scope");
       const lacksContext = constrained && (!verifiable || !enough) && automatic?.verdict === "allow";
       const decision = lacksContext ? null : automatic;
       // This verdict is operation-specific. Never refresh a whole rule, even on
       // a positive answer, and still consume the original live grant at commit.
-      if (recheck && decision?.verdict === "allow" && authorization === "in_scope" && !request.manualReview) return recheck;
+      if (recheck && decision?.verdict === "allow" && authorization === "in_scope" && !request.manualReview) {
+        basis = verifyRange ? t.rechecked : t.review.inScope;
+        return recheck;
+      }
       basis = needsConfirmation ? t.review.confirmationRequired : lacksContext ? t.review.contextRequired + (coverage?.detail ?? "")
         : analysis ? policyExplanation(analysis, decision, t) : enabled ? failure || t.review.invalid : t.decisionSourceAnalysisDisabled;
       const saveTurn = turnRead && coverage?.complete && current.kind === "human" && decision?.verdict === "allow" &&
@@ -461,18 +516,7 @@ export class ApprovalFlow {
         } : undefined;
       const saveWorkflow = workflow && coverage?.complete && current.kind === "human" && decision?.verdict === "allow" &&
         analysis?.authorization === "in_scope" && analysis.risk === "low"
-        ? (id?: string) => {
-          if (!workflowLive()) return false;
-          let entry = this.turnReadSources.get(workflow.turn);
-          if (entry === null) return false;
-          if (id === undefined) return true;
-          if (!entry || entry.settings !== settings) {
-            entry = { settings, ids: new Set() };
-            this.turnReadSources.set(workflow.turn, entry);
-          }
-          entry.ids.add(id);
-          return true;
-        } : undefined;
+        ? (id?: string) => workflowLive() && this.indexTurnRead(workflow.turn, settings, ctx.agent, id) : undefined;
       const prompt = (note?: string) => inReviewTurn(dialog?.owner ?? owner, DIALOG, signal, async () => {
         const stopped = preflight(revalidating || needsConfirmation || current.kind === "auto" && decision?.verdict === "block");
         if (stopped) return stopped;
@@ -531,21 +575,23 @@ export class ApprovalFlow {
       const source = outcome.source === "allowlist" ? r.grant : outcome.source === "user" ? r.human
         : outcome.source === "model" ? r.automatic : outcome.source;
       const lines = [`${request.toolName} · ${outcome.allowed ? r.allowed : r.blocked} · ${source}`];
-      if (outcome.source !== "allowlist") {
+      if (outcome.source !== "allowlist" || assessment) {
         if (basis) lines.push(`${r.policy}: ${basis}`);
         if (assessment) lines.push(`${modelDetail(assessment)} · ${modelExplanation(assessment, t)}`);
       }
       rememberReview(lifetime, lines.join("\n"));
     };
+    // A review decision and the host's eventual execution are distinct history entries.
+    record();
     if (!outcome.allowed) {
       if (publishLabels && outcome.source !== "aborted" && !stale()) publishLabels();
-      record();
       return outcome;
     }
     // The caller runs commit synchronously just before dispatch. A queued
     // answer or a grant lookup alone is never the last authorization check.
     let consumed = false;
-    return { ...outcome, commit: () => {
+    const current = () => !stale() && !this.validateApproval(request, sessionId);
+    const commit = () => {
       if (consumed) return cancelledResult();
       consumed = true;
       try {
@@ -553,23 +599,19 @@ export class ApprovalFlow {
         const invalid = this.validateApproval(request, sessionId);
         if (invalid) return invalid.result;
         publishLabels?.();
-        // The host may still decline after tool_call. Release the review queue
-        // now, but publish new permissions only on a matching successful result.
+        // Publish new permissions only on a matching successful result.
         if (outcome.source === "user" && outcome.commit && request.afterSuccess) {
           request.afterSuccess(() => {
-            if (!stale() && !this.validateApproval(request, sessionId)) outcome.commit?.();
+            if (current()) outcome.commit?.();
           });
-          record();
           return;
         }
-        const stopped = outcome.commit?.();
-        if (!stopped) record();
-        return stopped;
+        return outcome.commit?.();
       } finally {
-        signal?.removeEventListener("abort", release);
         release();
       }
-    } };
+    };
+    return { ...outcome, release, current, commit };
   }
 
   private noUI(request: ApprovalRequest, reason: NoUIReason): ApprovalOutcome {
@@ -596,6 +638,7 @@ export class ApprovalFlow {
     coverage?: Coverage,
     modelInvoker = this.deps.modelInvoker,
     compact?: AbortSignal,
+    preapproved = false,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) {
@@ -603,7 +646,7 @@ export class ApprovalFlow {
       return null;
     }
 
-    beginAnalysisStatus(owner, ctx, t.analyzing);
+    let running = false;
     try {
       const subject = typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject;
       const contextSection: ReviewContext = request.includeContext !== false && config.contextMaxChars > 0
@@ -621,7 +664,24 @@ export class ApprovalFlow {
       logger.log(
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
-      return await modelInvoker.analyze(
+      const root = projectRoot(ctx);
+      const settings = this.deps.reviewSettingsSignal?.();
+      const life = this.deps.lifetimes;
+      const turn = request.retryInput && coverage?.complete && !contextSection.compact && !request.manualReview &&
+        !preapproved && config.rememberDecisions && config.mode === "auto" && settings && root && life?.canRecheck(ctx)
+        ? life.pending(sessionIdOf(ctx)) : undefined;
+      const key = turn && createHash("sha256").update(JSON.stringify([ctx.agent?.id, ctx.cwd, root, request.cwd,
+        config.model, ctx.model?.provider, ctx.model?.id, request.toolName, request.retryInput, subject,
+        request.behaviorLabels, contextSection])).digest("hex");
+      const stop = turn && this.stops.get(turn);
+      if (stop && stop.key === key && stop.settings === settings && coverage) {
+        coverage.repeatedStop = true;
+        logger.log("same input: repeated prohibited operation");
+        return { authorization: "prohibited" };
+      }
+      running = true;
+      beginAnalysisStatus(owner, ctx, t.analyzing);
+      const verdict = await modelInvoker.analyze(
         subject,
         request.toolName,
         contextSection,
@@ -631,20 +691,25 @@ export class ApprovalFlow {
         ctx,
         chatReview,
         {
-          cwd: request.cwd, projectRoot: projectRoot(ctx), behaviors: request.behaviorLabels,
+          cwd: request.cwd, projectRoot: root, behaviors: request.behaviorLabels,
           targets: request.writes?.filter(write => request.includeContext === undefined || write.protected || write.system)
             .flatMap(write => write.paths) ?? [],
           contentTruncated: request.contentTruncated,
-          contextStatus,
+          contextStatus, preapproved,
           onFailure,
         },
       );
+      if (turn && settings && key && coverage && verdict?.risk && verdict.authorization === "prohibited") {
+        // Publish only after the caller rechecks the branch, queue and settings.
+        coverage.rememberStop = () => this.stops.set(turn, { key, settings });
+      }
+      return verdict;
     } catch {
       onFailure("error");
       logger.log(`${request.toolName}: model request failed`);
       return null;
     } finally {
-      endAnalysisStatus(owner, ctx);
+      if (running) endAnalysisStatus(owner, ctx);
     }
   }
 
@@ -694,7 +759,8 @@ export class ApprovalFlow {
       }
     };
     const taskLog = request.reviewLogs === true && semantic?.turnReads?.taskRead === true;
-    const remember = !oneShot && (!this.deps.explicitConsentReview || taskLog) && request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
+    const life = this.deps.lifetimes;
+    const remember = !oneShot && (!request.consent || taskLog || request.taskRange === true) && request.manualReview !== "restart" && config.rememberDecisions && request.grants.length > 0 &&
       !(config.mode === "auto" && requiresRiskReview(analysis));
     const sessionId = sessionIdOf(ctx);
     const selector = config.model;
@@ -725,9 +791,13 @@ export class ApprovalFlow {
     }, t);
     // A 1–1 pipeline range is redundant. A one-line read can still be combined.
     const range = semantic?.turnReads ?? semantic?.workflowRange;
+    const origin = request.taskRange && ctx.agent?.kind === "main" && life?.canRecheck(ctx)
+      ? { turn: life.pending(sessionId), settings: this.deps.reviewSettingsSignal?.(), actor: { ...ctx.agent } } : undefined;
+    const preapprove = !!origin && !!request.afterSuccess && !request.discloseChild && preapprovalEnabled(config);
     const workflow = range && (range.workflow === "ssh-reads-v1" || range.limit.max > 1) ? {
+      preapprove,
       label: range.taskRead ? t.taskReadAllow : range.workflow === "ssh-reads-v1" ? t.turnReadsAllow : t.workflowAllow(range.limit.max),
-      body: body([describeForms(t, [range]), t.ruleModel(selector),
+      body: body([describeForms(t, [range]), t.ruleModel(selector), ...(preapprove ? [t.preapproveDisclosure] : []),
         ...(semantic?.project !== request.cwd ? [`${t.ruleProject} = ${JSON.stringify(semantic?.project)}`] : [])].join("\n")),
     } : undefined;
     let extension;
@@ -775,6 +845,8 @@ export class ApprovalFlow {
     if (semantic && (reviewChanged() || !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     if (request.reviewLogs && outcome.remember !== "none" && outcome.remember !== "workflow") return this.aborted();
+    const savedRange = outcome.remember === "workflow" && outcome.preapproved && range
+      ? { ...range, preapproved: true as const } : range;
     // Until the caller has validated the actual dispatch, no other call may
     // see this answer in session rules or the persistent allow-list.
     return { allowed: true, source: "user", commit: () => {
@@ -788,7 +860,7 @@ export class ApprovalFlow {
         if (!semantic || !sessionId || !ctx.hasUI || !rules) return cancelledResult();
         if (!!semantic.form.words !== !!outcome.words) return cancelledResult();
         // A workflow range comes only from the local inspection and its dedicated menu choice.
-        const form = outcome.remember === "workflow" ? range
+        const form = outcome.remember === "workflow" ? savedRange
           : outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
         if (!form || (outcome.remember === "workflow" && (!workflow || !semantic.project))) return cancelledResult();
         try {
@@ -800,6 +872,13 @@ export class ApprovalFlow {
           return this.revokedGrant(t.ruleStorageError).result;
         }
         if (saveWorkflow && typeof saved === "string") saveWorkflow(saved);
+        // The same successful, explicit turn grant covers its separate reads, too.
+        if (origin && remembered === "workflow" && savedRange?.workflow === "ssh-reads-v1" &&
+            !savedRange.preapproved && !savedRange.taskRead && typeof saved === "string" &&
+            ctx.agent?.kind === "main" && ctx.agent.id === origin.actor.id && life?.canRecheck(ctx) &&
+            life.pending(sessionId) === origin.turn && this.deps.reviewSettingsSignal?.() === origin.settings) {
+          this.indexTurnRead(origin.turn, origin.settings, origin.actor, saved);
+        }
         this.confirmScope(ctx, this.scopeKey(request.cwd, selector, semantic.scope, [form]));
         notify(t.ruleSaved(typeof saved === "string" ? saved : saved.rule.id), "info");
       } else if (remembered === "session") {
@@ -829,9 +908,9 @@ export class ApprovalFlow {
       if (saved && sessionId && rules) {
         if (remembered === "workflow" && !this.deps.lifetimes?.workflowReady(ctx)) return cancelledResult();
         if (!rules.hasGrant(sessionId, saved)) return this.revokedGrant().result;
-        if (remembered === "workflow" && range?.taskRead && typeof saved === "string") {
+        if (remembered === "workflow" && savedRange?.taskRead && !savedRange.preapproved && typeof saved === "string") {
           const id = saved, project = semantic?.project;
-          const read = range.reads![0];
+          const read = savedRange.reads![0];
           this.deps.lifetimes?.bindRead(sessionId, {
             id, target: read.target!, max: read.limit!.max, cwd: request.cwd, model: selector,
             command: request.discloseChild ? request.displaySubject : undefined,

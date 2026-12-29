@@ -385,10 +385,9 @@ test("protected path reviews honor a remembered session choice", async () => {
     };
     const callHandler = host.handlers.get("tool_call")!.at(-1)!;
 
-    const first = await callHandler(
-      { toolName: "write", input: { path: "review.txt", content: "secret" } },
-      ctx,
-    );
+    const event = { toolName: "write", toolCallId: "save-path", input: { path: "review.txt", content: "secret" } };
+    const first = await callHandler(event, ctx);
+    await host.handlers.get("tool_result")![0]({ ...event, isError: false }, ctx);
     assert.equal(first, undefined);
     assert.equal(selectCalls, 1);
 

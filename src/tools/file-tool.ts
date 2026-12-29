@@ -1,10 +1,11 @@
 import type { I18n } from "../i18n";
 import type { ToolCallEvent, ExtensionCtx } from "../types";
 import { ProtectedPathMatcher } from "../analysis/paths";
-import { inspectWrite, describePath } from "../analysis/write-scope";
+import { inspectWrite, describePath, unchangedWrites } from "../analysis/write-scope";
 import { reviewPlan, usesModel } from "../approval/policy";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
-import { ApprovalFlow, type ApprovalDeps } from "../approval/flow";
+import type { GateAuthorization } from "./gate";
+import { ApprovalFlow, cancelledResult, type ApprovalDeps } from "../approval/flow";
 
 function collectProtectedTargets(event: ToolCallEvent): string[] {
   const targets = new Set<string>();
@@ -96,15 +97,17 @@ export class FileToolGate {
     this.approvalFlow = new ApprovalFlow(deps);
   }
 
-  async authorize(
+  async prepare(
     event: ToolCallEvent,
     ctx: ExtensionCtx,
-  ): Promise<void | { block: true; reason: string }> {
+    signal?: AbortSignal,
+    afterSuccess?: (save: () => void) => void,
+  ): Promise<GateAuthorization> {
     const life = this.deps.lifetimes;
     const linked = life?.linked(ctx);
     const parent = linked ? life?.taskGuard(ctx) : undefined;
-    if (linked && !parent?.signal) return { block: true, reason: "(aborted)" };
-    if (parent?.delegateLogsOnly) return { block: true, reason: this.deps.t.delegateLogsOnly };
+    if (linked && !parent?.signal) return { allowed: false, result: cancelledResult() };
+    if (parent?.delegateLogsOnly) return { allowed: false, result: { content: [{ type: "text", text: this.deps.t.delegateLogsOnly }] } };
     const config = this.deps.config;
     const cwd = ctx.cwd || process.cwd();
     const writes = collectProtectedTargets(event)
@@ -115,7 +118,8 @@ export class FileToolGate {
       write.system || sensitivePaths.isProtected(write.input, cwd, write.paths));
     const protectedWrites = writes.filter(write =>
       write.system || write.protected || sensitivePaths.isProtected(write.input, cwd, write.paths));
-    if (protectedWrites.length === 0) return;
+    if (protectedWrites.length === 0) return { allowed: true, commit: () =>
+      !parent?.signal?.aborted && unchangedWrites(writes) ? undefined : cancelledResult() };
 
     const plan = reviewPlan(config, ctx.hasUI === true, sensitive);
     const share = config.shareProtectedContent && usesModel(config.llmAnalysis, plan);
@@ -128,15 +132,15 @@ export class FileToolGate {
     const pending = sensitive || truncated || !config.rememberDecisions
       ? protectedWrites
       : this.deps.allowList.unapproved(event.toolName, protectedWrites, cwd, id);
-    const needsReview = life && pending.length < protectedWrites.length && protectedWrites.some(write =>
-      !pending.includes(write) && !this.approvalFlow.currentExact(ctx, event.toolName, cwd, write))
+    // Even a complete match goes through the normal grant path for revocation checks.
+    const targetsToCheck = !pending.length || (life && pending.length < protectedWrites.length && protectedWrites.some(write =>
+      !pending.includes(write) && !this.approvalFlow.currentExact(ctx, event.toolName, cwd, write)))
       ? protectedWrites : pending;
-    if (needsReview.length === 0) return;
 
     const t = this.deps.t;
-    const targets = needsReview.map(describePath);
+    const targets = targetsToCheck.map(describePath);
     const targetLabel = targets.join("\n");
-    const system = needsReview.some(write => write.system);
+    const system = targetsToCheck.some(write => write.system);
     const pathOnly = !config.shareProtectedContent || (share && change === undefined);
     const title = system
       ? t.systemSensitivePathLabel
@@ -146,8 +150,9 @@ export class FileToolGate {
     const behaviorLabels = system
       ? [t.systemSensitivePathBehavior, t.protectedPathBehavior]
       : [t.protectedPathBehavior];
-    const outcome = await this.approvalFlow.decide(
+    return this.approvalFlow.decide(
       {
+        afterSuccess,
         toolName: event.toolName,
         taskChanged: linked ? () => {
           const current = life?.taskGuard(ctx);
@@ -161,21 +166,15 @@ export class FileToolGate {
         contentTruncated: truncated,
         displaySubject: targetLabel,
         behaviorLabels,
-        grants: sensitive || truncated ? [] : needsReview,
-        requiredGrants: !sensitive && !truncated && needsReview.length < protectedWrites.length ? protectedWrites : undefined,
+        grants: sensitive || truncated ? [] : targetsToCheck,
+        requiredGrants: !sensitive && !truncated && targetsToCheck.length < protectedWrites.length ? protectedWrites : undefined,
         cwd,
         rememberScope: "both",
         title,
         manualReview: sensitive ? "critical" : truncated ? "truncated" : pathOnly ? "path-only" : undefined,
       },
       ctx,
-      reviewSignal(ctx.signal, parent?.signal),
+      reviewSignal(signal, ctx.signal, parent?.signal),
     );
-    const result = outcome.allowed ? outcome.commit?.() : outcome.result;
-    if (!result) return;
-    return {
-      block: true,
-      reason: result.content[0]?.text || t.userDenied(targetLabel),
-    };
   }
 }

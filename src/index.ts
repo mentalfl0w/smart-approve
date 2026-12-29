@@ -1,5 +1,5 @@
 /** Hosts retain native execution and permission checks for both Bash and Eval. */
-import { isDeepStrictEqual } from "node:util";
+import { Dispatch } from "./runtime/dispatch";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -18,7 +18,7 @@ import { SemanticRules } from "./approval/semantic";
 import { SessionContextGatherer } from "./models/context";
 import { ModelInvoker } from "./models/reviewer";
 import { NativeDecisionProtocol } from "./models/native-decision-protocol";
-import { AutoDecisionPolicy } from "./approval/policy";
+import { AutoDecisionPolicy, turnReadsEnabled } from "./approval/policy";
 import { ModeManager, type CoverageSummary } from "./runtime/mode-manager";
 import { BashToolGate } from "./tools/bash-tool";
 import { EvalToolGate } from "./tools/eval-tool";
@@ -39,10 +39,8 @@ class SmartApprove {
   private readonly coverage: CoverageSummary;
   private readonly modeManager: ModeManager;
   private readonly bashGate: BashToolGate;
-  private readonly consentBashGate?: BashToolGate;
-  private readonly consentEvalGate?: EvalToolGate;
   private readonly evalGate: EvalToolGate;
-  private readonly pending = new Map<string, (input: unknown) => void>();
+  private readonly dispatch: Dispatch;
   private procInputEnabled = false;
   private hostSessionId: string | undefined;
   private toolsInitialized = false;
@@ -59,7 +57,9 @@ class SmartApprove {
     this.modeManager = new ModeManager(this.configStore, this.logger, this.coverage);
     const lang = detectLang();
     const t = getI18n(lang);
-    this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t, this.rules);
+    const finalCheck = pi.supportsFinalToolCall === true;
+    this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t, this.rules, finalCheck);
+    this.dispatch = new Dispatch(finalCheck, this.command, this.lifetimes);
     const constraintReviewer = new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs,
       undefined, undefined, new NativeDecisionProtocol(true));
     const shared = {
@@ -72,6 +72,7 @@ class SmartApprove {
       contextGatherer: this.context,
       modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
       constraintReviewer,
+      explicitConsentReview: this.configStore.config.consentReview,
       policy: new AutoDecisionPolicy(this.configStore.config),
       logger: this.logger,
       lang,
@@ -80,56 +81,29 @@ class SmartApprove {
       hostTools: () => this.pi.getAllTools?.() ?? [],
     };
     this.bashGate = new BashToolGate(shared);
-    if (shared.config.consentReview) {
-      const consent = {
-        ...shared,
-        explicitConsentReview: true,
-        modelInvoker: constraintReviewer,
-      };
-      this.consentBashGate = new BashToolGate(consent);
-      this.consentEvalGate = new EvalToolGate(consent);
-    }
     this.evalGate = new EvalToolGate(shared);
     this.files = new FileToolGate(shared, pathMatcher);
   }
 
+  private covered(tool: string, ctx: ExtensionCtx) {
+    return this.modeManager.enabled(sessionIdOf(ctx)) && (tool === "bash" ||
+      (tool === "eval" && this.configStore.config.coverage.eval) ||
+      ["write", "edit", "apply_patch", "ast_edit"].includes(tool));
+  }
+
   private async beforeCall(event: ToolCallEvent, ctx: ExtensionCtx) {
     const { toolName, input } = event;
-    const check = async (gate: ToolGate, params: unknown) => {
-      const id = event.toolCallId;
-      const key = id && JSON.stringify([sessionIdOf(ctx), toolName, id]);
-      if (key) this.pending.delete(key);
-      const original = structuredClone(input);
-      const invalidated = new AbortController();
-      const defer = (save: () => void) => {
-        if (key) this.pending.set(key, actual => { if (isDeepStrictEqual(original, actual)) save(); });
-      };
-      const result = await gate.authorize(params, invalidated.signal, ctx, toolName === "write" ? "proc" : "tool",
-        !key && (gate === this.consentBashGate || gate === this.consentEvalGate) ? undefined : defer);
-      if (result.allowed) {
-        if (ctx.signal?.aborted || event.toolCallId !== id || event.toolName !== toolName || !isDeepStrictEqual(original, event.input)) {
-          invalidated.abort(); // Release any queued reviewer without publishing the decision.
-          return { block: true, reason: "Smart Approve review cancelled or input changed" };
-        }
-        const stopped = result.commit?.();
-        if (stopped) return { block: true, reason: stopped.content[0]?.text || "Blocked by Smart Approve" };
-      } else {
-        return { block: true, reason: result.result.content[0]?.text || "Blocked by Smart Approve" };
-      }
-    };
-    if (toolName === "bash") return check(this.consentBashGate ?? this.bashGate, input);
-    if (toolName === "eval" && this.configStore.config.coverage.eval) return check(this.consentEvalGate ?? this.evalGate, input);
+    if (!this.covered(toolName, ctx)) return;
+    const check = (gate: ToolGate, params: unknown) => this.dispatch.review(event, ctx,
+      (signal, save) => gate.authorize(params, signal, ctx, toolName === "write" ? "proc" : "tool", save));
+    if (toolName === "bash") return check(this.bashGate, input);
+    if (toolName === "eval") return check(this.evalGate, input);
     if (toolName === "write" && this.procInputEnabled) {
       const call = serviceCall(event, ctx);
       if (call?.tool === "bash") return check(this.bashGate, call.params);
-      if (call?.tool === "eval" && this.configStore.config.coverage.eval) {
-        return check(this.evalGate, call.params);
-      }
+      if (call?.tool === "eval" && this.configStore.config.coverage.eval) return check(this.evalGate, call.params);
     }
-    if (["write", "edit", "apply_patch", "ast_edit"].includes(toolName) &&
-        this.modeManager.enabled(sessionIdOf(ctx))) {
-      return this.files.authorize(event, ctx);
-    }
+    return this.dispatch.review(event, ctx, (signal, save) => this.files.prepare(event, ctx, signal, save));
   }
 
   register(): void {
@@ -142,19 +116,25 @@ class SmartApprove {
         this.context.delivered(event.message, this.lifetimes.signal(id), config.contextMaxChars);
       }
     });
-    this.pi.on("input", (event, ctx) => this.lifetimes.input(ctx, event));
+    this.pi.on("input", (event, ctx) => this.lifetimes.input(ctx, event, turnReadsEnabled(this.configStore.config)));
     for (const event of ["session_tree", "session_compact"] as const) {
       this.pi.on(event, (_event, ctx) => this.lifetimes.invalidateTurn(sessionIdOf(ctx)));
     }
-    this.pi.on("turn_end", () => this.pending.clear());
+    this.pi.on("turn_end", (_event, ctx) => this.dispatch.clear(sessionIdOf(ctx), ctx.agent?.id));
     this.pi.on("tool_call", (event, ctx) => this.beforeCall(event, ctx));
+    if (this.pi.supportsFinalToolCall === true) {
+      this.pi.on("tool_approval_requested", (event, ctx) => {
+        if (this.covered(event.toolName, ctx)) {
+          this.dispatch.requested(event, ctx, this.configStore.config.relayManualApproval === true);
+        }
+      });
+      this.pi.on("tool_approval_resolved", (event, ctx) => this.dispatch.resolved(event, ctx));
+      this.pi.on("tool_call_final", (event, ctx) => {
+        return this.dispatch.final(event, ctx, this.covered(event.toolName, ctx));
+      });
+    }
     this.pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionCtx) => {
-      const key = event.toolCallId && JSON.stringify([sessionIdOf(ctx), event.toolName, event.toolCallId]);
-      if (key) {
-        const save = this.pending.get(key);
-        this.pending.delete(key);
-        if (event.isError === false) save?.(event.input);
-      }
+      this.dispatch.result(event, ctx);
       if (this.procInputEnabled) {
         if (event.toolName === "bash") this.bashGate.onResult(event, ctx);
         else onServiceResult(event, ctx);
@@ -194,7 +174,7 @@ class SmartApprove {
   }
 
   private endSession(id?: string): void {
-    this.pending.clear();
+    this.dispatch.clear(id);
     this.lifetimes.end(id);
     this.modeManager.end(id);
     this.allowList.endSession(id);

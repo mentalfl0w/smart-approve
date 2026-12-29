@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import { SessionLifetimes } from "../runtime/session";
 import { BashToolGate } from "../tools/bash-tool";
 import { EvalToolGate } from "../tools/eval-tool";
-import { FileToolGate } from "../tools/file-tool";
 import { ProtectedPathMatcher } from "../analysis/paths";
-import { makeHarness, run } from "../tools/gate-harness";
+import { FileToolGate, makeHarness, run } from "../tools/gate-harness";
 import { testBranch } from "../testing/host";
 
 const command = { command: "curl https://example.invalid/status" };

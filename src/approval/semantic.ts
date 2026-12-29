@@ -71,7 +71,8 @@ export class SemanticRules {
   review(
     sessionId: string, cwd: string,
     evidence: CommandEvidence,
-    model: string, root?: string, turnOnly = false, sourceIds?: ReadonlySet<string>, taskReadsOnly = false,
+    model: string, root?: string, turnOnly = false, sourceIds?: ReadonlySet<string>,
+    options?: { taskReadsOnly: boolean; preapproved: boolean; turnIds?: ReadonlySet<string> },
   ): RuleReview {
     // Never copy an earlier decision or its matched grants into a fresh review.
     const { scope, form, operations, workflowRange, turnReads } = evidence;
@@ -93,8 +94,14 @@ export class SemanticRules {
       }
     }
     for (const entry of this.sessions.get(sessionId) ?? []) {
-      if ((!sourceIds || sourceIds.has(entry.rule.id)) && (!taskReadsOnly || turnGrant(entry)?.taskRead) &&
-          entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
+      const standing = entry.forms?.[0]?.preapproved;
+      if (standing && !options?.preapproved) continue;
+      if (sourceIds && !sourceIds.has(entry.rule.id)) continue;
+      // Ordinary turn reads must carry the same provenance with or without a log.
+      const grant = turnGrant(entry);
+      if (!standing && !grant?.taskRead && (options?.taskReadsOnly || (options?.preapproved && grant)) &&
+          !options.turnIds?.has(entry.rule.id)) continue;
+      if (entry.cwd === cwd && entry.model === model && entry.project === review.project) entries.push(entry);
     }
     // Session scopes for new workflows always bind a known project and directory.
     if (!review.project) {
@@ -331,7 +338,7 @@ export class SemanticRules {
   expireWorkflows(sessionId: string, keep?: string): void {
     const entries = this.sessions.get(sessionId);
     if (entries) this.sessions.set(sessionId, entries.filter(entry => !entry.forms?.[0]?.workflow ||
-      (entry.rule.id === keep && entry.forms[0].taskRead)));
+      entry.forms[0].preapproved || (entry.rule.id === keep && entry.forms[0].taskRead)));
   }
 
   endSession(sessionId?: string): void {

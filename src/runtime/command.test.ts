@@ -3,11 +3,72 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import smartApprove from "../index";
+import { SemanticRules } from "../approval/semantic";
 import { detectLang, getI18n } from "../i18n";
+import { ApprovalCommand } from "./command";
+import { ConfigStore } from "./config";
+import { ModeManager } from "./mode-manager";
+import { SessionLifetimes } from "./session";
 import type { ExtensionCtx } from "../types";
 import {
   isBlocked, makeContext, makeHost, builtin, withTemporaryHome,
 } from "../testing/host";
+
+test("status reads host mode live and never resolves the model or answers a prompt", async () => {
+  await withTemporaryHome(async home => {
+    fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), '{"relayManualApproval":true}');
+    const t = getI18n(detectLang());
+    for (const final of [false, true]) {
+      const host = makeHost([builtin("bash", {})]);
+      if (final) Object.assign(host.api, { supportsFinalToolCall: true });
+      smartApprove(host.api);
+      const ctx = makeContext(host.notices, true);
+      ctx.modelRegistry = {};
+      ctx.models = { resolve: () => assert.fail("status resolved a provider") };
+      if (final) ctx.getPendingToolApprovals = () => [];
+      if (final) ctx.resolveToolApproval = () => assert.fail("status answered a prompt");
+      await host.initialize(ctx);
+      const run = host.commands.get("smart-approve")!.handler;
+      for (const mode of [undefined, "write", "always-ask-cached"] as const) {
+        if (mode) ctx.getApprovalMode = () => mode;
+        await run("status", ctx);
+        assert.ok(host.notices.at(-1)?.includes(t.hostStatus(mode, final, true, final)));
+      }
+      await run("off", ctx);
+      await run("status", ctx);
+      assert.ok(host.notices.at(-1)?.includes(t.hostStatus("always-ask-cached", final, true, false)));
+    }
+  });
+});
+
+test("history separates OMP answers from tool results and expires with the session", async () => {
+  await withTemporaryHome(async home => {
+    const dir = path.join(home, ".omp/agent");
+    const config = new ConfigStore(undefined, dir);
+    const mode = new ModeManager(config, { log() {} }, {
+      bash: true, eval: true, procInput: "tracked", protectedPaths: true,
+    });
+    const notices: string[] = [];
+    const ctx = makeContext(notices, true, "current");
+    for (const lang of ["en", "zh"] as const) {
+      const t = getI18n(lang);
+      const sessions = new SessionLifetimes();
+      const command = new ApprovalCommand(mode, config, sessions, t, new SemanticRules(dir), true);
+      command.recordHostDecision(ctx, "bash", true, "extension");
+      command.recordDispatch(ctx, "bash", "failed");
+      command.recordHostDecision(ctx, "edit", false, "local");
+      await command.handle("history", ctx);
+      const history = notices.at(-1)!;
+      assert.ok(history.includes(`bash · ${t.review.host(true, "extension")}`));
+      assert.ok(history.includes(`bash · ${t.review.dispatch.failed}`));
+      assert.ok(history.includes(`edit · ${t.review.host(false, "local")}`));
+      assert.ok(!history.includes(t.review.dispatch.success));
+      sessions.end("current");
+      await command.handle("history", ctx);
+      assert.equal(notices.at(-1), t.review.empty);
+    }
+  });
+});
 
 test("/smart-approve off bypasses every gate; on restores them", async () => {
   await withTemporaryHome(async (home) => {
