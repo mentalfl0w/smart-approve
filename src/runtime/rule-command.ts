@@ -152,17 +152,18 @@ export async function handleRuleCommand(
         if (!project || !cwd || !ctx.ui.editor || !ready()) return ctx.ui.notify?.(t.preapproveUnavailable, "warning");
         const command = await waitForDialog(signal, () => ctx.ui.editor!(t.preapproveExample, "", { signal }));
         if (!command || !ready()) return;
-        const read = inspectCommand(command, cwd, project);
+        // Match the canonical workspace directory used by the tool-call gate.
+        const read = inspectCommand(command, project, project);
         const range = read.turnReads ?? read.workflowRange;
         if (!range || !read.scope || !Number.isFinite(read.logLines) || read.oneShot || read.critical) {
           return ctx.ui.notify?.(t.preapproveExample, "warning");
         }
         const form = { ...range, preapproved: true as const };
-        const details = [JSON.stringify(command), location(t, "session", project, cwd), t.ruleModel(config.config.model),
+        const details = [JSON.stringify(command), location(t, "session", project, project), t.ruleModel(config.config.model),
           describeForms(t, [form]), t.preapproveFuture].join("\n");
         const yes = await waitForDialog(signal, () => ctx.ui.confirm(t.preapproved, displayPrompt(details), { signal }));
         if (yes && ready()) {
-          const saved = rules.add(sessionId, cwd, read.scope, config.config.model, t.ruleDefault, form, project);
+          const saved = rules.add(sessionId, project, read.scope, config.config.model, t.ruleDefault, form, project);
           ctx.ui.notify?.(t.ruleSaved(saved), "info");
         }
         return;

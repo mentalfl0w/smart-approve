@@ -33,6 +33,7 @@ jobs:
       - if: runner.os != 'macOS'
         run: >-
           bun test src/approval/workflow-pair.test.ts src/approval/log-restrictions.test.ts
+          src/approval/task-consent.test.ts
           src/runtime/dispatch.test.ts src/runtime/command.test.ts src/runtime/config.test.ts
           src/models/context.test.ts src/models/evidence.test.ts src/approval/diagnostic-limits.test.ts
           src/models/compact.test.ts src/models/chat-consent.test.ts src/models/native-decision-protocol.test.ts

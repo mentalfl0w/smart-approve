@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
@@ -12,14 +12,14 @@ const t = getI18n(detectLang());
 const read = (n: number, suffix = "") => `ssh observer@edge.invalid 'docker logs --tail ${n} worker${suffix}'`;
 const count = (n: number) => read(n, " | wc -l");
 
-async function setup(home: string, options = {}) {
+async function setup(home: string, options = {}, cwd = home) {
   writeFileSync(join(home, ".omp/agent/smart-approve.json"), JSON.stringify({
     mode: "auto", model: "fixture/model", taskScopedApprovals: true, ...options,
   }));
   const host = makeHost([builtin("bash", {}), builtin("eval", {})]);
   Object.assign(host.api, { supportsFinalToolCall: true });
   smartApprove(host.api);
-  const ctx = makeContext(host.notices, true, "s", home);
+  const ctx = makeContext(host.notices, true, "s", cwd);
   ctx.agent = { kind: "main", id: "main" };
   const entries: unknown[] = [], branch = testBranch();
   Object.assign(ctx.sessionManager!, branch, { getBranch: () => entries });
@@ -163,6 +163,21 @@ test("preapprove previews a user example without running it, then reviews even i
   assert.equal(h.notices.at(-1), t.workflowSessionOnly);
   await h.revoke();
   assert.equal(await h.run(count(10)), false);
+}));
+
+test("preapproval uses the displayed canonical workspace directory", () => withTemporaryHome(async home => {
+  const root = join(home, "workspace");
+  const alias = join(home, "workspace-alias");
+  mkdirSync(root);
+  symlinkSync(root, alias, "junction");
+  const h = await setup(home, {}, alias);
+  let preview = "";
+  h.ctx.ui.editor = async () => count(75);
+  h.ctx.ui.confirm = async (_, body) => { preview = body; return true; };
+  await h.manage("preapprove");
+  assert.ok(await h.run(count(12)));
+  assert.ok(preview.includes(JSON.stringify(realpathSync(root))));
+  assert.equal(h.reviews.length, 1);
 }));
 
 test("preapproval needs a bounded example, explicit confirmation and an uninterrupted input", () => withTemporaryHome(async home => {
