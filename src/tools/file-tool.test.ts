@@ -3,8 +3,7 @@ import { test } from "node:test";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { SessionLifetimes } from "../runtime/session";
 import { testBranch } from "../testing/host";
-import { FileToolGate } from "./file-tool";
-import { makeHarness } from "./gate-harness";
+import { FileToolGate, makeHarness } from "./gate-harness";
 
 test("direct protected writes omit change bodies and skip history by default", async () => {
   const h = makeHarness();

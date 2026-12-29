@@ -4,9 +4,9 @@ Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. By defa
 
 ## Quick start
 
-This guide covers **Smart Approve 4.1.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
+This guide covers **Smart Approve 5.0.0**. To run this version from source, [build the checkout](CONTRIBUTING.md) and load `dist/index.js` in your host. For the latest published release, run `omp plugin install smart-approve` for OMP or `pi install npm:smart-approve` for Pi. Restart your host after installation.
 
-**[New in 4.1](CHANGELOG.md)** — Use `/smart-approve history` to see recent decisions and their reasons. Auto mode can approve a narrow set of low-risk local reads when authorization is unclear. Critical operations require fresh confirmation. Existing settings and saved grants keep their formats. If you maintain a 3.x reviewer, read [the migration notes](#migration-from-3x).
+**[New in 5.0](CHANGELOG.md)** — On OMP 19.8.16, Smart Approve checks the final input again immediately before execution. Use `/smart-approve status` to see the host mode, final check and manual confirmation settings. Use `/smart-approve history` to distinguish plugin decisions, OMP answers and tool results. Existing settings and saved grants keep their formats.
 
 1. Run `/smart-approve status` to check which tools are covered and where the active profile lives.
 2. OMP uses `@tiny` by default. On Pi, use `/smart-approve model @current` to opt into the current session model, or `/smart-approve model provider/model-id` for a specific reviewer. The plugin never silently switches providers.
@@ -31,21 +31,35 @@ Covered execution surfaces:
 | `write` / `edit` / `apply_patch` / `ast_edit` | `tool_call` target matching | system-sensitive targets and path-only reviews require your confirmation |
 | `write proc://<name>` (OMP) | `tool_call` check for tracked interactive services | shell input always gated; Python/JavaScript also gated when Eval coverage is enabled; reviewed by the same flow |
 
-Operations with nothing flagged for review require no Smart Approve prompt by default. Set `reviewAll: true` to send every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing; static behaviors remain evidence, critical operations still require human confirmation, and existing grants or confirmed scopes still apply.
+Operations with nothing flagged for review require no Smart Approve prompt by default. Enabling [task-scoped approvals](#task-scoped-approvals) also checks user intent on ordinary direct Bash and Eval calls in the main OMP UI in auto mode. Set `reviewAll: true` to send every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing; static behaviors remain evidence, critical operations still require human confirmation, and existing grants or confirmed scopes still apply.
 
-Both hosts keep native Bash and Eval. OMP still applies its own Bash policies, including `bash.patterns`. A Smart Approve decision cannot override a native denial. Both systems may ask for confirmation. A new Bash or Eval permission becomes reusable only after a successful `tool_result` with the same session, tool, call ID and input. Missing or changed results leave the permission unsaved. Parallel requests can therefore ask separately.
+Both hosts keep native Bash and Eval. OMP still applies its own tool policies, including `bash.patterns`. A Smart Approve decision cannot override a native denial. A new grant for a command, cell, service input or protected file requires a successful `tool_result` matching the original call and input. A missing call ID, missing result, failure, or changed input leaves it unsaved. Concurrent calls may therefore ask separately.
+
+### Upgrading from 4.x
+
+Keep your profile and rules. If another extension changes a covered tool’s arguments after Smart Approve reviews them, OMP 19.8.16 now stops that call. An unflagged call waiting for dispatch also stops if a new user message arrives, the active history diverges or input is queued. Submit a fresh call after the change. The final check makes no model request and opens no dialog. Pi and older OMP hosts retain the earlier check.
+
+The two approval systems ask independently by default. To let one human confirmation satisfy the same OMP mode prompt, add this option to the active `smart-approve.json` and reload the plugin.
+
+```json
+{ "relayManualApproval": true }
+```
+
+For example, a direct Bash command you confirm in Smart Approve can satisfy an OMP `always-ask` prompt with **once**. This applies to a fresh manual answer in either plugin mode. It never grants a session exception to OMP. A model verdict, an existing grant or an unflagged command leaves the OMP prompt intact.
+
+The option requires OMP’s final check, a UI, and one matching live, unmasked, mode-triggered request. It covers direct Bash commands and Eval cells (code and optional language) in the main session. Extra options such as a working directory or service name keep the host prompt. Nested calls, files, user and tool policies, restricted folders, provider checks and ambiguous requests stay with OMP. Set the option to `false` to keep both prompts.
 
 Smart Approve reviews the Bash command or Eval cell visible in `tool_call`. See [Known boundaries](#known-boundaries-honest-scope) before combining extensions that rewrite tool inputs.
 
 Approval dialogs show terminal controls, Unicode bidi controls and Unicode line separators as visible escapes. A leading `│` marks each continuation line of the displayed operation. Execution and grant matching use the original input.
 
-Smart Approve preserves the native Bash schema. OMP 19.8.4 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
+Smart Approve preserves the native Bash schema. OMP 19.8.16 exposes `timeout`, `pty`, `notify`, `name` and `ready`. It can move work to the background automatically. Other hosts may expose an explicit `async` flag.
 
 ## How it works
 
-1. The tool gate checks the input visible at review time against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` is enabled. Eligible operations can reuse an explicit human grant.
+1. The tool gate checks the input visible at review time against [log limits](#session-log-limits), [diagnostic restrictions](#diagnostic-restrictions) and [restart restrictions](#one-restart). Other unflagged calls pass through unless `reviewAll` or [task consent review](#task-scoped-approvals) applies. Eligible operations can reuse an explicit human grant.
 2. Each critical operation requires a new human decision. A headless session blocks it before calling the model.
-3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
+3. For other operations sent to review, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
 4. The host applies its own permissions and runs the native tool.
 
 ## Modes and runtime switching
@@ -274,7 +288,7 @@ ssh node-a 'docker ps; journalctl -n 10'
 
 - This choice works in interactive mode and on an existing human fallback in auto mode. A model verdict never creates a grant. Both modes reuse the grant in the same UI session, project and directory, with the same reviewer selector, SSH connection arguments and tool timeout. An omitted timeout differs from zero.
 - The supported reads are `docker ps`, `docker stats --no-stream NAME`, bounded `docker logs` and bounded `journalctl` as shown above. Each target and per-call limit stays bound. Use a literal single-quoted payload and separate reads with a semicolon and one space. Reads can appear in any order and repeat across calls, at most once per operation and target in a call. Output is combined and the last command's status can mask earlier failures.
-- The plugin checks each source grant again before returning from its approval hook. Revoking a source during plugin review cancels that review. Once control returns to the host, a later revocation cannot recall the call, even if the host is still asking for approval. Any new input clears turn reads. The separate [task option](#task-scoped-approvals) below can keep a single raw read across specific follow-ups. The same host history and queue requirements as for pipeline ranges apply. Use `/smart-approve rules` to see the grants and `/smart-approve revoke r1` to revoke one. Turn grants cannot be promoted.
+- The plugin checks each source grant again before returning from its approval hook. Revoking a source during plugin review cancels that review. On OMP 19.8.16 the final check runs after the host prompt. On older hosts a revocation during that prompt is too late to recall a call. Any new input clears turn reads. The separate [task option](#task-scoped-approvals) below can keep a single raw read across specific follow-ups. The same host history and queue requirements as for pipeline ranges apply. Use `/smart-approve rules` to see the grants and `/smart-approve revoke r1` to revoke one. Turn grants cannot be promoted.
 - Ordinary exact and scope grants retain their own lifetimes and never combine. A [session log limit](#session-log-limits) takes precedence over those permissions without deleting them. The check binds command arguments. It cannot detect a changed SSH alias, executable or container behind the same name.
 
 For a single raw read such as `ssh ops@node-a.invalid 'docker logs --tail 50 web'`, the turn option lists additional outputs. Confirming that choice also permits a remote `wc -l` count or a bounded `head` or `tail` preview, optionally preceded by `grep -i WORD`. The word can vary within the syntax below. Each preview must fit within the requested source window. Standard error may contain raw logs.
@@ -309,9 +323,27 @@ The producer must be a supported bounded Docker log or journal read. The final s
 
 Set `"taskScopedApprovals": true` in the active profile and reload the plugin. The setting defaults to false. With it off, saved approvals can still apply across task changes, including exact matches for logs, scripts and recording starts. Enable it when task boundaries matter, and expect more prompts for those operations. Check `/smart-approve status` to see whether it is active.
 
+**Auto mode in the main OMP UI.** With `consentReview` enabled, even an ordinary direct Bash command or Eval cell now goes through the same consent check. This can send additional commands and conversation excerpts to your configured reviewer, add latency and prompt you if the model is unavailable or authorization is unclear. Calls already under review need no second request. The task option does not extend this routing to interactive mode, tracked process input or child agents.
+
+With decision memory on, task Auto keeps at most one explicit prohibition per tool for the current input. A retry of the same ordinary Bash or Eval call with identical arguments, directory, review settings and complete evidence stops locally. The history marks the skipped review. A new user input starts a new review even when the text is identical. This does not cache permission, skip a required confirmation, or apply to full review or preapproval rechecks.
+
+On a main OMP agent with consent review and decision memory enabled, choose how long a supported bounded SSH log read or count pipeline may be reused. The confirmation shows the command, directory, limits and output. Approval of a count does not cover raw output. Timeouts, account and connection arguments stay bound. Each component of a combined read needs coverage.
+
+| Choice | Before the next input | After a new input |
+|---|---|---|
+| Allow once | Current call only | No reuse |
+| Allow these reads / this pipeline until next input | Local range check, including smaller limits | Expires |
+| Preapprove this range for the session | Local range check after successful execution | One review per matching call, with no automatic renewal |
+
+After a successful **Allow these reads separately or together** choice, a listed read can run alone even if it no longer contains a log command. Auto and interactive mode check the original sources again before dispatch. A different main agent, a new input or a revoked source prevents this reuse. A one-time choice or a favorable model response cannot create this grant.
+
+To preapprove **before** a call, run `/smart-approve preapprove`, enter a supported example such as `ssh reader@queue.invalid 'journalctl -n 80'` in the editor and confirm the preview. This runs nothing and authorizes no pending request. This option uses the current directory and an omitted timeout. Even the first match needs review. Use `/smart-approve rules` to inspect the grant and `/smart-approve revoke r1` with the displayed ID to remove it. The grant ends with the session and cannot be promoted.
+
+**Review cost and privacy.** Each recheck sends the command and conversation excerpts to your configured reviewer. No saved notes or IDs are sent. Long histories reuse the session excerpt index in the same request. If evidence is incomplete, an affirmative verdict alone cannot authorize reuse. A match must have an intact branch, matching delivered interactive or RPC input, an empty queue, complete evidence and an affirmative in-scope decision within risk limits. A request for confirmation still asks, and a prohibition stops the call. Rewriting or withdrawing an input cannot silently renew permission. With model review or conversation sharing disabled, preapproval is unavailable. With `llmAnalysis: "auto-only"`, preapproval is available in auto mode only. `reviewAll` and `requireTurnApprovalForLogs` disable the new options. Eval, child agents, scripts, recordings and restarts cannot use this preapproval.
+
 - For recognized log reads, a person must approve the scope first. Ordinary saved approvals remain available for inspection and revocation but cannot silently approve a new task. In interactive mode, a single bounded SSH Docker log read can offer **Allow this log read for this task, including smaller limits** in the existing range slot. This is a raw read with no explicit timeout. It fixes the connection, container, directory and reviewer selection.
 - An unambiguous, delivered reduction such as `Limit log reads to 20 lines.` can keep a single live 50-line task grant. The input must match the user message on the active branch with no pending messages. An explicit repeat such as `Continue reading the last 50 web log lines.` also keeps that grant when the container name and current limit match exactly. A repeat does not delegate access to a child. Other input ends this grant, including a formatting request. A withdrawn message does not restore a cleared grant. An explicit stop still takes precedence. Revoke a live grant via `/smart-approve revoke` with its rule ID.
-- Filtered pipelines and grouped reads expire at the next input. Auto mode, review-all and `requireTurnApprovalForLogs` retain the shorter log lifetime. Only an explicitly disclosed delegation can let a linked headless child repeat the identical parent command, and it also needs its own exact permission.
+- Ordinary turn permissions expire at the next input. The existing interactive task choice below a single raw read is separate from session preapproval. Only an explicitly disclosed delegation can let a linked headless child repeat the identical parent command, and it also needs its own exact permission.
 - Recognized scripts, JFR starts and restarts that need review require a fresh human decision. An instruction requiring verification still blocks execution if the evidence is unavailable. Without an eligible human interface these requests stop. These checks do not verify remote content or revoke operations already dispatched.
 
 Upgrading from 3.1 requires no rule migration. To return to the previous approval policy, disable the task option and reload. Existing rules may then apply again. Review them with `/smart-approve rules` before switching back. Session restrictions still take precedence.
@@ -319,6 +351,10 @@ Upgrading from 3.1 requires no rule migration. To return to the previous approva
 **任务级授权（默认关闭）**
 
 在当前配置文件 `smart-approve.json` 中设置 `"taskScopedApprovals": true`，重载插件后用 `/smart-approve status` 确认。升级无需迁移旧规则。关闭该选项后，旧规则可能重新生效，切换前可用 `/smart-approve rules` 检查。
+
+开启任务授权并保留 `consentReview` 时，OMP 有界面的主代理在 Auto 模式下也会评审原本可直接通过的 Bash 命令和 Eval 代码。评审模型会收到更多操作和对话片段，等待可能变长。模型不可用或授权不明确时需要人工确认。原本就要评审的操作只评一次。跨输入预授权复核会在同一次请求中复用长历史片段索引，证据不完整时仍需确认。
+
+开启决策记忆后，任务 Auto 在本轮输入中为每个工具最多保留一条明确禁止的判决。普通 Bash 或 Eval 操作重试时，参数、目录、评审设置和完整证据均相同才会直接拦截，历史中会说明已省去模型调用。用户再次输入相同文字也要重新评审。此机制不记忆允许判决，不省略逐次确认，也不适用于全量评审和跨输入预授权复核。
 
 例如，首次批准通过 SSH 读取容器 `web` 的最近 50 行原始日志时，选择“本任务允许此日志读取，可继续收窄行数”。只有一条有效任务授权、宿主已交付用户消息且没有待处理输入时，才能按下表沿用。
 
@@ -329,7 +365,15 @@ Upgrading from 3.1 requires no rule migration. To return to the previous approva
 | 不再读日志。 | 停止本会话内可识别的日志读取。 |
 | 改成表格，或其他未识别的输入 | 结束原授权。撤回消息不会恢复授权。 |
 
-自动模式、全量审核和 `requireTurnApprovalForLogs` 下，日志授权最多持续到下一次输入。过滤管道和组合读取也只在本轮有效。需审批的脚本、JFR 启动和重启仍需逐次确认。插件无法保证远端文件或容器在核验后保持不变，也无法撤回已经派发的操作。
+在 OMP 主代理上，自动和交互模式均可对受支持的有界 SSH 日志读取、计数管道选择本轮授权。下次输入即失效。计数权限不包含原文。交互模式原有的单条任务授权仍按上表处理。
+
+选择“本轮允许这些读取单独或组合执行”且首次执行成功后，即使拆出的单项不再含日志，自动和交互模式也会核对原授权。任何一项超出范围，整条调用重新走审批流程。更换主代理、新输入或撤销来源会阻止本轮复用。仅允许一次或模型同意都不会产生这项权限。
+
+选择“本会话预授权此范围”后，当前调用成功才保存。本轮同范围可以直接复用。新输入先冻结原决定，此后每次匹配都要复核当前用户意图、完整上下文和风险。一次通过只放行该次调用。命令和对话片段会发送给当前评审模型，已保存的备注和规则编号不会发送。
+
+也可先运行 `/smart-approve preapprove`，在编辑器输入受支持的示例并确认范围。预览不执行命令，限定当前目录且不带超时参数，首次使用也需要模型复核。用 `/smart-approve rules` 查看，按显示的编号执行 `/smart-approve revoke r1` 撤销。预授权只存在当前会话，不能提升为项目或全局规则。
+
+需开启意图评审和决策记忆。全量审核或 `requireTurnApprovalForLogs` 开启时不提供新增选项。预授权还需允许当前模式使用模型和对话上下文。需审批的脚本、JFR 启动和重启仍需逐次确认。插件无法保证远端文件或容器在核验后保持不变，也无法撤回已经派发的操作。
 
 #### Session log limits
 
@@ -493,7 +537,7 @@ The host executes Bash commands and Eval cells using its own schemas, permission
 - OMP TUI `!`/`!!` shell commands (`user_bash`) and RPC `bash` are separate session-level execution paths, not registry `tool_call` invocations. Smart Approve covers model-facing Bash tool calls; these user-owned shell entrypoints are not gated by this extension.
 - OMP proc stdin protection covers only interactive shell/Python/JavaScript services started through Smart Approve in the same workspace. When `coverage.eval` is false, only shell input is gated. Other process types, services started before the extension, and detached services after a host restart are not tracked; their stdin passes through unchanged.
 - `ast_edit` path protection checks explicit paths. Directory/glob expansion is owned by OMP and is not expanded by this extension; broad scopes can include protected files. The later `xd://resolve` request does not expose its resolved target list.
-- OMP collects replacement inputs from `tool_call` handlers and can apply them after all handlers return. Even loading Smart Approve last cannot guarantee a final review of a rewritten Bash, Eval, file or proc input. Use trusted extensions that leave those arguments unchanged. OMP still checks its own Bash policy against the effective command. Smart Approve discards a pending Bash or Eval grant if the result reports different input, but cannot undo an execution.
+- On hosts advertising `pi.supportsFinalToolCall`, a changed or missing reviewed input stops a covered call at `tool_call_final`. OMP can mask named secrets. The extension can compare only the visible inputs and does not relay confirmation or save a new grant for a masked final input. Matching arguments do not establish the identity of file contents or a remote target. On older OMP releases, use trusted extensions that leave reviewed arguments unchanged. A result check cannot undo an execution.
 - Pi runs `tool_call` handlers in extension load order and mutates `event.input` in place; its Bash/Eval gates are load-order-sensitive. Load Smart Approve after extensions that rewrite Bash/Eval input; a later mutating handler can otherwise change arguments after approval.
 - This extension does not shadow top-level MCP tools, `github`, `debug`, `browser`, or `computer`. It covers MCP only when reached from an Eval cell (direct `tool.mcp__*`, MCP namespace globals, static `xd://` device writes); direct calls to those tools outside Eval keep their own host approval policy. `debug` has a native approval prompt available (`tools.approval.debug: prompt`); recommend the same for any other tool you want gated natively.
 - Permanent allow-list entries predate rule upgrades; an explicit human decision is honored over static analysis.
@@ -519,15 +563,15 @@ With `reviewAll: true`, even unflagged Bash commands, Eval cells and tracked `pr
 
 Direct Bash and Eval calls that reach review use the consent policy by default. The previous `experimentalBashConsent` key has no effect. To restore the legacy policy, set `"consentReview": false` and reload. Run `/smart-approve status` to check the active policy.
 
-A request for prior confirmation needs one-time approval. Without a UI, the call stops. An explicit prohibition blocks even when `autoAskOnDeny` is `true`. Existing stored approvals do not skip consent review. Smart Approve does not change those records. The policy does not change static pass-through, tracked process input, direct file tools, or `coverage.eval`.
+A request for prior confirmation needs one-time approval. Without a UI, the call stops. An explicit prohibition blocks even when `autoAskOnDeny` is `true`. Existing exact and ordinary saved scopes do not skip consent review. Explicit [task read choices](#task-scoped-approvals) have their own expiry and recheck rules. Smart Approve does not change those records. By default, unflagged calls still pass through. The task option extends consent review in the main OMP UI in auto mode. Tracked process input, direct file tools and `coverage.eval` keep their existing rules.
 
 In auto mode, an older image, lost reference, or other older omission does not by itself prevent approval of a clear later request. For direct Bash and Eval consent reviews, these omissions are advisory only if the reviewer affirmatively returns `in_scope`. An uncertain verdict cannot automatically allow a call when evidence is incomplete. A known retained limit that does not fit in the review context requires a person.
 
 Current unreadable input or broken ancestry, a missing input queue or session, withheld context, and an unavailable model cannot automatically allow a call. These rules do not change legacy scope validation or protected-content sharing.
 
-In interactive mode, a low-risk, in-scope Bash read can offer current-turn approval for an unchanged, unprotected local file or eligible bounded SSH reads. Reuse starts after a successful result. For SSH, each step needs a live grant from this user turn. New input, a restrictive decision, or revocation prevents affected reuse. Pipelines, redirects, writes, and out-of-bounds reads do not match scoped SSH grants. Eval does not reuse these Bash grants or remember new Eval approvals under this policy.
+In interactive mode, a low-risk, in-scope Bash read can offer current-turn approval for an unchanged, unprotected local file or eligible bounded SSH reads. Reuse starts after a successful result. For SSH, each step needs a live grant from this user turn. New input, a restrictive decision, or revocation prevents affected reuse. Redirects, writes, out-of-bounds reads and pipelines outside the explicitly displayed scope do not match these grants. Eval does not reuse these Bash grants or remember new Eval approvals under this policy.
 
-Automatic approval requires complete user context, a verifiable session branch, and an empty input queue. On a host that cannot provide this information, Smart Approve still respects a prohibition and can ask for one-time approval. Explicit task-log continuation retains its separate bounds and revocation rules. Smart Approve cannot check rewrites after `tool_call` or inspect arbitrary state from earlier Eval cells.
+Automatic approval requires complete user context, a verifiable session branch, and an empty input queue. On a host that cannot provide this information, Smart Approve still respects a prohibition and can ask for one-time approval. Explicit task-log continuation retains its separate bounds and revocation rules. Smart Approve cannot inspect arbitrary state from earlier Eval cells.
 
 The official Codex Chat endpoint receives a strict JSON Schema. A malformed reply cannot authorize a call. If the request fails, the existing missing-verdict policy applies without a second unstructured request. Other Chat APIs and native decision backends retain their transport formats.
 
@@ -545,8 +589,9 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 |---|---|---|
 | `enabled` | `true` | Master switch. `false` bypasses all gates. Use `/smart-approve off` or `on` for this session. Add `--persist` to change the default |
 | `mode` | `"interactive"` | `"interactive"` (model recommendation + dialog) or `"auto"` (valid model verdict decides ordinary operations; critical operations always ask). Switchable at runtime via `/smart-approve` |
-| `taskScopedApprovals` | `false` | [Task-scoped approvals](#task-scoped-approvals) for bounded reads and fresh decisions for reviewed scripts, recording starts and restarts. |
+| `taskScopedApprovals` | `false` | [Task-scoped approvals](#task-scoped-approvals) for bounded reads, fresh decisions for reviewed scripts, recording starts and restarts, and consent checks on ordinary Bash/Eval calls in the main OMP UI in auto mode. |
 | `requireTurnApprovalForLogs` | `false` | Require a human decision in the current turn for [recognized log reads](#session-log-limits). Applies in both modes. |
+| `relayManualApproval` | `false` | [Forward one matching manual confirmation](#upgrading-from-4x) to an OMP mode prompt when supported. |
 | `reviewAll` | `false` | Force every covered Bash/Eval/proc call with a subject through the review flow even when static analysis flags nothing. Static behaviors remain evidence; critical operations still require human confirmation; grants and confirmed scopes still apply. Combine with `mode`, `llmAnalysis`, and `autoInHeadless`; set `rememberDecisions` to `false` if remembered approvals should not skip the model |
 | `consentReview` | `true` | Use the consent policy for direct Bash and Eval reviews. Set to `false` to restore the legacy policy. Reload after a change. |
 | `autoBlockRisk` | `"high"` | Auto mode: risk at or above this level cannot auto-approve (`"high"` or `"medium"`). High risk with a complete, non-vetoed verdict goes to a person when a UI is available. |
@@ -596,6 +641,10 @@ Configuration and grant updates use a temporary `.lock` file next to the destina
 | `ctx.modelRegistry.classify()` | Pi classifier lookup, credentials, and typed classification |
 | `@oh-my-pi/pi-ai.createNativeJudge()` | OMP native judgment transport, loaded only when supported |
 | `pi.on("tool_call", handler)` | Native Bash and Eval, protected paths and tracked proc input |
+| `pi.supportsFinalToolCall` / `tool_call_final` | Recheck effective input and commit once before execution on supporting hosts |
+| `ctx.getApprovalMode()` | Report the effective mode on demand |
+| `tool_approval_requested` / `tool_approval_resolved` | Associate a host decision with the matching approval ID |
+| `ctx.getPendingToolApprovals()` / `ctx.resolveToolApproval()` | Check the live request and optionally forward a manual answer once |
 | `pi.on("tool_result", handler)` | Match pending approvals to successful results and track OMP services |
 | `pi.on("session_start" / "session_switch" / "session_shutdown")` | Session grants, cancellation and status |
 | `pi.registerCommand("smart-approve", …)` | Mode, model, analysis, status and argument completion |

@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { EvalToolGate } from "../tools/eval-tool";
-import { FileToolGate } from "../tools/file-tool";
 import { SessionLifetimes } from "../runtime/session";
 import { SessionContextGatherer } from "../models/context";
 import { testBranch, withTemporaryHome } from "../testing/host";
 import { BashToolGate } from "../tools/bash-tool";
-import { makeHarness, reasonOf, run } from "../tools/gate-harness";
+import { FileToolGate, makeHarness, reasonOf, run } from "../tools/gate-harness";
 
 const stop = "No more log reads. Metrics only.";
 const read = (n: number) => ({ command: `ssh ops@node-a.invalid 'docker logs --tail ${n} web'` });

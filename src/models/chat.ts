@@ -126,11 +126,9 @@ export function readChatReply(
   try {
     const value: unknown = JSON.parse(json);
     if (!isRecord(value)) return null;
-    if (compactCount > 0) {
-      const duplicate = duplicateKeys(json);
-      if (duplicate === "verdict") return { legacyVeto: true };
-      if (duplicate === "tags") delete value.tags;
-    }
+    const duplicate = duplicateKeys(json);
+    if (duplicate === "verdict" || (duplicate && !compactCount)) return { legacyVeto: true };
+    if (duplicate === "tags") delete value.tags;
     let review = value;
     if (compactCount > 0 && "review" in value && !isRecord(value.review)) {
       const veto = protocol.parseVerdict(value.risk, value.authorization, value.recommend);
@@ -205,7 +203,6 @@ export async function completeChat(
   } else {
     if (!registry.resolver || !registry.resolveModelHeaders) return null;
     const complete = await load();
-    if (signal.aborted) return null;
     if (signal.aborted) return null;
     const headers = await registry.resolveModelHeaders(model, signal);
     if (signal.aborted) return null;

@@ -52,14 +52,17 @@ export interface I18nLang {
   autoBlockedByModel: (label: string, detail: string) => string;
   autoDenyReviewNote: string;
   modelAdvice: string;
+  hostStatus: (mode: string | undefined, final: boolean, relay: boolean, available: boolean) => string;
   review: {
     timeout: string; unavailable: string; invalid: string; error: string;
     unclear: string; incomplete: string; truncated: string; missingDetail: string;
     high: string; threshold: string; outside: string; veto: string; lowImpact: string; inScope: string;
-    confirmationRequired: string; prohibited: string; contextRequired: string;
+    confirmationRequired: string; prohibited: string; repeatedStop: string; contextRequired: string;
     contextGaps: Record<"user" | "reference" | "nonText" | "origin" | "budget" | "withheld" | "disabled" | "unavailable", string>;
     policy: string; history: string; empty: string; allowed: string; blocked: string;
     grant: string; human: string; automatic: string; interactive: string;
+    host: (approved: boolean, by: "extension" | "local") => string;
+    dispatch: Record<"changed" | "expired" | "failed" | "success", string>;
   };
   decisionSourceNoVerdict: string;
   decisionSourceNoVerdictNoUI: string;
@@ -96,11 +99,18 @@ export interface I18nLang {
   ruleOutsideProject: string;
   ruleLegacy: string;
   formFixed: string;
-  workflowForm: (container: string, max: number, timeout?: number) => string;
+  workflowForm: (container: string, max: number, timeout?: number, duration?: string) => string;
   workflowSessionOnly: string;
   workflowAllow: (max: number) => string;
   workflowDisclosure: string;
   taskReadAllow: string;
+  preapproveRead: string;
+  preapproveDisclosure: string;
+  preapproveExample: string;
+  preapproveUnavailable: string;
+  preapproveFuture: string;
+  preapproved: string;
+  rechecked: string;
   taskReadDisclosure: (child: boolean) => string;
   taskReadForm: (name: string, max: number) => string;
   turnReadsAllow: string;
@@ -108,7 +118,7 @@ export interface I18nLang {
   outputConsent: string;
   rawCountDisclosure: string;
   turnReadsDisclosure: string;
-  turnReadsForm: (reads: string[], timeout?: number) => string;
+  turnReadsForm: (reads: string[], timeout?: number, duration?: string) => string;
   turnReadMiss: (index: number) => string;
   formKeyword: (words: readonly string[], lines: number) => string;
   chooseWords: string;
@@ -248,11 +258,22 @@ const I18N: Record<Lang, I18nLang> = {
     autoBlockedByModel: (label, detail) => `[smart-approve] 模型自动拦截（${detail}）: ${label}`,
     autoDenyReviewNote: "自动模式会拦截此操作，现交由你确认。",
     modelAdvice: "模型建议，仅供参考",
+    hostStatus: (mode, final, relay, available) => [
+      `宿主审批模式: ${mode ?? "未知"}`,
+      `执行前最终检查: ${final ? "支持" : "不支持"}`,
+      `relayManualApproval: ${relay}（${!relay ? "不转交人工确认" : available ? "仅转交本次人工确认" : "当前不可用"}）`,
+    ].join("\n"),
     review: {
+      host: (approved, by) => `OMP · ${approved ? "已批准" : "未批准"} · ${by === "extension" ? "扩展答复" : "宿主处理"}`,
+      dispatch: {
+        changed: "执行前拦截，输入已变化", expired: "执行前拦截，授权已失效",
+        failed: "工具报告失败", success: "工具报告成功",
+      },
       timeout: "模型审批超时。", unavailable: "审批模型不可用。", invalid: "模型响应格式无效。", error: "模型调用失败。",
       unclear: "授权范围不明确，且操作不满足低影响放行条件。", incomplete: "缺少有效的风险或授权判断。",
       truncated: "修改内容已截断，模型无法核对完整改动，需人工确认。", missingDetail: "模型未提供文字理由。",
       high: "风险高，需人工确认；无界面时阻止。", threshold: "风险达到自动阻止阈值。", outside: "操作超出用户授权范围。",
+      repeatedStop: "本轮相同操作已被明确禁止，本次未重复调用评审模型。",
       confirmationRequired: "用户要求执行前确认。", prohibited: "用户明确禁止本次操作或其中一项实际影响。",
       contextRequired: "无法完整读取本次审核所需的用户上下文；不自动放行。",
       contextGaps: {
@@ -290,7 +311,7 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] 无法写入 smart-approve.json，审查设置未更改。",
     unsupportedRole: role => `[smart-approve] 当前宿主无法解析 ${role}。输入 /smart-approve model @current 使用当前模型，或用 /smart-approve model provider/model-id 指定模型。`,
     invalidConfig: (fields, file) => `[smart-approve] 配置有误（${fields}），已停用模型审查和授权记忆。请修正 ${file} 后重新加载插件。`,
-    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
+    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | preapprove | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
     rulesEmpty: "[smart-approve] 当前会话、当前项目和全局均无已确认的规则。",
     ruleClose: "关闭",
     ruleSession: "本次会话",
@@ -313,8 +334,15 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "请重新输入原命令核对目标和范围。内容不会保存或执行。",
     extensionDisclosure: "确认后允许本次，并替换原层级的规则。范围内将跳过模型和人工审批。",
     formFixed: "仅限所示操作，参数固定",
-    workflowForm: (container, max, timeout) => `本轮 · 容器 ${container} · docker logs | wc -l · --tail 1–${max} · 超时${timeout === undefined ? "未指定" : "参数 " + timeout + " 秒"}`,
-    workflowSessionOnly: "本轮授权在下一条输入时失效，不能提升为项目或全局授权。",
+    workflowForm: (container, max, timeout, duration = "本轮") => `${duration} · 容器 ${container} · docker logs | wc -l · --tail 1–${max} · 超时${timeout === undefined ? "未指定" : "参数 " + timeout + " 秒"}`,
+    workflowSessionOnly: "读取范围不能提升为项目或全局授权。",
+    preapproveExample: "输入一条已支持的有界 SSH 日志读取或计数命令，仅预览，不执行。",
+    preapproveUnavailable: "预授权需要主代理的编辑器、任务审批、意图评审、模型分析、可用上下文和决策记忆。严格逐轮审批或全部评审开启时不可用。",
+    preapproveFuture: "本次不执行。仅限所示连接和目录，超时参数须省略。已授权读取可拆分或重排组合，计数管道单独匹配，标准错误可能含原文。每次匹配均向当前评审模型发送命令和对话复核，禁止或需确认的要求仍生效。可撤销。",
+    preapproveRead: "本会话预授权此范围，后续输入逐次复核",
+    preapproveDisclosure: "另选预授权时，本轮可复用。新输入后，每次匹配都会将命令和可用对话交给当前模型复核，仅当本次意图明确、证据完整且风险符合设置时免问。仅限本会话主代理，可随时撤销。",
+    preapproved: "本会话预授权 · 新输入后逐次复核",
+    rechecked: "已复核预授权，仅限本次",
     taskReadAllow: "本任务允许此日志读取，可继续收窄行数",
     taskReadDisclosure: child => "仅限所示连接、容器和工作目录，每次可读 1 到上限行，含原始输出。范围唯一时，单独调低行数或明确继续读取同一容器、同一行数可沿用。其他输入结束授权。可以撤销。" +
       (child ? "本轮已关联且另有相同精确许可的子代理也可重复执行这条原命令。" : ""),
@@ -324,10 +352,10 @@ const I18N: Record<Lang, I18nLang> = {
     outputConsent: " 可组合各自授权的原文、wc -l 计数和 head/tail（可先用 grep -i 搜索任意单个字母数字词），每项每次限一次。允许等价空格和整参数引号，标准错误可能含原文。",
     rawCountDisclosure: " · 同一 SSH 连接和容器，可返回原文或在远端用 wc -l 计数，每次允许 --tail N、--tail=N、-n N。",
     turnReadsDisclosure: "下次输入前，两种模式均跳过复核。相同 SSH 连接参数下，可与本轮已授权的读取任意排序、重复调用，每次调用每项最多一次。分号连接时输出合并，前面步骤的失败可能被掩盖。",
-    turnReadsForm: (reads, timeout) => `本轮读取 · 超时${timeout === undefined ? "未指定" : timeout + " 秒"}\n${reads.join("\n")}`,
+    turnReadsForm: (reads, timeout, duration = "本轮读取") => `${duration} · 超时${timeout === undefined ? "未指定" : timeout + " 秒"}\n${reads.join("\n")}`,
     turnReadMiss: index => `本轮授权未覆盖第 ${index} 项读取。`,
     workflowAllow: max => `下条消息前允许此管道，--tail 取 1–${max}`,
-    workflowDisclosure: "标准错误仍可能包含原始日志。仅 --tail 可变，命中后跳过模型和人工审批。",
+    workflowDisclosure: "标准错误仍可能包含原始日志。仅 --tail 可变，本轮命中后跳过模型和人工审批。",
     formRange: (option, max) => `${option}（或 ${option === "--max-time" ? "-m" : "-n"}）每次允许 1–${max}，目标和其他参数固定`,
     extendRule: "提高已有规则上限并允许…",
     extendLimit: (id, option, from, to) => `扩展 ${id}，${option} 上限由 ${from} 变为 ${to}。`,
@@ -450,11 +478,22 @@ const I18N: Record<Lang, I18nLang> = {
     autoBlockedByModel: (label, detail) => `[smart-approve] Auto-blocked by model (${detail}): ${label}`,
     autoDenyReviewNote: "Auto mode would block this operation. You can approve or deny it.",
     modelAdvice: "Model advice for your review",
+    hostStatus: (mode, final, relay, available) => [
+      `Host approval mode: ${mode ?? "unknown"}`,
+      `Final input check: ${final ? "supported" : "unavailable"}`,
+      `relayManualApproval: ${relay} (${!relay ? "independent approvals" : available ? "same-call manual confirmation only" : "currently unavailable"})`,
+    ].join("\n"),
     review: {
+      host: (approved, by) => `OMP · ${approved ? "Allowed" : "Not approved"} · ${by === "extension" ? "Extension" : "Host"}`,
+      dispatch: {
+        changed: "Blocked before execution (input changed)", expired: "Blocked before execution (approval expired)",
+        failed: "Tool reported failure", success: "Tool reported success",
+      },
       timeout: "Model review timed out.", unavailable: "Review model unavailable.", invalid: "Invalid model response.", error: "Model request failed.",
       unclear: "Authorization unclear and the low-impact exception does not apply.", incomplete: "Missing a valid risk or authorization assessment.",
       truncated: "The change was truncated. The model cannot check the entire edit; manual review required.", missingDetail: "The model provided no written rationale.",
       high: "High risk requires confirmation; block without a UI.", threshold: "Risk meets the configured block threshold.", outside: "Outside the user's authorization.",
+      repeatedStop: "The same operation was prohibited for this input. No new model request.",
       confirmationRequired: "The user requires confirmation before execution.", prohibited: "The user expressly forbids this operation or one of its actual effects.",
       contextRequired: "Complete user context for this review is unavailable; automatic approval is not allowed.",
       contextGaps: {
@@ -492,7 +531,7 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] Could not save smart-approve.json. Review settings are unchanged.",
     unsupportedRole: role => `[smart-approve] This host cannot resolve ${role}. Use /smart-approve model @current or /smart-approve model provider/model-id to select a reviewer.`,
     invalidConfig: (fields, file) => `[smart-approve] Invalid configuration (${fields}). Model review and decision memory are disabled. Fix ${file} and reload the extension.`,
-    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
+    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | history | analysis on/auto-only/off | model <@current or provider/model-id> | rules | preapprove | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
     rulesEmpty: "[smart-approve] No confirmed session, current project or global rules.",
     ruleClose: "Close",
     ruleSession: "Session",
@@ -515,8 +554,15 @@ const I18N: Record<Lang, I18nLang> = {
     verifyExample: "Re-enter the original command to verify its target and scope. It will not run or be stored.",
     extensionDisclosure: "Confirm to allow this call and replace the existing grant at its current level. Matches skip the reviewer and prompt.",
     formFixed: "Only the displayed operation with fixed arguments",
-    workflowForm: (container, max, timeout) => `This turn · Container ${container} · docker logs | wc -l · --tail 1–${max} · timeout ${timeout === undefined ? "omitted" : timeout + "s"}`,
-    workflowSessionOnly: "Turn grants expire on the next input and cannot be promoted to project or global rules.",
+    workflowForm: (container, max, timeout, duration = "This turn") => `${duration} · Container ${container} · docker logs | wc -l · --tail 1–${max} · timeout ${timeout === undefined ? "omitted" : timeout + "s"}`,
+    workflowSessionOnly: "Read ranges cannot be promoted to project or global rules.",
+    preapproveExample: "Enter a supported bounded SSH log read or count pipeline. Preview only. Nothing runs.",
+    preapproveUnavailable: "Preapproval needs the main editor, task and consent review, model analysis, context and decision memory. Strict turn review and review-all must be off.",
+    preapproveFuture: "No execution now. Same connection and directory, no timeout option. Approved reads may be separated or recombined. Count pipelines match separately and stderr may contain raw output. Each match sends the command and conversation for review. Stops and confirmation requirements still apply. Revocable.",
+    preapproveRead: "Preapprove this range for the session, recheck after new input",
+    preapproveDisclosure: "Preapproval also permits reuse this turn. After new input, each match sends the command and available conversation to the configured reviewer. Only complete, in-scope, risk-eligible calls can skip confirmation. Main agent only. Revocable.",
+    preapproved: "Session preapproval · recheck each call after new input",
+    rechecked: "Preapproval rechecked for this call only",
     taskReadAllow: "Allow this log read for this task, including smaller limits",
     taskReadDisclosure: child => "Only the shown connection, container and working directory. Repeated raw reads up to the limit. With one scope, lower the limit alone or explicitly continue with the same container and line count. Other input ends it. Revocable." +
       (child ? " Linked children with their own exact permission may repeat this exact command this turn." : ""),
@@ -526,10 +572,10 @@ const I18N: Record<Lang, I18nLang> = {
     outputConsent: " May combine separately approved raw reads, wc -l counts and head/tail with optional grep -i of any single alphanumeric word, once per source. Equivalent spacing and whole-argument quotes qualify. Stderr may contain raw logs.",
     rawCountDisclosure: " · Same SSH login, host and container. Raw logs or a remote wc -l count using --tail N, --tail=N or -n N per call.",
     turnReadsDisclosure: "Both modes skip review until your next input. Reads with the same SSH connection arguments may be combined with other turn reads in any order, repeatedly, once per operation per call. Semicolons combine output and can mask earlier failures.",
-    turnReadsForm: (reads, timeout) => `This turn · timeout ${timeout === undefined ? "omitted" : timeout + "s"}\n${reads.join("\n")}`,
+    turnReadsForm: (reads, timeout, duration = "This turn") => `${duration} · timeout ${timeout === undefined ? "omitted" : timeout + "s"}\n${reads.join("\n")}`,
     turnReadMiss: index => `Read #${index} is outside your turn grants.`,
     workflowAllow: max => `Allow this pipeline until your next message, --tail 1–${max}`,
-    workflowDisclosure: "Standard error may still include raw logs. Only --tail can vary. Matches skip the reviewer and prompt.",
+    workflowDisclosure: "Standard error may still include raw logs. Only --tail can vary. Matches this turn skip the reviewer and prompt.",
     formRange: (option, max) => `${option} (or ${option === "--max-time" ? "-m" : "-n"}) 1–${max} per call. Same target and other arguments.`,
     extendRule: "Raise the limit and allow…",
     extendLimit: (id, option, from, to) => `Increase the ${option} limit of ${id} from ${from} to ${to}.`,

@@ -20,6 +20,7 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
   assert.equal(load().config.llmAnalysis, true);
   assert.equal(load().config.reviewAll, false);
   assert.equal(load().config.consentReview, true);
+  assert.equal(load().config.relayManualApproval, false);
   assert.equal(load().config.requireTurnApprovalForLogs, false);
   assert.equal(load().config.taskScopedApprovals, false);
   for (const raw of ["{", "null", "[]", "false"]) {
@@ -39,10 +40,23 @@ test("opening a pre-task profile preserves its policy and bytes", t => {
   assert.deepEqual(store.issues, []);
   assert.equal(store.config.mode, "auto");
   assert.equal(store.config.reviewAll, true);
+  assert.equal(store.config.relayManualApproval, false);
   assert.equal(store.config.rememberDecisions, true);
   assert.equal(store.config.taskScopedApprovals, false);
   assert.equal(store.config.requireTurnApprovalForLogs, false);
   assert.equal(readFileSync(store.configPath, "utf8"), raw);
+});
+
+test("relaying a manual approval requires a valid profile and explicit true", t => {
+  const load = profile(t);
+  const invalid = load('{"relayManualApproval":"true"}');
+  assert.deepEqual(invalid.issues, ["relayManualApproval"]);
+  assert.equal(invalid.config.relayManualApproval, false);
+  assert.equal(load('{"relayManualApproval":true,"mode":"unknown"}').config.relayManualApproval, false);
+  const store = load('{"relayManualApproval":true}');
+  assert.equal(store.config.relayManualApproval, true);
+  assert.ok(store.persist({ mode: "auto" }));
+  assert.equal(load().config.relayManualApproval, true);
 });
 
 test("invalid path lists keep built-ins and usable additions, valid lists still replace defaults", t => {

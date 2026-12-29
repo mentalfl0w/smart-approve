@@ -1,3 +1,5 @@
+import { FileToolGate as FileGate } from "./file-tool";
+import type { ToolCallEvent } from "../types";
 import { cancelledResult } from "../approval/flow";
 import type { ExtensionCtx, AgentToolResult, HostToolInfo, RiskAnalysis } from "../types";
 import type { GrantSubject } from "../approval/allowlist";
@@ -168,4 +170,13 @@ export function reasonOf(r: AgentToolResult): unknown {
     return r.details.reason;
   }
   return undefined;
+}
+
+// Gate unit tests simulate immediate dispatch. Host tests exercise delayed results.
+export class FileToolGate extends FileGate {
+  async authorize(event: ToolCallEvent, ctx: ExtensionCtx) {
+    const decision = await this.prepare(event, ctx);
+    const stopped = decision.allowed ? decision.commit?.() : decision.result;
+    if (stopped) return { block: true, reason: stopped.content[0].text };
+  }
 }

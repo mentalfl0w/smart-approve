@@ -1,7 +1,7 @@
 import { reviewPlan, usesModel } from "../approval/policy";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
-import { reviewHistory } from "../approval/explanation";
+import { rememberReview, reviewHistory, reviewText } from "../approval/explanation";
 import type { SemanticRules } from "../approval/semantic";
 import type { I18n } from "../i18n";
 import { unsupportedRole } from "../models/reviewer";
@@ -14,7 +14,7 @@ import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 const ACTIONS = [
   "status", "history", "interactive", "auto", "on", "off", "on --persist", "off --persist",
   "analysis auto-only", "analysis on", "analysis off", "model @current",
-  "rules", "suggestions", "promote", "edit", "revoke",
+  "rules", "preapprove", "suggestions", "promote", "edit", "revoke",
 ];
 
 /** The slash command and status bar share the same session-local state. */
@@ -25,7 +25,21 @@ export class ApprovalCommand {
     private readonly lifetimes: SessionLifetimes,
     private readonly t: I18n,
     private readonly rules: SemanticRules,
+    private readonly finalCheck = false,
   ) {}
+
+  private record(ctx: ExtensionCtx, toolName: string, description: string): void {
+    const id = sessionIdOf(ctx);
+    if (id) rememberReview(this.lifetimes.signal(id), `${reviewText(toolName)} · ${description}`);
+  }
+
+  recordHostDecision(ctx: ExtensionCtx, toolName: string, approved: boolean, by: "extension" | "local"): void {
+    this.record(ctx, toolName, this.t.review.host(approved, by));
+  }
+
+  recordDispatch(ctx: ExtensionCtx, toolName: string, state: keyof I18n["review"]["dispatch"]): void {
+    this.record(ctx, toolName, this.t.review.dispatch[state]);
+  }
 
   private configWarning(): string | undefined {
     const { issues, configPath } = this.configStore;
@@ -126,10 +140,14 @@ export class ApprovalCommand {
       const ok = this.modeManager.setEnabled(sessionId, enabled, persist);
       ctx.ui.notify?.(this.t.enabledSwitched(enabled, persist && ok), enabled ? "info" : "warning");
       if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
-    } else if (arg === "rules" || arg === "suggestions" || rule) {
+    } else if (arg === "rules" || arg === "preapprove" || arg === "suggestions" || rule) {
       await handleRuleCommand(ctx, this.t, this.rules, this.lifetimes, this.configStore, rule?.[1] ?? arg, rule?.[2]);
     } else if (arg === "status") {
-      const status = this.modeManager.status(sessionId);
+      const relayAvailable = this.finalCheck && this.modeManager.enabled(sessionId) && ctx.hasUI &&
+        typeof ctx.resolveToolApproval === "function" && typeof ctx.getPendingToolApprovals === "function";
+      const host = this.t.hostStatus(ctx.getApprovalMode?.(), this.finalCheck,
+        this.configStore.config.relayManualApproval === true, relayAvailable);
+      const status = this.modeManager.status(sessionId, host);
       const hint = this.configWarning() ?? this.modelHint(ctx);
       const guard = this.lifetimes.taskGuard(ctx);
       const max = guard?.max ?? Infinity;

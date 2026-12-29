@@ -22,6 +22,11 @@ export interface SessionMessage {
 }
 
 export interface ExtensionAPI {
+  readonly supportsFinalToolCall?: true;
+  on(event: "tool_call_final", handler: (event: ToolCallEvent & { masked: boolean }, ctx: ExtensionCtx) =>
+    void | { block: true; reason: string }): void;
+  on(event: "tool_approval_requested", handler: (event: HostRequest, ctx: ExtensionCtx) => void): void;
+  on(event: "tool_approval_resolved", handler: (event: HostResolution, ctx: ExtensionCtx) => void): void;
   pi?: { getAgentDir?: () => string };
   on(
     event: "tool_call",
@@ -80,6 +85,7 @@ export interface AgentToolResult<TDetails = unknown> {
 export interface ToolCallEvent {
   toolName: string;
   toolCallId?: string;
+  parentToolCallId?: string;
   input: { command?: string; path?: string; [k: string]: unknown };
 }
 
@@ -93,6 +99,7 @@ export interface ToolCallHandlerResult {
 export interface ToolResultEvent {
   toolName: string;
   toolCallId?: string;
+  parentToolCallId?: string;
   input: Record<string, unknown>;
   content?: unknown[];
   details?: unknown;
@@ -147,6 +154,9 @@ export interface PermissionOptions {
 }
 
 export interface ExtensionCtx {
+  getPendingToolApprovals?(): HostRequest[];
+  resolveToolApproval?(id: string, answer: "once", options: { reason: string }): boolean;
+  getApprovalMode?(): "always-ask" | "always-ask-cached" | "write" | "yolo" | undefined;
   hasUI: boolean;
   agent?: { kind: "main" | "sub"; id?: string };
   cwd?: string;
@@ -243,3 +253,24 @@ export interface AllowEntry {
 
 /** A remember-this-decision outcome from the confirmation dialog. */
 export type RememberChoice = "none" | "session" | "permanent";
+
+interface HostApproval {
+  sessionId: string;
+  toolName: string;
+  toolCallId: string;
+  approvalId: string;
+}
+
+export interface HostRequest extends HostApproval {
+  source?: "tool" | "mode" | "user" | "restriction";
+  input?: unknown;
+  masked?: boolean;
+  safetyChecks: boolean;
+  answerable: boolean;
+  signal?: AbortSignal;
+}
+
+export interface HostResolution extends HostApproval {
+  approved: boolean;
+  by: "local" | "extension";
+}

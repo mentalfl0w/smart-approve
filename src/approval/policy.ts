@@ -8,6 +8,17 @@ export function logReview(config: SmartApproveConfig): "normal" | "turn" | "task
   return config.mode === "interactive" && !config.reviewAll ? "task" : "turn";
 }
 
+export function turnReadsEnabled(config: SmartApproveConfig): boolean {
+  return !!(config.taskScopedApprovals && config.consentReview && config.rememberDecisions &&
+    !config.reviewAll && !config.requireTurnApprovalForLogs);
+}
+
+/** The preapproval choice discloses that later matches get one fresh review. */
+export function preapprovalEnabled(config: SmartApproveConfig): boolean {
+  return turnReadsEnabled(config) && config.contextMaxChars > 0 &&
+    (config.llmAnalysis === true || (config.mode === "auto" && config.llmAnalysis === "auto-only"));
+}
+
 export type NoUIReason = "mandatory" | "interactive" | "headless-disabled";
 
 type ReviewPlan =

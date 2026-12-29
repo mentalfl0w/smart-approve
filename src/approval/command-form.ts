@@ -9,6 +9,8 @@ export type CommandForm = {
   /** Session-only. Never accepted by the on-disk validator. */
   readonly workflow?: "docker-tail-wc-v1" | "ssh-reads-v1";
   readonly taskRead?: true;
+  /** Session-only, never a silent grant after the approving input. */
+  readonly preapproved?: true;
   readonly rawCount?: true;
   readonly filteredOutputs?: true;
   readonly reads?: readonly CommandForm[];
@@ -189,8 +191,9 @@ export function covers(forms: readonly CommandForm[] | undefined, request: Comma
 
 export function describeForms(t: I18n, forms: readonly CommandForm[]): string {
   if (!confirmed(forms)) return t.ruleLegacy;
-  const [{ key, limit, words, lines, target, workflow, hostTimeout, reads }] = forms;
-  if (forms[0].taskRead && reads?.length === 1 && reads[0].limit) {
+  const [{ key, limit, words, lines, target, workflow, hostTimeout, reads, preapproved }] = forms;
+  const duration = preapproved ? t.preapproved : undefined;
+  if (forms[0].taskRead && !preapproved && reads?.length === 1 && reads[0].limit) {
     return t.taskReadForm(reads[0].target!, reads[0].limit.max);
   }
   if (workflow === "ssh-reads-v1" && reads) {
@@ -200,9 +203,9 @@ export function describeForms(t: I18n, forms: readonly CommandForm[]): string {
       const range = name + " · " + t.formRange(read.limit.option, read.limit.max);
       if (forms[0].rawCount) return range + t.rawCountDisclosure + (forms[0].filteredOutputs ? t.outputConsent : "");
       return read.preview ? range + t.previewRange(read.preview.stage, read.preview.max, read.key.slice(0, 8)) : range;
-    }), hostTimeout);
+    }), hostTimeout, duration);
   }
-  if (workflow && limit) return t.workflowForm(target ?? "#" + key.slice(0, 10), limit.max, hostTimeout);
+  if (workflow && limit) return t.workflowForm(target ?? "#" + key.slice(0, 10), limit.max, hostTimeout, duration);
   const operation = target ? (words ? "journalctl -u " : "docker logs ") + target : "#" + key.slice(0, 10);
   const range = words ? t.formKeyword(words, lines!) : limit ? t.formRange(limit.option, limit.max) : t.formFixed;
   return operation + " · " + range;

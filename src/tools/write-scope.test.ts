@@ -5,10 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AllowList } from "../approval/allowlist";
 import { ProtectedPathMatcher } from "../analysis/paths";
-import { FileToolGate } from "./file-tool";
 import { BashToolGate } from "./bash-tool";
 import { EvalToolGate } from "./eval-tool";
-import { makeHarness, run } from "./gate-harness";
+import { FileToolGate, makeHarness, run } from "./gate-harness";
 
 test("the model cannot authorize writes to its own persistent rules or recommendation history", async () => {
   const h = makeHarness({ mode: "auto", shareProtectedContent: true });

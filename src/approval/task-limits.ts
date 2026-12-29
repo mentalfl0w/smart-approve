@@ -10,18 +10,18 @@ export type TaskDirective = {
   traceSeconds?: number;
 };
 
-export function userText(message: SessionMessage): string | undefined {
+export function userText(message: SessionMessage, max = 512): string | undefined {
   const origin = userOrigin(message);
   if (origin === "excluded" || origin === "unknown") return;
-  return directiveText(message);
+  return directiveText(message, max);
 }
 
-function directiveText(message: SessionMessage): string | undefined {
+function directiveText(message: SessionMessage, max = 512): string | undefined {
   const body = message.content;
   const text = typeof body === "string" ? body :
     Array.isArray(body) && body.every(part => part?.type === "text" && typeof part.text === "string")
       ? body.map(part => part.text).join("\n") : "";
-  return text && text.length <= 512 ? text : undefined;
+  return text && text.length <= max ? text : undefined;
 }
 
 /** Text can narrow an existing permission. It never supplies one. */

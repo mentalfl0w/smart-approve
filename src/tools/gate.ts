@@ -6,7 +6,7 @@ import type {
   HostToolInfo,
 } from "../types";
 import { describePath, type PathMatcher } from "../analysis/write-scope";
-import type { ApprovalDeps } from "../approval/flow";
+import type { ApprovalDeps, Approved } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
 import { logReview } from "../approval/policy";
 import { inspectCommand, possibleTaskAction } from "../approval/semantic-scope";
@@ -33,7 +33,7 @@ export interface GateDeps extends ApprovalDeps {
 }
 
 export type GateAuthorization =
-  | { allowed: true; commit?: () => AgentToolResult | undefined }
+  | (Omit<Approved, "source"> & { source?: Approved["source"] })
   | { allowed: false; result: AgentToolResult };
 
 function taskStop(reason: string, text: string, missing?: "script" | "trace"): AgentToolResult {
@@ -254,8 +254,12 @@ export abstract class ToolGate {
     };
     const blocked = checkLimit(true);
     if (blocked) return { allowed: false, result: blocked };
-    // Reviewed calls already recheck the active branch and input signal on commit.
-    if (pass && !reviewLogs && !restartReview) return { allowed: true, commit: checkLimits ? checkLimit : undefined };
+    const consent = origin === "tool" && this.deps.explicitConsentReview === true;
+    // Static risk and user intent are separate. Preserve task limits and mandatory checks above.
+    const taskReview = consent && taskScoped && config.mode === "auto" && ctx.hasUI && ctx.agent?.kind === "main" && !linked;
+    if (pass && !taskReview && !reviewLogs && !restartReview) {
+      return { allowed: true, commit: checkLimits ? checkLimit : undefined };
+    }
 
     // A log scope cannot validate mutable helper contents, recording settings or a restart.
     // Mandatory stops and missing evidence have already been checked above.
@@ -268,14 +272,13 @@ export abstract class ToolGate {
     const lowImpact = config.mode === "auto" && localRead &&
       Object.keys(localRead).every(key => ["command", "cwd", "timeout", "pty", "async", "notify"].includes(key)) &&
       lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher);
-    const turnRead = this.deps.explicitConsentReview && config.mode === "interactive" &&
+    const turnRead = consent && config.mode === "interactive" &&
       config.rememberDecisions && ctx.hasUI && ctx.ui.select && localRead && !fresh && !danger.behaviors.length &&
       Object.keys(localRead).every(key => key === "command" || key === "cwd")
       ? lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher, true) : undefined;
-    const emptyLabels = danger.labels.length === 0;
-    const label = danger.labels[0]?.[lang] || danger.labels[0]?.en
-      || (this.deps.config.reviewAll ? this.deps.t.reviewAllLabel : "danger");
-    const title = emptyLabels && this.deps.config.reviewAll ? this.deps.t.reviewAllTitle : undefined;
+    const neutral = !danger.labels.length && (taskReview || config.reviewAll);
+    const label = danger.labels[0]?.[lang] || danger.labels[0]?.en || (neutral ? t.reviewAllLabel : "danger");
+    const title = neutral ? t.reviewAllTitle : undefined;
     const subjectLabel = this.subjectDisplayLabel();
     const aliases = [...new Set(writes.filter(write => write.paths.length > 1).map(describePath))];
     const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
@@ -296,15 +299,19 @@ export abstract class ToolGate {
     const reads = standard && direct?.turnReads
       ? { ...direct.turnReads, ...(scoped ? { taskRead: true as const } : {}), hostTimeout: timeout } : undefined;
     const rangeReady = standard && workflow && this.deps.lifetimes?.workflowReady(ctx);
+    const taskRange = !!(consent && taskScoped && !strictLogs && !config.reviewAll && reviewLogs &&
+      rangeReady && !linked && ctx.agent?.kind === "main" && reusable && !fresh);
     const restartDialog = linked && use?.child && !ctx.hasUI ? use.dialog : undefined;
     const actor = restartDialog && ctx.agent?.id;
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
-        lowImpact: !!lowImpact,
+        lowImpact: !!lowImpact && !taskReview,
+        retryInput: pass && taskReview && plain && !named && !checkLimits && !writes.length && input &&
+          Object.values(input).every(v => typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) ? input : undefined,
         turnRead,
-        afterSuccess,
-        reviewLogs, childMatch, discloseChild: !!(scoped && !linked && guard?.delegateLogsOnly && life?.canDelegateRead(ctx)),
+        consent, afterSuccess,
+        reviewLogs, taskRange, childMatch, discloseChild: !!(scoped && !linked && guard?.delegateLogsOnly && life?.canDelegateRead(ctx)),
         restartDialog,
         taskChanged: parentSignal || restart || diagnostic ? () => !!checkLimit() : undefined,
         label,
@@ -322,6 +329,7 @@ export abstract class ToolGate {
             ? { ...direct.workflowRange, hostTimeout: timeout } : undefined,
         } : undefined,
         cwdUnchanged: () => !policyChanged() && (!lowImpact || lowImpact()) &&
+          (!taskRange || (ctx.agent?.kind === "main" && config.taskScopedApprovals === true && !config.reviewAll && !config.requireTurnApprovalForLogs)) &&
           (!(rawCountRead || outputReads) || (!config.reviewAll && config.mode === "interactive")) && (!scoped || logReview(config) === "task") &&
           (!childMatch || (config.rememberDecisions && config.model === parentRead?.model && !ctx.hasUI &&
             life?.taskGuard(ctx)?.parentRead === parentRead && queueClear())) &&
@@ -339,9 +347,9 @@ export abstract class ToolGate {
       reviewSignal(signal, parentSignal),
     );
     if (!outcome.allowed) return { allowed: false, result: outcome.result };
-    if (!restartReview) return { allowed: true, commit: outcome.commit };
+    if (!restartReview) return outcome;
     let committed = false;
-    return { allowed: true, commit: () => {
+    return { ...outcome, commit: () => {
       if (committed) return cancelledResult();
       const stopped = outcome.commit?.();
       if (stopped) return stopped;

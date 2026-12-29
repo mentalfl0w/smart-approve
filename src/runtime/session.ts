@@ -47,7 +47,7 @@ function appendedUser(
       throw new Error();
     }
     if (entry.message.role === "user") {
-      if (expected !== undefined && (linked || userText(entry.message) !== expected)) throw new Error();
+      if (expected !== undefined && (linked || userText(entry.message, expected.length) !== expected)) throw new Error();
       linked = true;
       visit?.(entry.message);
     }
@@ -120,6 +120,9 @@ export class SessionLifetimes {
     pendingLimit?: TaskDirective;
     taskRead?: TaskRead | null;
     carryText?: string;
+    // Hold only until the live delivery and the active branch agree.
+    input?: string;
+    delivered?: boolean;
     delegate?: string;
     restart?: { text: string; use: RestartUse };
   }>();
@@ -194,19 +197,20 @@ export class SessionLifetimes {
     return this.turns.get(id)!.pending.signal;
   }
 
-  input(ctx: ExtensionCtx, event?: unknown): void {
+  input(ctx: ExtensionCtx, event?: unknown, trackInput = false): void {
     const id = sessionIdOf(ctx);
     const old = this.turns.get(id);
     // An input may be withdrawn or coalesced. Never count expected deliveries.
     const pendingLimit = event && typeof event === "object" && "text" in event &&
       (!("source" in event) || event.source !== "extension")
       ? taskDirective({ role: "user", content: event.text }) : undefined;
-    let restart;
+    let restart, input: string | undefined;
     let taskRead: TaskRead | undefined, carryText: string | undefined, delegate: string | undefined;
     if (event && typeof event === "object" && "source" in event &&
         (event.source === "interactive" || event.source === "rpc") &&
         "text" in event && typeof event.text === "string" &&
         (!("images" in event) || !event.images || (Array.isArray(event.images) && !event.images.length))) {
+      if (trackInput) input = event.text;
       // logLimit accepts a leading clause for stops. Inheritance requires a
       // standalone reduction or an explicit repeat of the current target and cap.
       const max = pendingLimit?.logs;
@@ -235,9 +239,14 @@ export class SessionLifetimes {
         }
       }
     }
-    this.turns.set(id, { pending: new AbortController(), leaf: leafOf(ctx), ready: false, pendingLimit, restart, taskRead, carryText, delegate });
+    this.turns.set(id, { pending: new AbortController(), leaf: leafOf(ctx), ready: false, pendingLimit, restart, taskRead, carryText, delegate, input });
     if (id) this.expire?.(id, taskRead?.id);
     old?.pending.abort();
+  }
+
+  /** A saved range may be reviewed only against a delivered, user-originated input. */
+  canRecheck(ctx: ExtensionCtx): boolean {
+    return this.workflowReady(ctx) && this.turns.get(sessionIdOf(ctx))?.delivered === true;
   }
 
   /** Only traverse entries appended since the last check. A rewind, compaction
@@ -255,7 +264,9 @@ export class SessionLifetimes {
         return false;
       }
       if (turn.carryText && turn.pendingLimit) return false;
-      const linked = appendedUser(ctx, turn.leaf, leaf, undefined, !turn.ready ? turn.carryText ?? turn.delegate ?? turn.restart?.text : undefined);
+      const linked = appendedUser(ctx, turn.leaf, leaf, undefined, !turn.ready ? turn.carryText ?? turn.delegate ?? turn.restart?.text ??
+        (turn.delivered ? turn.input : undefined) : undefined);
+      if (linked) turn.input = undefined;
       if (turn.ready && linked) throw new Error();
       turn.leaf = leaf;
       turn.ready ||= linked;
@@ -313,6 +324,8 @@ export class SessionLifetimes {
     }
     const turn = this.turns.get(id);
     if (!turn || turn.ready) return this.invalidateTurn(id);
+    turn.delivered = !!turn.input && !!message && userText(message, turn.input.length) === turn.input;
+    if (!turn.delivered) turn.input = undefined;
     if (!message || !turn.pendingLimit || userText(message) !== turn.delegate) turn.delegate = undefined;
     if (turn.carryText && (!message || !turn.pendingLimit || userText(message) !== turn.carryText ||
         (limit?.continueRead?.lines ?? limit?.logs) !== turn.taskRead?.max)) return this.invalidateTurn(id);

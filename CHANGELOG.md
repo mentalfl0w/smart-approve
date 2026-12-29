@@ -1,5 +1,26 @@
 # Changelog
 
+## 5.0.0
+
+- Honor successful, explicit turn grants when a later SSH request uses the listed reads separately or in another permitted combination. Validate the original sources and actor again at dispatch. Session preapprovals still require a new review per match after new input.
+- Share the common evidence instructions once per chat review. Native classification questions still carry their own instructions.
+
+- In task Auto, retain the last explicit prohibition per tool for identical ordinary Bash and Eval retries while the same user input and complete evidence remain current. This requires decision memory. Each new input, including an identical message, requires fresh review. A repeated stop grants no permission.
+- Reject duplicate verdict fields in regular chat replies as well as compact reviews. Escaped JSON keys cannot replace a restriction with an approval.
+
+- With task approvals and consent review enabled, auto mode in the main OMP UI now checks user intent even on unflagged direct Bash and Eval calls. Expect more commands and excerpts sent to the reviewer, additional latency and possible prompts. Task approvals remain off by default.
+- Reuse the session excerpt index for long preapproval rechecks in one model request. Missing evidence still prevents automatic reuse.
+- Stop an unflagged call waiting for OMP's final check when user input arrives, the branch diverges or the queue is pending.
+- With task approvals enabled, main OMP sessions can confirm bounded SSH log reads and count pipelines once until the next input, in auto and interactive modes. Old grants keep their original meaning.
+- Add optional session preapproval via the prompt or `/smart-approve preapprove`. After new input, each covered request needs a fresh, complete review using the configured model. A successful recheck never refreshes the range. Previewing a command runs nothing.
+- Reject reuse of saved permissions when OMP masks the final arguments. Preserve one-time manual review and host policy.
+- **Behavior change on OMP 19.8.16.** A covered call whose visible input changed after review stops before execution. A new call is required. Hosts without the final event retain the initial check.
+- **Behavior change for protected files.** New path permissions become reusable only after a matching successful result. Parallel writes may need separate decisions.
+- Add `relayManualApproval` (off by default) to answer one matching OMP mode prompt after manual confirmation of a direct Bash command or Eval cell. Other policies, masked inputs, cached grants and automatic decisions keep their native handling.
+- Show the live OMP mode and integration settings in status. Record plugin decisions, matched host answers and execution outcomes separately in history.
+- Recognize complete affirmative OMP approval records when matching short replies to proposals. Omit approval metadata and reasons from review prompts.
+- Share Bash and Eval gates across direct and service calls while keeping their distinct consent policies. Test the final hook against OMP 19.8.16 and the fallback against OMP 19.8.15 and Pi 1.12.0.
+
 ## 4.4.0
 
 - Pair short replies with completed proposals across OMP prediction and title metadata. User messages and proposals now share the configured character budget without separate per-message or reply-count limits.
