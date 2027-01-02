@@ -19,6 +19,7 @@ export interface ReviewEvidence {
   contentTruncated?: boolean;
   contextStatus: string;
   preapproved?: boolean;
+  taskOperation?: boolean;
   onFailure?: (reason: "timeout" | "unavailable" | "invalid" | "error") => void;
 }
 
@@ -41,6 +42,7 @@ export class ModelInvoker {
     judgeLoader?: OmpNativeJudgmentSupportLoader,
     private readonly chatLoader?: OmpChatLoader,
     private readonly protocol = new NativeDecisionProtocol(),
+    private readonly ompHost = false,
   ) {
     this.pi = new PiClassifierDecisionAdapter(protocol, logger);
     this.omp = new OmpNativeJudgeDecisionAdapter(protocol, logger, judgeLoader);
@@ -87,7 +89,8 @@ export class ModelInvoker {
         const prompt = chatPrompt(this.protocol, input, t, review);
         const chatFailure: { reason: "unavailable" | "invalid" } = { reason: "unavailable" };
         const analysis = await completeChat(ctx, spec, live, prompt, requestSignal, this.chatLoader, review, chatFailure, this.protocol,
-          contextSection.compact?.count ?? 0, !!contextSection.compact || !!contextSection.advisory);
+          contextSection.compact?.count ?? 0, !!contextSection.compact || !!contextSection.advisory,
+          this.protocol.isTaskOperation(input), this.ompHost);
         failure = chatFailure.reason;
         return analysis;
       }, () => { expired = true; });
@@ -109,12 +112,13 @@ export class ModelInvoker {
 export function chatPrompt(protocol: NativeDecisionProtocol, input: NativeDecisionInput, t: I18n, semantic?: SemanticReview): string {
   const state = protocol.state(input);
   // Chat returns tags alongside the verdict. Only native backends need compact_N choices.
-  const questions = protocol.questions(t, input.evidence?.preapproved ? input : undefined, "chat");
+  const questions = protocol.questions(t, input.evidence?.preapproved || protocol.isTaskOperation(input) ? input : undefined, "chat");
   const lines = [JSON.stringify({ instructions: t.nativeDecision.classifyOnly, ...questions })];
   if (semantic) lines[0] += " " + t.promptSemantic;
   const count = input.contextSection.compact?.count ?? 0;
   lines.push(JSON.stringify(semantic ? { ...state, scope: semantic.scope, operations: semantic.operations } : state),
-    count > 0 ? "Return one JSON object with review and tags. The verdict fields below belong inside review." : protocol.outputInstruction(t),
+    count > 0 ? "Return one JSON object with review and tags. The verdict fields below belong inside review." :
+      protocol.isTaskOperation(input) ? t.nativeDecision.taskOutput : protocol.outputInstruction(t),
     ...Object.entries(questions).map(([key,q]) => key + " = " + Object.keys(q.criteria).map(k => JSON.stringify(k)).join(" | ")));
   lines.push(`- summary: ${t.promptSummaryDesc}`, `- detail: ${t.promptDetailDesc}`);
   if (semantic) {
@@ -131,7 +135,9 @@ export function chatPrompt(protocol: NativeDecisionProtocol, input: NativeDecisi
   if (count > 0) {
     lines.push("Separately classify each numbered excerpt by its own text, not its whole turn. Use limit for bans, scope limits or separate confirmation; change for corrections or revocations; request for tasks; context for relevant background and assistant proposals; discard for chatter. Keep unrelated restrictions.",
       `Return exactly ${count} tags with ids 0 through ${count - 1}, one per id, and no other ids.`,
-      JSON.stringify({ review: { risk: "...", authorization: "...", summary: "...", detail: "..." },
+      JSON.stringify({ review: { risk: "...", ...(protocol.isTaskOperation(input)
+        ? { ban: "...", reserved: "...", depth: "...", effect: "..." }
+        : { authorization: "..." }), summary: "...", detail: "..." },
         tags: Array.from({ length: count }, (_, id) => ({ id, kind: "..." })) }));
   }
   lines.push(t.promptOnlyJson);

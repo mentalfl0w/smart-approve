@@ -60,8 +60,9 @@ class SmartApprove {
     const finalCheck = pi.supportsFinalToolCall === true;
     this.command = new ApprovalCommand(this.modeManager, this.configStore, this.lifetimes, t, this.rules, finalCheck);
     this.dispatch = new Dispatch(finalCheck, this.command, this.lifetimes);
-    const constraintReviewer = new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs,
-      undefined, undefined, new NativeDecisionProtocol(true));
+    const omp = !!(pi.pi || pi.zod);
+    const reviewer = (constraints: boolean) => new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs,
+      undefined, undefined, new NativeDecisionProtocol(constraints), omp);
     const shared = {
       rules: this.rules,
       isEnabled: (ctx: ExtensionCtx) => this.modeManager.enabled(sessionIdOf(ctx)),
@@ -70,8 +71,8 @@ class SmartApprove {
       lifetimes: this.lifetimes,
       reviewSettingsSignal: () => this.configStore.reviewSignal,
       contextGatherer: this.context,
-      modelInvoker: new ModelInvoker(this.logger, this.configStore.config.analysisTimeoutMs),
-      constraintReviewer,
+      modelInvoker: reviewer(false),
+      constraintReviewer: reviewer(true),
       explicitConsentReview: this.configStore.config.consentReview,
       policy: new AutoDecisionPolicy(this.configStore.config),
       logger: this.logger,
@@ -94,6 +95,7 @@ class SmartApprove {
   private async beforeCall(event: ToolCallEvent, ctx: ExtensionCtx) {
     const { toolName, input } = event;
     if (!this.covered(toolName, ctx)) return;
+    this.configStore.selectDefaultReviewer(ctx);
     const check = (gate: ToolGate, params: unknown) => this.dispatch.review(event, ctx,
       (signal, save) => gate.authorize(params, signal, ctx, toolName === "write" ? "proc" : "tool", save));
     if (toolName === "bash") return check(this.bashGate, input);
@@ -142,6 +144,7 @@ class SmartApprove {
     });
 
     this.pi.on("session_start", async (_event, ctx: ExtensionCtx) => {
+      this.configStore.selectDefaultReviewer(ctx);
       this.hostSessionId = sessionIdOf(ctx);
       this.lifetimes.linkTask(ctx);
       this.modeManager.start(this.hostSessionId);
@@ -152,12 +155,16 @@ class SmartApprove {
     this.pi.registerCommand("smart-approve", {
       description: "Manage approval mode, rules, suggestions, model and analysis settings",
       getArgumentCompletions: prefix => this.command.complete(prefix),
-      handler: (args: unknown, ctx: ExtensionCtx) => this.command.handle(args, ctx),
+      handler: (args: unknown, ctx: ExtensionCtx) => {
+        this.configStore.selectDefaultReviewer(ctx);
+        return this.command.handle(args, ctx);
+      },
     });
 
     for (const event of ["session_switch", "session_branch", "session_clear"] as const) {
       this.pi.on(event, (_event, ctx) => {
         this.endSession(this.hostSessionId);
+        this.configStore.selectDefaultReviewer(ctx);
         this.hostSessionId = sessionIdOf(ctx);
         this.lifetimes.linkTask(ctx);
         this.modeManager.start(this.hostSessionId);

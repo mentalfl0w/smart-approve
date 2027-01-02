@@ -9,7 +9,7 @@
 import { readJson, updateJson } from "./json-file";
 import * as path from "node:path";
 import * as os from "node:os";
-import type { ExtensionAPI } from "../types";
+import type { ExtensionAPI, ExtensionCtx } from "../types";
 import type { LoggerLike } from "./logger";
 import { DEFAULT_PROTECTED_PATHS } from "../analysis/paths";
 
@@ -62,7 +62,8 @@ export interface SmartApproveConfig {
   /** Total model review deadline in milliseconds. Zero disables the deadline. */
   analysisTimeoutMs: number;
   /** Chat role alias/provider/id, or an exact provider/model-id registered as
-   *  a Pi classifier or OMP native judgment model. Default @tiny.
+   *  a Pi classifier or OMP native judgment model. OMP may default to a
+   *  registered Terra when the existing reviewer provider is Codex; otherwise @tiny.
    *  `@current` is plugin-local and strict current-only: it follows the live
    *  session model at its exact provider/model-id, never falls back
    *  to an alias, and returns no verdict when no live model is exposed or the
@@ -181,6 +182,7 @@ export class ConfigStore {
   readonly config: SmartApproveConfig;
   readonly issues: string[] = [];
   private reviews = new AbortController();
+  private readonly ompHost: boolean;
 
   get reviewSignal(): AbortSignal {
     return this.reviews.signal;
@@ -196,6 +198,7 @@ export class ConfigStore {
     this.configPath = path.join(dir, "smart-approve.json");
     this.allowListPath = path.join(dir, "smart-approve-allow.json");
     this.config = this.load();
+    this.ompHost = !!(host?.pi || host?.zod);
     // OMP bounds tool_call handlers at 30s by default. Leave time for the
     // missing-verdict path to open a dialog or return a headless block.
     if ((host?.pi || host?.zod) && !this.wasConfigured("analysisTimeoutMs")) {
@@ -228,9 +231,32 @@ export class ConfigStore {
     previous.abort();
   }
 
+  /** Select an exact registered OMP model without probing credentials or persisting a default. */
+  selectDefaultReviewer(ctx: ExtensionCtx): void {
+    if (!this.ompHost || this.wasConfigured("model") || this.issues.length || !ctx.modelRegistry?.find) return;
+    let next = "@tiny";
+    try {
+      const tiny = ctx.models?.resolve?.("@tiny");
+      const provider = tiny?.provider ?? (ctx.models?.current ? ctx.models.current() : ctx.model)?.provider;
+      if (provider === "openai-codex") {
+        const model = ctx.modelRegistry.find(provider, "gpt-6.1-terra");
+        if (model?.provider === provider && model.id === "gpt-6.1-terra" &&
+            ctx.modelRegistry.hasConfiguredAuth?.(model) !== false) next = "openai-codex/gpt-6.1-terra";
+      }
+    } catch {
+      // A host lookup failure must not prevent the tool gate from running.
+      this.logger?.log("Default reviewer lookup failed; retaining role resolution");
+    }
+    if (this.config.model !== next) {
+      this.config.model = next;
+      this.invalidateReviews();
+    }
+  }
+
   /** A pending review must never switch providers or apply a stale verdict. */
   setReview(change: ReviewChange): boolean {
     if (this.issues.length || !this.persist(change)) return false;
+    if ("model" in change) this.configuredKeys.add("model");
     const changed = "model" in change
       ? change.model !== this.config.model
       : change.llmAnalysis !== this.config.llmAnalysis;

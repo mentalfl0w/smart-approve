@@ -7,6 +7,7 @@
  * side-effecting state.
  */
 import type { WriteTarget } from "./analysis/write-scope";
+import type { Effect } from "./analysis/shell/effects";
 import type { CompactKind } from "./models/compact-types";
 import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 
@@ -127,6 +128,7 @@ export interface HostToolInfo {
 
 /** Optional model registry surface; Pi and OMP provide different capabilities. */
 export interface HostModelRegistry {
+  hasConfiguredAuth?: (model: Model<Api>) => boolean;
   getModelOfType?: (type: "classifier", provider: string, modelId: string) => unknown;
   classify?: (
     model: unknown,
@@ -206,6 +208,7 @@ export interface SemanticReview {
 
 /** Model analysis result from the configured reviewer. */
 export interface RiskAnalysis {
+  effect?: Effect;
   /** Ephemeral search labels only, never permissions or dialogue. */
   compactTags?: CompactKind[];
   risk?: string;

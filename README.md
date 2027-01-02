@@ -21,7 +21,7 @@ Restart the host. To use this checkout instead, [build the extension](CONTRIBUTI
 
 Run `/smart-approve status` in the host. Check `enabled`, `mode`, `coverage` and the path to `smart-approve.json`. This command does not contact a model.
 
-- On **OMP**, the default reviewer is the `@tiny` role.
+- On **OMP**, the default reviewer prefers `openai-codex/gpt-6.1-terra` with low reasoning when the default route already uses Codex and Terra is registered. Otherwise it uses `@tiny`. An explicit selection wins. Check `/smart-approve status` before enabling auto mode.
 - On **Pi**, run `/smart-approve model @current` to use the session model. For a specific reviewer, use `/smart-approve model provider/model-id`.
 - To **keep reviews local**, run `/smart-approve analysis off` before the first review. Local checks and manual approval stay active.
 

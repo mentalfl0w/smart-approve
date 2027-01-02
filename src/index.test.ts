@@ -13,7 +13,7 @@ import {
   runPiToolCallHandlers, testBranch, type TestHandler,
 } from "./testing/host";
 
-test("direct Bash and Eval use five-state consent by default, with an explicit legacy rollback", async () => {
+test("direct Bash uses operation consent, Eval keeps constraint review, and legacy rollback remains explicit", async () => {
   for (const consentReview of [undefined, false]) {
     await withTemporaryHome(async (home) => {
       const profile = path.join(home, ".omp", "agent");
@@ -45,11 +45,15 @@ test("direct Bash and Eval use five-state consent by default, with an explicit l
         find: () => model,
         complete: async (_model, transcript) => {
           const [questions, state] = transcript.messages[0].content.split("\n").slice(0, 2).map(line => JSON.parse(line));
-          const choices = Object.keys(questions.authorization.criteria);
+          const choices = Object.keys((questions.ban ?? questions.authorization).criteria);
           observed.push({ tool: state.tool, choices });
           return { role: "assistant", provider: model.provider, model: model.id, stopReason: "stop", content: [
             { type: "text", text: JSON.stringify({
-              risk: "low", authorization: choices.includes("confirmation_required") ? authorization : "in_scope",
+              risk: "low", ...(questions.ban
+                ? { ban: authorization === "prohibited" ? "present" : "absent",
+                    reserved: authorization === "confirmation_required" ? "pending" : "none", depth: "inspect", effect: "read",
+                    summary: "Git status", detail: "Review the operation" }
+                : { authorization: choices.includes("confirmation_required") ? authorization : "in_scope" }),
             }) },
           ] };
         },
@@ -70,7 +74,10 @@ test("direct Bash and Eval use five-state consent by default, with an explicit l
         assert.equal(approvals, 1);
       } else {
         const choices = [...legacy, "confirmation_required", "prohibited"];
-        assert.deepEqual(observed, [{ tool: "bash", choices }, { tool: "eval", choices }]);
+        assert.deepEqual(observed, [
+          { tool: "bash", choices: ["present", "absent", "uncertain"] },
+          { tool: "eval", choices },
+        ]);
         assert.equal(approvals, 2);
         authorization = "prohibited";
         const before = host.delegated.length;

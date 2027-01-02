@@ -3,7 +3,7 @@ import type { ExtensionCtx, SessionMessage } from "../types";
 import { userOrigin } from "../runtime/message-origin";
 import type { LoggerLike } from "../runtime/logger";
 import type { CompactInput, CompactKind } from "./compact-types";
-import { EvidenceIndex, type Turn } from "./compact";
+import { ambiguousWorkspace, EvidenceIndex, type Turn } from "./compact";
 
 /** Strip ANSI escape codes and control characters from text. */
 function stripAnsi(input: string): string {
@@ -49,6 +49,8 @@ export type ReviewContext = (string | { assistant: string })[] & {
   readonly remember?: (tags: CompactKind[]) => void;
   readonly truncated?: boolean;
   readonly gaps?: readonly Gap[];
+  readonly recentRetained?: boolean;
+  readonly ambiguousTarget?: boolean;
 };
 
 function messageAt(entry: unknown): Message | undefined {
@@ -84,7 +86,7 @@ function metadata(entry: unknown): boolean {
   return true;
 }
 
-function startupRecord(entry: unknown): boolean {
+function startupRecord(entry: unknown, recall = false): boolean {
   // Pi records the initial system prompt as a section diff. At the root
   // there is no prior proposal to hide. Never bridge a mid-dialogue change.
   const message = messageAt(entry);
@@ -92,6 +94,12 @@ function startupRecord(entry: unknown): boolean {
       message.sections && typeof message.sections === "object" && !Array.isArray(message.sections)) return true;
   if (!entry || typeof entry !== "object" || !("type" in entry) || entry.type !== "custom" ||
       !("customType" in entry) || "message" in entry || "content" in entry) return false;
+  // Only at the root, before any dialogue. Never import recalled text as consent.
+  if (recall && entry.customType === "memory_recall" && "data" in entry && !("role" in entry)) {
+    const data = entry.data;
+    return !!data && typeof data === "object" && "memories" in data && Array.isArray(data.memories) &&
+      Object.keys(data).every(k => ["memories", "query", "scope", "text", "version"].includes(k));
+  }
   return entry.customType === "date-cwd-reminder" || entry.customType === "committed-head" ||
     (entry.customType === "session_activation" && (!("data" in entry) || entry.data === undefined));
 }
@@ -117,12 +125,12 @@ function approvalRecord(entry: unknown) {
   return { requested, key: JSON.stringify([d.toolCallId, d.toolName]) };
 }
 
-function beforeMetadata(branch: unknown[], end: number, startup = false) {
+function beforeMetadata(branch: unknown[], end: number, startup = false, recall = false) {
   let waiting: Set<string> | undefined;
   let i = end;
   for (; i >= 0; i--) {
     const entry = branch[i];
-    if (metadata(entry) || (startup && startupRecord(entry))) continue;
+    if (metadata(entry) || (startup && startupRecord(entry, recall))) continue;
     const approval = approvalRecord(entry);
     if (!approval) break;
     if (approval.requested) {
@@ -152,7 +160,9 @@ function fingerprint(branch: unknown[], length: number) {
   return hash.digest("hex");
 }
 
-export type EvidenceRequest = { subject: string; lifetime: AbortSignal };
+export type EvidenceRequest = {
+  subject: string; lifetime: AbortSignal; rootRecall?: boolean;
+};
 
 export class SessionContextGatherer {
   private readonly indexes = new WeakMap<AbortSignal, EvidenceIndex>();
@@ -234,7 +244,7 @@ export class SessionContextGatherer {
         // A fresh OMP draft may contain startup records before its first user.
         // They cannot hide a prior assistant turn at the root. Never bridge them
         // to a previous conversation or include their private payloads.
-        if (startupRecord(branch[p]) && beforeMetadata(branch, p, true) < 0) continue;
+        if (startupRecord(branch[p], request?.rootRecall) && beforeMetadata(branch, p, true, request?.rootRecall) < 0) continue;
         const previous = messageAt(branch[p]);
         if (!previous || previous.synthetic || previous.source === "extension" || previous.parentIrc) {
           gaps.add("reference");
@@ -254,7 +264,19 @@ export class SessionContextGatherer {
       if (request && candidates.length && !gaps.has("user") && !gaps.has("origin") &&
           remaining >= 32 && !request.lifetime.aborted) {
         const overflow = candidates.reduce((sum, c) => sum + c.text.length, 0) > remaining;
-        if (overflow || gaps.size) {
+        const chronological = candidates.reverse();
+        const index = this.index(request.lifetime);
+        index.observe(chronological, request.subject);
+        if (overflow || gaps.size || request.rootRecall) {
+          const recent = request.rootRecall === true && gaps.size === 0;
+          const view: ReviewContext = overflow ? index.project(chronological, request.subject, remaining, recent)
+            : chronological.map(c => c.assistant ? { assistant: c.text } : c.text);
+          if (!overflow && recent) Object.defineProperty(view, "recentRetained", {
+            value: chronological.every(t => !t.assistant),
+          });
+          if (!overflow && ambiguousWorkspace(chronological, request.subject)) {
+            Object.defineProperty(view, "ambiguousTarget", { value: true });
+          }
           const length = branch.length;
           const original = fingerprint(branch, length);
           const current = () => {
@@ -264,15 +286,14 @@ export class SessionContextGatherer {
                 fingerprint(active, length) === original && !active.slice(length).some(row => messageAt(row)?.role === "user");
             } catch { return false; }
           };
-          const chronological = candidates.reverse();
-          const view: ReviewContext = overflow ? this.index(request.lifetime).project(chronological, request.subject, remaining)
-            : chronological.map(c => c.assistant ? { assistant: c.text } : c.text);
+          if (!overflow && !gaps.size) return Object.defineProperty(view, "current", { value: current });
           if (overflow) gaps.add("budget");
           else Object.defineProperty(view, "advisory", { value: true });
           return Object.defineProperties(view, {
             truncated: { value: true }, gaps: { value: [...gaps] }, current: { value: current },
           });
         }
+        candidates.reverse();
       }
       // Share the budget among users before spending any on assistant references.
       // Redistribute unused shares from short turns, so a single paste cannot evict
@@ -306,6 +327,9 @@ export class SessionContextGatherer {
       if (gaps.size) Object.defineProperties(turns, {
         truncated: { value: true }, gaps: { value: [...gaps] },
       });
+      if (request && ambiguousWorkspace(candidates, request.subject)) {
+        Object.defineProperty(turns, "ambiguousTarget", { value: true });
+      }
       return turns.reverse();
     } catch {
       this.logger?.log("Review context unavailable");

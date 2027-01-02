@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProtectedPathMatcher } from "../analysis/paths";
 import { ConfigStore } from "./config";
+import type { ExtensionCtx } from "../types";
 
 function profile(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), "sa-config-"));
@@ -14,6 +15,57 @@ function profile(t: { after: (fn: () => void) => void }) {
     return new ConfigStore(undefined, dir);
   };
 }
+
+test("implicit OMP Terra selection preserves the existing provider and cancels stale reviews", t => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-terra-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const omp = { pi: { getAgentDir: () => dir } };
+  const terra = { provider: "openai-codex", id: "gpt-6.1-terra" };
+  const ctx = (model: unknown, tiny: unknown, current: unknown = terra) => ({
+    modelRegistry: { find: () => model }, models: { resolve: () => tiny, current: () => current },
+  }) as unknown as ExtensionCtx;
+  const store = new ConfigStore(undefined, dir, omp);
+  const initial = store.reviewSignal;
+  store.selectDefaultReviewer(ctx(terra, terra));
+  assert.equal(store.config.model, "openai-codex/gpt-6.1-terra");
+  assert.equal(initial.aborted, true);
+  const active = store.reviewSignal;
+  store.selectDefaultReviewer({} as ExtensionCtx);
+  assert.equal(store.config.model, "openai-codex/gpt-6.1-terra");
+  assert.equal(active.aborted, false);
+  const unavailable = ctx(terra, terra);
+  unavailable.modelRegistry!.hasConfiguredAuth = () => false;
+  store.selectDefaultReviewer(unavailable);
+  assert.equal(store.config.model, "@tiny");
+  store.selectDefaultReviewer(ctx(terra, terra));
+  const broken = ctx(terra, terra);
+  broken.models!.resolve = () => { throw new Error("registry unavailable"); };
+  store.selectDefaultReviewer(broken);
+  assert.equal(store.config.model, "@tiny");
+  store.selectDefaultReviewer(ctx(terra, terra));
+  store.selectDefaultReviewer(ctx(terra, { provider: "other" }));
+  assert.equal(store.config.model, "@tiny");
+  assert.equal(active.aborted, true);
+  store.selectDefaultReviewer(ctx({ ...terra, id: "different" }, terra));
+  assert.equal(store.config.model, "@tiny");
+  store.selectDefaultReviewer(ctx(terra, undefined, { provider: "other" }));
+  assert.equal(store.config.model, "@tiny");
+  store.selectDefaultReviewer(ctx(terra, undefined));
+  assert.equal(store.config.model, "openai-codex/gpt-6.1-terra");
+  assert.equal(store.setReview({ model: "openai-codex/gpt-6.1-terra" }), true);
+  store.selectDefaultReviewer(ctx(undefined, undefined));
+  assert.equal(store.config.model, "openai-codex/gpt-6.1-terra");
+  const custom = new ConfigStore(undefined, dir, omp);
+  custom.selectDefaultReviewer(ctx(undefined, undefined));
+  assert.equal(custom.config.model, "openai-codex/gpt-6.1-terra");
+  const pi = new ConfigStore(undefined, mkdtempSync(join(dir, "pi-")));
+  pi.selectDefaultReviewer(ctx(terra, terra));
+  assert.equal(pi.config.model, "@tiny");
+  writeFileSync(join(dir, "smart-approve.json"), JSON.stringify({ model: "@tiny" }));
+  const explicitTiny = new ConfigStore(undefined, dir, omp);
+  explicitTiny.selectDefaultReviewer(ctx(terra, terra));
+  assert.equal(explicitTiny.config.model, "@tiny");
+});
 
 test("missing config uses defaults while unreadable JSON cannot start a model or reuse grants", t => {
   const load = profile(t);

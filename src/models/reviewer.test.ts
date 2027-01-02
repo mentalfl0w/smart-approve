@@ -7,7 +7,7 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { makeHarness, run } from "../tools/gate-harness";
 import { BashToolGate } from "../tools/bash-tool";
 import { getI18n } from "../i18n";
-import { readChatReply } from "./chat";
+import { readChatReply, withCodexConsentFormat } from "./chat";
 import { CURRENT_MODEL_SELECTOR, ModelInvoker, chatPrompt } from "./reviewer";
 import { Logger } from "../runtime/logger";
 import type { ExtensionCtx, HostModelRegistry } from "../types";
@@ -43,6 +43,64 @@ function currentChatModel() {
     kind: "chat" as const,
   };
 }
+
+test("task operations use joint B and effect questions only for consent Bash", () => {
+  const evidence = { cwd: "/repo", behaviors: [], targets: [], contextStatus: "complete", taskOperation: true };
+  const input = { tool: "bash", subject: "cat a b | wc -l", contextSection: [] as ReviewContext, evidence };
+  const protocol = new NativeDecisionProtocol(true);
+  for (const lang of ["en", "zh"] as const) {
+    const t = getI18n(lang);
+    const questions = protocol.questions(t, input);
+    assert.equal(questions.authorization, undefined);
+    assert.deepEqual(Object.keys(questions.ban.criteria), ["present", "absent", "uncertain"]);
+    assert.deepEqual(Object.keys(questions.reserved.criteria), ["pending", "none", "uncertain"]);
+    assert.deepEqual(Object.keys(questions.depth.criteria), ["explain", "inspect", "preview", "perform", "exceeds", "uncertain"]);
+    assert.deepEqual(Object.keys(questions.effect.criteria), ["read", "mutation", "disclosure", "sensitive", "execution", "unknown"]);
+    assert.deepEqual(protocol.state(input).operationStages, ["cat a b", "wc -l"]);
+    assert.ok(chatPrompt(protocol, input, t).includes(t.nativeDecision.taskEffectInstructions));
+  }
+  for (const other of [
+    { ...input, tool: "write" },
+    { ...input, evidence: { ...evidence, taskOperation: false } },
+  ]) {
+    assert.equal(protocol.questions(translations, other).effect, undefined);
+    assert.equal(protocol.state(other).operationStages, undefined);
+  }
+  assert.equal(new NativeDecisionProtocol(false).questions(translations, input).effect, undefined);
+  const answers = Object.fromEntries(Object.entries({ risk: "low", ban: "absent", reserved: "none", depth: "inspect", effect: "read" })
+    .map(([key, choice]) => [key, { type: "choice", choice }]));
+  assert.equal(protocol.parse({ answers }, input)?.authorization, "in_scope");
+  assert.equal(protocol.parse({ answers }, input)?.effect, "read");
+  for (const value of [undefined, "invalid", 1]) {
+    const invalid = protocol.parse({ answers: { ...answers, effect: { type: "choice", choice: value } } }, input);
+    assert.equal(invalid?.effect, undefined);
+    assert.notEqual(invalid?.authorization, "in_scope");
+  }
+  assert.equal(protocol.parse({ answers: { ...answers, ban: { type: "choice", choice: "present" } } }, input)?.authorization, "prohibited");
+  assert.equal(protocol.parse({ answers: { ...answers, reserved: { type: "choice", choice: "pending" } } }, input)?.authorization, "confirmation_required");
+});
+
+test("task chat parses effects safely and preserves compact tags", () => {
+  const model = currentChatModel();
+  const protocol = new NativeDecisionProtocol(true);
+  const verdict = { risk: "low", ban: "absent", reserved: "none", depth: "inspect", summary: "Read", detail: "Requested", effect: "read" };
+  const tags = [{ id: 0, kind: "request" }];
+  const parsed = readChatReply(reply({ review: verdict, tags }), model, undefined, protocol, true, 1, true);
+  assert.equal(parsed?.effect, "read");
+  assert.deepEqual(parsed?.compactTags, ["request"]);
+  for (const effect of [undefined, "invalid"]) {
+    for (const strict of [false, true]) {
+      const invalid = readChatReply(reply({ ...verdict, effect }), model, undefined, protocol, strict, 0, true);
+      assert.equal(invalid?.effect, undefined);
+      assert.notEqual(invalid?.authorization, "in_scope");
+      for (const [field, choice, expected] of [["ban", "present", "prohibited"], ["reserved", "pending", "confirmation_required"]] as const) {
+        assert.equal(readChatReply(reply({ ...verdict, [field]: choice, effect }), model, undefined, protocol, strict, 0, true)?.authorization, expected);
+      }
+    }
+  }
+  const format = withCodexConsentFormat({}, true, true) as { text: { format: { schema: { properties: { review: { required: string[] } } } } } };
+  assert.deepEqual(format.text.format.schema.properties.review.required, ["risk", "ban", "reserved", "depth", "effect", "summary", "detail"]);
+});
 
 test("chat shares the evidence rules once and preserves both independent native questions", () => {
   for (const lang of ["zh", "en"] as const) for (const consent of [true, false]) {

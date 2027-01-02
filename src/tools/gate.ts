@@ -15,6 +15,8 @@ import * as path from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { ProtectedPathMatcher, resolveFilesystemPathCandidates } from "../analysis/paths";
 import { shellWords } from "../analysis/shell/syntax";
+import { contradictsRead } from "../analysis/shell/effects";
+import { implicitWorkspace } from "../models/compact";
 
 export type {
   AllowListLike,
@@ -59,7 +61,7 @@ function inside(candidate: string, root: string): boolean {
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
-/** Only literal, single-command local reads qualify for low + unclear. */
+/** Static evidence for literal local reads, including a pre-dispatch file check. */
 function lowImpactBash(subject: string, cwd: string, workspace: string, matcher?: PathMatcher, pinFiles = false): (() => boolean) | undefined {
   if (!/^[ \tA-Za-z0-9_./-]+$/.test(subject)) return;
   const words = shellWords(subject);
@@ -166,9 +168,10 @@ export abstract class ToolGate {
     logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
-    const pass = !analysis.behaviors.length && !analysis.requiresUserApproval && !this.deps.config.reviewAll;
     const bash = this.toolName === "bash";
     const config = this.deps.config;
+    const pass = !analysis.behaviors.length && !analysis.requiresUserApproval && !config.reviewAll &&
+      !(bash && origin === "tool" && config.mode === "auto" && this.deps.explicitConsentReview && implicitWorkspace(subject));
     const taskScoped = config.taskScopedApprovals === true;
     const strictLogs = config.requireTurnApprovalForLogs === true;
     const logs = logReview(config);
@@ -203,7 +206,9 @@ export abstract class ToolGate {
     const standard = plain && input && (linked || restart || !!workflow) && (input.cwd === undefined || typeof input.cwd === "string") &&
       Object.keys(input).every(key => ["command", "cwd", "timeout", "pty", "async", "notify"].includes(key));
     // The event path may share mutable arguments with the caller.
-    const original = input && (checkLimits || (standard && workflow)) ? Object.entries(input) : undefined;
+    const taskOperation = bash && origin === "tool" && this.deps.explicitConsentReview === true &&
+      config.mode === "auto" && !linked && !checkLimits && !analysis.requiresUserApproval && !pass;
+    const original = input && (checkLimits || (standard && workflow) || taskOperation) ? Object.entries(input) : undefined;
     const sameArgs = () => !original || (!!input && Object.keys(input).length === original.length &&
       original.every(([key, value]) => Object.hasOwn(input, key) && input[key] === value));
     let parentSignal: AbortSignal | undefined;
@@ -272,6 +277,13 @@ export abstract class ToolGate {
     const lowImpact = config.mode === "auto" && localRead &&
       Object.keys(localRead).every(key => ["command", "cwd", "timeout", "pty", "async", "notify"].includes(key)) &&
       lowImpactBash(subject, effectiveCwd, ctx.cwd || process.cwd(), this.deps.protectedPathMatcher);
+    // Some RPC clients serialize absent optional arguments as null.
+    const readCandidate = taskOperation && !taskReview && !writes.length && !danger.requiresUserApproval &&
+      !!input && Object.keys(input).every(key => ["command", "timeout", "pty", "notify", "name", "ready"].includes(key)) &&
+      input.notify == null && input.name == null && input.ready == null &&
+      (input.pty == null || input.pty === false) &&
+      (timeout == null || (typeof timeout === "number" && Number.isFinite(timeout) && timeout >= 0)) &&
+      !contradictsRead(subject, danger.behaviors, !!lowImpact);
     const turnRead = consent && config.mode === "interactive" &&
       config.rememberDecisions && ctx.hasUI && ctx.ui.select && localRead && !fresh && !danger.behaviors.length &&
       Object.keys(localRead).every(key => key === "command" || key === "cwd")
@@ -307,6 +319,8 @@ export abstract class ToolGate {
       {
         toolName: this.toolName,
         lowImpact: !!lowImpact && !taskReview,
+        taskOperation: taskOperation && !danger.requiresUserApproval,
+        readCandidate,
         retryInput: pass && taskReview && plain && !named && !checkLimits && !writes.length && input &&
           Object.values(input).every(v => typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) ? input : undefined,
         turnRead,

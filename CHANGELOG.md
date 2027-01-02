@@ -2,6 +2,13 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md)
 
+## 5.1.0
+
+- **Reviewer:** OMP prefers registered GPT-6.1 Terra with low reasoning on the Codex route. Explicit model settings take precedence. Check `/smart-approve status`; model availability and pricing can differ.
+- **Automatic Bash consent:** Review pipeline stages, independent prohibitions, pending confirmations, action depth and effects in one request. Custom reviewers must return the [new fields](docs/review.md#custom-reviewers) for these calls. Incomplete positive replies cannot grant consent.
+- **Context:** Prioritize recent messages and frequently referenced objects without increasing the history budget. Ambiguous workspace references with relevant constraints can require confirmation.
+- **Notifications:** Ordinary automatic Bash and Eval approvals are quiet. Eligible Bash denials give recovery guidance to the agent. A declined prompt tells the agent not to ask again unless the user reopens the request.
+
 ## 5.0.0
 
 **Upgrade:** Keep existing settings and grant files. Check `/smart-approve status` for the host mode, final check and manual relay. `/smart-approve history` now separates plugin decisions, host answers and execution outcomes.

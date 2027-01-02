@@ -110,7 +110,7 @@
 
 | 字段 | 默认值 | 效果 |
 | --- | --- | --- |
-| `model` | `"@tiny"` | OMP 角色、`"@current"` 或精确的 `"provider/model-id"`。Pi 需要后两者之一。 |
+| `model` | OMP 自动选择，否则为 `"@tiny"` | Codex 路由优先使用已注册的 Terra Low。显式设置 `"@tiny"` 可保留角色选择。Pi 需要 `"@current"` 或精确的 `"provider/model-id"`。 |
 | `llmAnalysis` | `true` | `true` 包含建议，`"auto-only"` 跳过建议，`false` 禁用评审请求。 |
 | `shareProtectedContent` | `false` | 在直接受保护文件评审中包含拟议修改，并允许发送摘录。不会对命令或 Eval 单元脱敏。 |
 | `contextMaxChars` | `3000` | 对话总预算，单位为字符。`0` 省略历史，但不省略操作本身。这可能阻止自动意图决策。 |

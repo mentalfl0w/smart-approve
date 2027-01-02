@@ -110,7 +110,7 @@ For example, this profile uses the current model for automatic decisions only. I
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `model` | `"@tiny"` | OMP role, `"@current"` or exact `"provider/model-id"`. Pi needs one of the last two. |
+| `model` | Automatic on OMP; otherwise `"@tiny"` | Prefer registered Codex Terra Low on the Codex route. Set `"@tiny"` explicitly to keep role resolution. Pi requires `"@current"` or an exact `"provider/model-id"`. |
 | `llmAnalysis` | `true` | `true` includes advice, `"auto-only"` skips advice and `false` disables review requests. |
 | `shareProtectedContent` | `false` | Include the proposed edit and allow excerpts for direct protected file reviews. Does not redact commands or Eval cells. |
 | `contextMaxChars` | `3000` | Total conversation budget in characters. `0` omits history, not the operation itself. This can prevent automatic consent decisions. |

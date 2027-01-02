@@ -99,6 +99,9 @@ export interface ApprovalRequest {
   contentTruncated?: boolean;
   /** Positive static evidence, not the absence of a danger label. */
   lowImpact?: boolean;
+  /** Direct automatic Bash review. A candidate still needs an affirmative model effect. */
+  taskOperation?: boolean;
+  readCandidate?: boolean;
   /** Only an ordinary direct task call can match a previous prohibition. */
   retryInput?: Record<string, unknown>;
   /** A stable, statically eligible exact local read for current-turn consent. */
@@ -489,18 +492,31 @@ export class ApprovalFlow {
         return this.applyAutoDecision(request, { verdict: "block", reason: "ai-recommend" }, analysis, ctx, basis);
       }
       const needsConfirmation = authorization === "confirmation_required";
-      const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis, !revalidating && request.lowImpact === true);
+      // Only a budget gap may be relaxed. Never apply this to a grant recheck,
+      // a changed branch, missing history, or an assistant-dependent reply.
+      const read = request.readCandidate && trial && !revalidating && !request.manualReview &&
+        current.kind === "auto" && compact && reviewed?.recentRetained === true &&
+        analysis?.risk === "low" && analysis.effect === "read" && !analysis.legacyVeto;
+      const budgetRead = read && reviewed?.gaps?.length === 1 && reviewed.gaps[0] === "budget";
+      const staticRead = request.lowImpact === true && (!analysis?.effect || analysis.effect === "read");
+      const automatic = needsConfirmation ? null : this.deps.policy.decide(analysis,
+        !revalidating && (staticRead || !!read && (coverage?.complete || !!budgetRead)));
       const verifiable = revalidating ? !!sessionId && initiallyQueued === false && !watchReviewHistory(ctx, true)() : canVerifyConsent;
-      const enough = coverage?.complete || (!revalidating && compact && reviewed?.advisory && authorization === "in_scope");
+      const enough = coverage?.complete || budgetRead ||
+        (!revalidating && compact && reviewed?.advisory && authorization === "in_scope");
       const lacksContext = constrained && (!verifiable || !enough) && automatic?.verdict === "allow";
-      const decision = lacksContext ? null : automatic;
+      // A model's positive answer cannot resolve a still-ambiguous workspace
+      // reference. This applies to the whole operation, including grant rechecks.
+      const unresolvedTarget = constrained && reviewed?.ambiguousTarget && automatic?.verdict === "allow";
+      const decision = lacksContext || unresolvedTarget ? null : automatic;
       // This verdict is operation-specific. Never refresh a whole rule, even on
       // a positive answer, and still consume the original live grant at commit.
       if (recheck && decision?.verdict === "allow" && authorization === "in_scope" && !request.manualReview) {
         basis = verifyRange ? t.rechecked : t.review.inScope;
         return recheck;
       }
-      basis = needsConfirmation ? t.review.confirmationRequired : lacksContext ? t.review.contextRequired + (coverage?.detail ?? "")
+      basis = needsConfirmation ? t.review.confirmationRequired : unresolvedTarget ? t.review.unresolvedTarget
+        : lacksContext ? t.review.contextRequired + (coverage?.detail ?? "")
         : analysis ? policyExplanation(analysis, decision, t) : enabled ? failure || t.review.invalid : t.decisionSourceAnalysisDisabled;
       const saveTurn = turnRead && coverage?.complete && current.kind === "human" && decision?.verdict === "allow" &&
         analysis?.authorization === "in_scope" && analysis.risk === "low" && turnGrants()?.get(turnRead.key) !== null
@@ -550,7 +566,7 @@ export class ApprovalFlow {
       const note = `${t.review.policy}: ${basis}`;
       if (!decision) {
         if (current.askOnMissing) return prompt(enabled ? note : undefined);
-        if (lacksContext || needsConfirmation) return this.block(request, "no-ui", t.blockedNoUI, note);
+        if (lacksContext || unresolvedTarget) return this.block(request, "no-ui", t.blockedNoUI, note);
         return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, `${t.decisionSourceNoVerdictNoUI}\n${note}`);
       }
       if (decision.verdict === "block" && (current.askOnDeny || (hasUI() && requiresRiskReview(analysis)))) {
@@ -560,7 +576,8 @@ export class ApprovalFlow {
         const invalid = this.validateApproval(request, sessionId);
         if (invalid) return invalid;
       }
-      return this.applyAutoDecision(request, decision, analysis, ctx, basis);
+      return this.applyAutoDecision(request, decision, analysis, ctx, basis,
+        request.toolName === "eval" && trial && !revalidating && current.kind === "auto");
     };
 
     const reviewOrQueue = () => {
@@ -650,7 +667,8 @@ export class ApprovalFlow {
     try {
       const subject = typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject;
       const contextSection: ReviewContext = request.includeContext !== false && config.contextMaxChars > 0
-        ? contextGatherer.gather(ctx, config.contextMaxChars, compact ? { subject, lifetime: compact } : undefined)
+        ? contextGatherer.gather(ctx, config.contextMaxChars,
+          compact ? { subject, lifetime: compact, rootRecall: !preapproved && request.readCandidate } : undefined)
         : [];
       const contextStatus = request.includeContext === false ? "withheld" : config.contextMaxChars <= 0 ? "disabled"
         : !contextSection.length ? "unavailable" : contextSection.truncated ? "truncated" : "available";
@@ -696,6 +714,7 @@ export class ApprovalFlow {
             .flatMap(write => write.paths) ?? [],
           contentTruncated: request.contentTruncated,
           contextStatus, preapproved,
+          taskOperation: request.taskOperation && !preapproved && !request.manualReview,
           onFailure,
         },
       );
@@ -719,6 +738,7 @@ export class ApprovalFlow {
     analysis: RiskAnalysis | null,
     ctx: ExtensionCtx,
     basis: string,
+    quietApproval = false,
   ): ApprovalOutcome {
     const { logger, t } = this.deps;
     const detail = modelDetail(analysis);
@@ -727,12 +747,16 @@ export class ApprovalFlow {
       `${request.toolName}: auto decision=${decision.verdict} reason=${decision.reason} (${request.label})`,
     );
     if (decision.verdict === "allow") {
-      ctx.ui.notify?.(t.autoAllowedByModel(request.label, detail) + explanation, "info");
+      if (!request.taskOperation && !quietApproval) ctx.ui.notify?.(t.autoAllowedByModel(request.label, detail) + explanation, "info");
       return { allowed: true, source: "model" };
     }
     const message = t.autoBlockedByModel(request.label, detail);
-    ctx.ui.notify?.(message + explanation, "warning");
-    return this.denied("model", `${message}\n${t.review.policy}: ${basis}\n${request.subjectLabel}: ${request.displaySubject}`, { blocked: true, reason: "auto" });
+    const quiet = request.readCandidate && (analysis?.risk === "low" || analysis?.risk === "medium") &&
+      !analysis.legacyVeto && (analysis.authorization === "out_of_scope" || analysis.authorization === "prohibited") &&
+      (analysis.effect === "read" || analysis.effect === "sensitive" || analysis.effect === "unknown");
+    if (!quiet) ctx.ui.notify?.(message + explanation, "warning");
+    const hint = quiet ? `${t.recoveryHint}\n` : "";
+    return this.denied("model", `${hint}${message}\n${t.review.policy}: ${basis}\n${request.subjectLabel}: ${request.displaySubject}`, { blocked: true, reason: "auto" });
   }
 
   private async askUser(
@@ -815,7 +839,8 @@ export class ApprovalFlow {
     }
     const outcome = await confirmWithRemember(
       request.restartDialog?.host ?? ctx,
-      request.title ?? t.confirmTitle(request.label),
+      request.title ?? (request.taskOperation && mode === "auto" && !request.manualReview && analysis?.risk !== "high"
+        ? t.operationTitle : t.confirmTitle(request.label)),
       body(),
       t,
       !!saveWorkflow || remember && (!request.reviewLogs || !!(workflow && ctx.ui.select)),
@@ -833,7 +858,8 @@ export class ApprovalFlow {
     if (range && !this.deps.lifetimes?.workflowReady(ctx)) return this.aborted();
     if (!outcome.ok) {
       logger.log(`${request.toolName}: user denied — ${request.label}`);
-      return this.denied("user", t.userDenied(request.label), { denied: true, reason: request.label, source: "user" });
+      return this.denied("user", `${t.userDenied(request.label)}\n${t.declinedHint}`,
+        { denied: true, reason: request.label, source: "user" });
     }
 
     const invalid = this.validateApproval(request, sessionId);
