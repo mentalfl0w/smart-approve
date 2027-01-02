@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ExtensionCtx } from "../types";
 import { makeHarness } from "../tools/gate-harness";
-import { completeChat, readChatReply, type OmpChatLoader } from "./chat";
+import { completeChat, readChatReply, withCodexConsentFormat, type OmpChatLoader } from "./chat";
 import { NativeDecisionProtocol } from "./native-decision-protocol";
 
 type FixtureModel = { provider: string; id: string; api: string; baseUrl: string };
-type PayloadOptions = { onPayload?: (payload: unknown) => unknown; preferWebsockets?: boolean; toolChoice?: string; codexSseMaxAttempts?: number; apiKey?: unknown; headers?: unknown; signal?: AbortSignal; maxTokens?: number; disableReasoning?: boolean };
+type PayloadOptions = { onPayload?: (payload: unknown) => unknown; preferWebsockets?: boolean; toolChoice?: string; codexSseMaxAttempts?: number; apiKey?: unknown; headers?: unknown; signal?: AbortSignal; maxTokens?: number; disableReasoning?: boolean; reasoning?: string };
 const codex: FixtureModel = { provider: "openai-codex", id: "fake-model", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" };
 const valid = { risk: "low", authorization: "in_scope", summary: "A summary", detail: "A detail" };
 const strict = new NativeDecisionProtocol(true);
@@ -33,8 +33,8 @@ function fixture(model = codex, fields: unknown = valid) {
     };
   }) as unknown as OmpChatLoader;
   const ctx = { modelRegistry: registry } as unknown as ExtensionCtx;
-  const run = (protocol = strict, loader = load, count = 0, capacityCheck = false) => completeChat(ctx, `${model.provider}/${model.id}`, undefined,
-    "fixture prompt", new AbortController().signal, loader, undefined, undefined, protocol, count, capacityCheck);
+  const run = (protocol = strict, loader = load, count = 0, capacityCheck = false, ompHost = false) => completeChat(ctx, `${model.provider}/${model.id}`, undefined,
+    "fixture prompt", new AbortController().signal, loader, undefined, undefined, protocol, count, capacityCheck, false, ompHost);
   return { calls, registry, run, load, get options() { return options; }, get transcript() { return transcript; } };
 }
 
@@ -68,6 +68,32 @@ test("experimental official Codex chat sends the strict consent schema through t
   assert.deepEqual(format.schema.properties.risk.enum, ["low", "medium", "high"]);
   assert.deepEqual(format.schema.properties.authorization.enum, ["in_scope", "out_of_scope", "unclear", "confirmation_required", "prohibited"]);
   for (const name of ["risk", "authorization", "summary", "detail"]) assert.equal(format.schema.properties[name].type, "string");
+});
+
+test("Terra uses bounded low reasoning with strict Codex output and no transport fallback", async () => {
+  const model = { ...codex, id: "gpt-6.1-terra" };
+  const f = fixture(model);
+  assert.deepEqual(await f.run(strict, f.load, 0, false, true), valid);
+  assert.equal(f.calls.registry, 0);
+  assert.equal(f.options?.reasoning, "low");
+  assert.equal(f.options?.disableReasoning, undefined);
+  assert.equal(f.options?.maxTokens, 2048);
+  assert.equal(typeof f.options?.onPayload, "function");
+  const ordinary = fixture(model);
+  assert.deepEqual(await ordinary.run(new NativeDecisionProtocol(), ordinary.load, 0, false, true), valid);
+  assert.equal(ordinary.calls.registry, 0);
+  assert.equal(ordinary.options?.reasoning, "low");
+  const tooSmall = fixture({ ...model, maxTokens: 1024 } as FixtureModel);
+  assert.equal(await tooSmall.run(strict, tooSmall.load, 0, false, true), null);
+  assert.equal(tooSmall.calls.sdk, 0);
+  const noAuth = fixture(model);
+  delete (noAuth.registry as Partial<typeof noAuth.registry>).resolver;
+  assert.equal(await noAuth.run(strict, noAuth.load, 0, false, true), null);
+  assert.equal(noAuth.calls.registry, 0);
+  const pi = fixture(model);
+  assert.deepEqual(await pi.run(new NativeDecisionProtocol()), valid);
+  assert.equal(pi.calls.registry, 1);
+  assert.equal(pi.calls.sdk, 0);
 });
 
 test("malformed experimental replies cannot permit, and a valid prohibition is preserved", async () => {
@@ -171,6 +197,44 @@ test("duplicate JSON keys and conflicting joint envelopes cannot grant permissio
   for (const tags of ['"tags":[{"id":0,"kind":"context","kind":"discard"}]', '"tags":[],"tags":[{"id":0,"kind":"discard"}]']) {
     const result = parse(`{"review":${JSON.stringify(ask)},${tags}}`);
     assert.deepEqual(result, ask);
+  }
+});
+
+test("task B structured and ordinary replies preserve restrictions and reject malformed grants", () => {
+  const task = { risk: "low", ban: "absent", reserved: "none", depth: "inspect", effect: "read", summary: "s", detail: "d" };
+  const model = codex as Parameters<typeof readChatReply>[1];
+  const parse = (fields: unknown, structured = false, count = 0) => readChatReply({
+    role: "assistant", provider: codex.provider, model: codex.id, stopReason: "stop",
+    content: [{ type: "text", text: typeof fields === "string" ? fields : JSON.stringify(fields) }],
+  }, model, undefined, strict, structured, count, true);
+  for (const structured of [false, true]) {
+    assert.equal(parse(task, structured)?.authorization, "in_scope");
+    assert.equal(parse({ ...task, ban: "present" }, structured)?.authorization, "prohibited");
+    assert.equal(parse({ ...task, reserved: "pending" }, structured)?.authorization, "confirmation_required");
+    for (const field of ["risk", "ban", "reserved", "depth", "effect"]) {
+      for (const value of [undefined, "invalid"]) {
+        assert.notEqual(parse({ ...task, [field]: value }, structured)?.authorization, "in_scope");
+      }
+    }
+    assert.notEqual(parse({ ...task, recommend: "deny" }, structured)?.authorization, "in_scope");
+    assert.equal(parse('{"risk":"low","ban":"present","b\\u0061n":"absent","reserved":"none","depth":"inspect","effect":"read","summary":"s","detail":"d"}', structured)?.legacyVeto, true);
+  }
+  assert.deepEqual(parse({ review: task, tags: [{ id: 0, kind: "request" }] }, true, 1)?.compactTags, ["request"]);
+  assert.notEqual(parse({ review: task, tags: [] }, false, 1)?.authorization, "in_scope");
+  assert.notEqual(parse({ ...task, summary: null })?.authorization, "in_scope");
+  assert.notEqual(parse({ review: task, tags: [], authorization: "in_scope" }, true, 1)?.authorization, "in_scope");
+  for (const joint of [false, true]) {
+    type TaskSchema = { additionalProperties: boolean; required: string[]; properties: Record<string, { enum?: readonly string[] }> };
+    const payload = withCodexConsentFormat({}, joint, true) as {
+      text: { format: { schema: TaskSchema & { properties: { review: TaskSchema } } } };
+    };
+    const schema = joint ? payload.text.format.schema.properties.review : payload.text.format.schema;
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, ["risk", "ban", "reserved", "depth", "effect", "summary", "detail"]);
+    assert.equal(schema.properties.authorization, undefined);
+    assert.deepEqual(schema.properties.ban.enum, ["present", "absent", "uncertain"]);
+    assert.deepEqual(schema.properties.reserved.enum, ["pending", "none", "uncertain"]);
+    assert.deepEqual(schema.properties.depth.enum, ["explain", "inspect", "preview", "perform", "exceeds", "uncertain"]);
   }
 });
 

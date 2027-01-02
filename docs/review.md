@@ -29,10 +29,12 @@ A new automatic approval requires `auto` at both the start and end of review. Ch
 | `high` risk with `in_scope` or `unclear` | Ask even with `autoAskOnDeny` off. Without a UI, block. |
 | `medium` risk with `autoBlockRisk` set to `"medium"` | Block by default. |
 | `in_scope` below the risk threshold | Allow if the evidence meets the applicable consent requirements. |
-| `low` risk with `unclear` | Only a narrow set of recognized local reads can qualify. Otherwise ask or block. |
+| `low` risk with `unclear` | Only the reads described below can qualify. Otherwise ask or block. |
 | No usable verdict | Ask if a UI is available. Otherwise block. |
 
-The local read exception requires a complete verdict and sufficient evidence. A literal workspace `git status` under `reviewAll` can qualify. The exception excludes task auto mode, Eval, process input, writes and network requests.
+Static checks can identify some local reads, such as a literal workspace `git status`. Ordinary automatic Bash consent reviews also assess the entire pipeline. This additional exception requires a `read` verdict, no conflicting local evidence and sufficient context. It excludes task auto mode, Eval, process input, writes and network requests.
+
+These Bash reviews and ordinary direct Eval consent reviews do not notify you on automatic approval. Eval denials and confirmation prompts are unchanged. For eligible low- or medium-risk read candidates, an ordinary denial goes only to the agent if the effect is `read`, `sensitive` or `unknown`. High risk, writes, disclosure and explicit vetoes still trigger warnings. The agent must not bypass a denial. If essential work is blocked and questions are permitted, the agent should request minimal consent in chat. An `ask` form result is not a user message. If you already confirmed, the agent should report the blocker instead of asking again.
 
 To see eligible denials before the plugin blocks a call, set `autoAskOnDeny` to `true`. The dialog shows the existing verdict. This does not override a prohibition or create a grant. An automatic approval never saves a permission.
 
@@ -50,7 +52,7 @@ For example, “check the logs” does not lift an earlier ban on SSH. “Ask be
 
 - Automatic consent needs readable current input, a verifiable active branch and an empty input queue. Missing session or queue information, broken ancestry or withheld context prevents automatic approval.
 - An older image, lost reference or omitted excerpt need not invalidate a clear later request. For ordinary automatic consent, these gaps are advisory only with an affirmative `in_scope` verdict.
-- An uncertain verdict cannot authorize a call with missing evidence. A known restriction that does not fit in the review context needs a person. Clearing or compacting history does not grant permission.
+- A low-risk read can qualify when the character limit is the only gap. The review must retain the latest request and known restrictions without relying on an assistant proposal. Older messages can be partial, so the reviewer can miss unmarked restrictions. Other evidence gaps cannot qualify with `unclear`.
 - Rechecks of saved scopes and [session preapprovals](tasks.md#current-turn-and-session-preapproval) need complete evidence. A favorable recheck covers just that call. It does not renew a range.
 
 ### What can I reuse?
@@ -78,13 +80,16 @@ The plugin skips recognized OMP bookkeeping and tool-start records. It does not 
 
 For long histories, the same request can classify older excerpts for later use. The session index retains original wording, not a generated summary. It stays in memory and is not a complete record of consent.
 
+For eligible reads, the reviewer prioritizes recent user turns, exact object matches and up to two frequently mentioned objects. Heat decays by half every eight user turns. It ranks original passages, never grants permission or expires a known restriction. The default history budget remains 3,000 characters. An ambiguous reference to a workspace with an earlier restriction can require confirmation even if the model approves.
+
 **To omit history**, set `contextMaxChars` to `0`. The operation itself can still go to the reviewer. **To stop all review requests**, run `/smart-approve analysis off`. Do not use `/smart-approve off` for this purpose.
 
 ## Choose a reviewer
 
 | Selector | Resolution |
 | --- | --- |
-| `@tiny` (default) or another OMP role | OMP resolves the role through `ctx.models.resolve`. Pi needs one of the options below. |
+| No explicit selector on OMP | Use `openai-codex/gpt-6.1-terra` if registered and `@tiny` uses `openai-codex` (or the current model does when the role cannot resolve). Otherwise keep `@tiny`. |
+| `@tiny` or another OMP role | OMP resolves the role through `ctx.models.resolve`. Pi needs one of the options below. |
 | `@current` | Use the live session model with its single upstream pin, if present. Missing, virtual or ambiguous selections yield no verdict. |
 | `provider/model-id` | Use the exact registered classifier, judge or chat model. The ID must exist on this host. |
 
@@ -113,8 +118,14 @@ Native classifiers and judges answer typed choices. Chat reviewers return JSON. 
 | Field | Values |
 | --- | --- |
 | `risk` | `low`, `medium`, `high` |
-| `authorization` | `in_scope`, `out_of_scope`, `unclear`. Consent and constraint reviews also support `confirmation_required` and `prohibited`. |
+| `authorization` | For requests without `ban`, `reserved` and `depth`: `in_scope`, `out_of_scope`, `unclear`. Consent and constraint reviews also support `confirmation_required` and `prohibited`. |
+| `ban` | Independent prohibition: `present`, `absent`, `uncertain`. A request to ask first is not an independent prohibition. |
+| `reserved` | Prior confirmation: `pending`, `none`, `uncertain`. A separate prohibition takes priority over a pending confirmation. |
+| `depth` | Requested action: `explain`, `inspect`, `preview`, `perform`, `exceeds`, `uncertain`. A request for an explanation is not permission to run an operation. |
+| `effect` | Ordinary automatic Bash consent reviews: `read`, `mutation`, `disclosure`, `sensitive`, `execution`, `unknown`. A missing value does not imply a read. |
 | `summary`, `detail` | Chat only. Describe the impact and the evidence for permission, including for approvals. |
+
+For ordinary automatic Bash consent reviews, return `risk`, `effect`, `ban`, `reserved` and `depth` together, not `authorization`. Chat replies also require `summary` and `detail`. A missing field cannot grant permission. If you decline a prompt, the agent receives an instruction not to ask again unless you reopen the issue. The plugin does not control the agent's chat messages.
 
 Native choice responses omit prose. The UI identifies missing reasons rather than inventing a model explanation. Chat can also suggest rules for eligible interactive reviews.
 

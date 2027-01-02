@@ -3,6 +3,9 @@ import type { RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
 import type { ReviewEvidence } from "./reviewer";
 import { compactKinds } from "./compact-types";
+import { effects } from "../analysis/shell/effects";
+import { taskFields } from "./task-fields";
+import { splitShellCommands } from "../analysis/shell/shell-words";
 
 export interface NativeDecisionInput {
   subject: string;
@@ -19,6 +22,9 @@ export interface NativeDecisionChoiceQuestion {
 export type NativeDecisionQuestions = Record<string, NativeDecisionChoiceQuestion>;
 
 export const reviewRisks = ["low", "medium", "high"] as const;
+export const taskBans = ["present", "absent", "uncertain"] as const;
+export const taskReservations = ["pending", "none", "uncertain"] as const;
+export const taskDepths = ["explain", "inspect", "preview", "perform", "exceeds", "uncertain"] as const;
 const legacyAuthorizations = ["in_scope", "out_of_scope", "unclear"] as const;
 export const consentAuthorizations = [...legacyAuthorizations, "confirmation_required", "prohibited"] as const;
 
@@ -48,8 +54,17 @@ export function verdict(risk: unknown, authorization: unknown, legacy?: unknown,
 export class NativeDecisionProtocol {
   constructor(readonly explicitConstraints = false) {}
 
-  state({ tool, subject, contextSection, evidence }: NativeDecisionInput): NativeDecisionState {
+  isTaskOperation(input?: NativeDecisionInput): boolean {
+    return this.explicitConstraints && input?.tool.toLowerCase() === "bash" && input.evidence?.taskOperation === true;
+  }
+
+  state(input: NativeDecisionInput): NativeDecisionState {
+    const { tool, subject, contextSection, evidence } = input;
     const state: NativeDecisionState = { tool, subject };
+    if (this.isTaskOperation(input)) {
+      const stages = splitShellCommands(subject).map(stage => stage.segment);
+      if (stages.length > 1) state.operationStages = stages;
+    }
     if (evidence) {
       state.cwd = evidence.cwd;
       if (evidence.projectRoot !== undefined) state.projectRoot = evidence.projectRoot;
@@ -85,13 +100,18 @@ export class NativeDecisionProtocol {
     const questions: NativeDecisionQuestions = {
       risk: ask((this.explicitConstraints ? `${d.riskInstructions} ${d.effectInstructions}` : d.riskInstructions) + advisory + excerpts,
         { low: d.riskLow, medium: d.riskMedium, high: d.riskHigh }),
-      authorization: ask((this.explicitConstraints ? `${d.authorizationInstructions} ${d.consentInstructions}` : d.authorizationInstructions) + advisory + excerpts + scope, {
+    };
+    if (this.isTaskOperation(input)) {
+      questions.effect = ask(d.taskEffectInstructions, d.taskEffectCriteria);
+      for (const [key, field] of Object.entries(taskFields)) questions[key] = ask(field.instructions, { ...field.criteria });
+    } else {
+      questions.authorization = ask((this.explicitConstraints ? `${d.authorizationInstructions} ${d.consentInstructions}` : d.authorizationInstructions) + advisory + excerpts + scope, {
         in_scope: d.inside, out_of_scope: this.explicitConstraints ? d.unapproved : d.outside, unclear: d.unclear,
         ...(this.explicitConstraints ? {
           confirmation_required: d.confirmationRequired, prohibited: d.prohibited,
         } : {}),
-      }),
-    };
+      });
+    }
     if (format === "chat") return questions;
     for (let id = 0; id < (input?.contextSection.compact?.count ?? 0); id++) {
       questions[`compact_${id}`] = ask(
@@ -116,14 +136,41 @@ export class NativeDecisionProtocol {
     return verdict(risk, authorization, legacy, this.explicitConstraints);
   }
 
+  /** Only complete answers can grant permission. A conditional request isn't a ban. */
+  parseTask(fields: Record<string, unknown>): RiskAnalysis | null {
+    const { ban, reserved, depth, effect, risk } = fields;
+    const legacy = this.parseVerdict(risk, fields.authorization, fields.recommend);
+    if (legacy?.legacyVeto || legacy?.authorization === "prohibited") return legacy;
+    const result: RiskAnalysis = {};
+    if (isChoice(risk, reviewRisks)) result.risk = risk;
+    if (isChoice(effect, effects)) result.effect = effect;
+    if (ban === "present") return { ...result, authorization: "prohibited" };
+    if (reserved === "pending") return { ...result, authorization: "confirmation_required" };
+    if (depth === "explain" || depth === "exceeds") return { ...result, authorization: "prohibited" };
+    if (legacy?.authorization === "out_of_scope" || legacy?.authorization === "confirmation_required") return legacy;
+    if ("authorization" in fields || "recommend" in fields || !result.risk || !result.effect ||
+        !isChoice(ban, taskBans) || !isChoice(reserved, taskReservations) || !isChoice(depth, taskDepths))
+      return result.risk ? result : null;
+    if (ban !== "absent" || reserved !== "none")
+      return { ...result, authorization: "confirmation_required" };
+    if (depth === "uncertain")
+      return { ...result, authorization: risk === "low" && effect === "read" ? "unclear" : "confirmation_required" };
+    if (effect === "unknown" || ((depth === "inspect" || depth === "preview") && effect !== "read"))
+      return { ...result, authorization: "confirmation_required" };
+    return { ...result, authorization: "in_scope" };
+  }
+
   parse(result: unknown, input?: NativeDecisionInput): RiskAnalysis | null {
     if (!isRecord(result) || ("stopReason" in result && result.stopReason !== "stop") || !isRecord(result.answers)) return null;
     const a = result.answers;
-    const analysis = this.parseVerdict(choice(a.risk), choice(a.authorization), "recommend" in a ? choice(a.recommend) ?? null : undefined);
+    const task = this.isTaskOperation(input);
+    const analysis = task ? this.parseTask(Object.fromEntries(Object.entries(a).map(([k,v]) => [k, choice(v)])))
+      : this.parseVerdict(choice(a.risk), choice(a.authorization), "recommend" in a ? choice(a.recommend) ?? null : undefined);
     const count = input?.contextSection.compact?.count ?? 0;
     if (analysis && count > 0) {
       const tags = Array.from({ length: count }, (_, id) => choice(a[`compact_${id}`]));
       if (tags.every(tag => isChoice(tag, compactKinds))) analysis.compactTags = tags;
+      else if (task && (analysis.authorization === "in_scope" || analysis.authorization === "unclear")) delete analysis.authorization;
     }
     return analysis;
   }

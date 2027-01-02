@@ -143,7 +143,8 @@ test("an automatic verdict never answers OMP and runs the reviewer only once", (
   h.ctx.modelRegistry = { find: () => model, complete: async () => {
     reviews++;
     return { role: "assistant", model: model.id, provider: model.provider, stopReason: "stop",
-      content: [{ type: "text", text: JSON.stringify({ risk: "low", authorization: "in_scope" }) }] };
+      content: [{ type: "text", text: JSON.stringify({ risk: "low", effect: "read", ban: "absent",
+        reserved: "none", depth: "inspect", summary: "Status", detail: "Requested" }) }] };
   } };
   const event = bash("auto");
   assert.equal(await h.start(event), undefined);

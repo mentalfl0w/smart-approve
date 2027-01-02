@@ -29,9 +29,16 @@ async function setup(home: string, options = {}, cwd = home) {
   ctx.ui.confirm = async () => { menus.push([t.onceAllow, t.deny]); return answer.choice === t.onceAllow; };
   const model = { provider: "fixture", id: "model", api: "openai-completions", kind: "chat" } as Model<Api>;
   ctx.modelRegistry = { find: () => model, complete: async (_, transcript) => {
-    reviews.push(transcript.messages[0].content);
+    const prompt = transcript.messages[0].content;
+    reviews.push(prompt);
+    const decision = prompt.split("\n", 1)[0].includes('"ban":{"type":"choice"')
+      ? { risk: answer.verdict.risk, ban: answer.verdict.authorization === "prohibited" ? "present" : "absent",
+          reserved: answer.verdict.authorization === "confirmation_required" ? "pending" : "none",
+          depth: answer.verdict.authorization === "in_scope" ? "perform" : "uncertain",
+          effect: "execution", summary: "Task step", detail: "Review actual effects" }
+      : answer.verdict;
     return { role: "assistant", model: "model", provider: "fixture", stopReason: "stop",
-      content: [{ type: "text", text: JSON.stringify(answer.verdict) }] };
+      content: [{ type: "text", text: JSON.stringify(decision) }] };
   } };
   await host.initialize(ctx);
   const emit = (name: string, event: unknown) => host.handlers.get(name)![0](event, ctx);

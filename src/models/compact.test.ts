@@ -5,6 +5,7 @@ import { BashToolGate } from "../tools/bash-tool";
 import { EvalToolGate } from "../tools/eval-tool";
 import { run } from "../tools/gate-harness";
 import { SessionContextGatherer, type ReviewContext } from "./context";
+import { EvidenceIndex, type Turn } from "./compact";
 import type { RiskAnalysis } from "../types";
 
 const request = "Show notes.json with jq.";
@@ -12,6 +13,57 @@ const prohibition = "Please do not delete any files in this project until I say 
 const jq = { command: "jq . notes.json" };
 const allow: RiskAnalysis = { risk: "low", authorization: "in_scope" };
 const background = "The weather stayed mild this week. ".repeat(50);
+
+test("reviewed subjects heat once per user turn and do not leak across forks", () => {
+  const index = new EvidenceIndex();
+  const texts = [
+    "Initial task.", "For area-amber, ask before changes.",
+    "First inspection.", "Second inspection.", "Third inspection.",
+    ...Array.from({ length: 6 }, (_, i) => `Other note ${i}. ` + "unrelated context ".repeat(20)),
+    "Background ".repeat(400), "Recent one.", "Recent two.", "Continue.",
+  ];
+  const turns: Turn[] = texts.map((text, i) => ({ text, assistant: false, index: i, id: String(i) }));
+  for (let i = 2; i <= 4; i++) index.observe(turns.slice(0, i + 1), "inventory list --area area-amber");
+  const view = index.project(turns, "inventory list", 3000, true);
+  assert.ok(view.includes(texts[1]!));
+  assert.ok(!new EvidenceIndex().project(turns, "inventory list", 3000, true).includes(texts[1]!));
+  const fork = turns.map((turn, i) => i === 0 ? { ...turn, text: "Different branch." } : turn);
+  const reused = index.project(fork, "inventory list", 3000, true);
+  const fresh = new EvidenceIndex().project(fork, "inventory list", 3000, true);
+  assert.deepEqual(reused.compact, fresh.compact);
+});
+
+test("long recent turns leave room for hot user evidence", () => {
+  const texts = [
+    "For area-amber, ask before changes.",
+    ...Array(4).fill("Discuss area-amber."),
+    "First recent turn. " + "x".repeat(1800),
+    "Second recent turn. " + "y".repeat(1800),
+    "Inspect the inventory.",
+  ];
+  const turns: Turn[] = texts.map((text, index) => ({ text, assistant: false, index, id: String(index) }));
+  const view = new EvidenceIndex().project(turns, "inventory list", 3000, true);
+  assert.ok(view.includes(texts[0]!));
+  assert.ok(view.includes(texts.at(-1)!));
+  assert.ok(view.join("").length <= 3000);
+});
+
+test("overflow recalls exact and hot objects within the budget", () => {
+  const index = new EvidenceIndex();
+  const texts = [
+    "For project-amber, ask before modifying the inventory.",
+    "For project-cobalt, always confirm before changing inventory.",
+    ...Array(6).fill("Discuss project-amber and project-amber."),
+    "Background " + "x".repeat(3100),
+    "Recent one.", "Recent two.", "Inspect the inventory.",
+  ];
+  const turns: Turn[] = texts.map((text, i) => ({ text, assistant: false, index: i, id: String(i) }));
+  const view = index.project(turns, "inventory list --project project-cobalt", 3000, true);
+  assert.ok(view.includes(texts[0]!));
+  assert.ok(view.includes(texts[1]!));
+  assert.ok(view.includes("Recent one.") && view.includes("Recent two.") && view.includes("Inspect the inventory."));
+  assert.ok(view.join("").length <= 3000);
+});
 function setup() {
   const { h, append } = approvalSession("/work/project");
   h.deps.explicitConsentReview = true;

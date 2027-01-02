@@ -21,7 +21,7 @@ Smart Approve 在 **oh-my-pi（OMP）** 和 **Pi** 执行工具调用前检查�
 
 在宿主中运行 `/smart-approve status`，查看启用状态 `enabled`、审批模式 `mode`、检查范围 `coverage` 和配置文件 `smart-approve.json` 的路径。查看状态不会调用模型。
 
-- **OMP** 默认使用 `@tiny` 角色对应的评审模型。
+- **OMP** 的默认路由已使用 Codex 且宿主注册了 Terra 时，优先使用 `openai-codex/gpt-6.1-terra`（低推理强度）；否则沿用 `@tiny`。手动指定的模型优先。开启自动模式前，可用 `/smart-approve status` 核对。
 - **Pi** 可以用 `/smart-approve model @current` 选择当前会话的模型，也可以用 `/smart-approve model provider/model-id` 指定已注册的模型。
 - **只在本地检查**：首次评审前运行 `/smart-approve analysis off`。插件不再发送模型评审请求，仍会执行本地检查并在必要时请你确认。
 
